@@ -80,7 +80,7 @@ hmac = "0.13.0"
 # (Windows) — without it local time on Windows would be UTC. No `serde`: no
 # jiff type is serialized; persisted times are strings.
 jiff = "0.2.43"
-landlock = "0.4.7"
+landlock = "0.4.8"
 opentelemetry = { version = "0.32.0", features = ["trace"] }
 # Locks that cannot be poisoned.
 #
