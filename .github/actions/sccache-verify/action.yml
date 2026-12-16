@@ -15,6 +15,13 @@ inputs:
       fatal on its own -- see the long comment in the script for what is fatal instead, and why.
     required: false
     default: "25"
+  min-writes-to-judge:
+    description: >-
+      Fewest attempted writes at which "every write was lost" and "misses but nothing stored" are
+      fatal. Below it they are warnings: a few writes from a warm run can all hit one short ghac
+      throttling burst, so losing all of them says nothing about whether the backend works.
+    required: false
+    default: "10"
   report-quota:
     description: >-
       Set to `true` on exactly one job to append repo-wide Actions cache usage to the summary.
@@ -34,6 +41,7 @@ runs:
       env:
         LABEL: ${{ inputs.label }}
         WARN_PCT: ${{ inputs.write-loss-warn-pct }}
+        MIN_JUDGE: ${{ inputs.min-writes-to-judge }}
         REPORT_QUOTA: ${{ inputs.report-quota }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
@@ -200,6 +208,20 @@ runs:
         # So the write-error rate is no longer fatal at any level. A lost write costs one future
         # miss, never correctness, and it self-heals as namespaces warm and contention falls. What
         # IS fatal is total loss, which cannot be contention -- see below.
+        #
+        # ...unless the sample is too small to tell. On a warm cache a job may attempt only a
+        # handful of writes, and a few writes can all fall into a single throttling burst: run
+        # 49150969531 (scheduled Ignored Tests, 2026-12-13) passed every test and then failed both
+        # legs here on 4 lost writes of 4 (ubuntu) and 1 of 1 (macOS), each with a matching
+        # cache timeout. "Every write lost" is only evidence of a refusing backend when there were
+        # enough writes that throttling alone could not plausibly explain it. Below MIN_JUDGE
+        # attempts, the two no-store checks below warn instead of failing; a backend that really
+        # refuses every put still fails the next job that compiles anything substantial.
+        enough_to_judge=1
+        if [ "$misses_all" -lt "$MIN_JUDGE" ]; then
+          enough_to_judge=0
+        fi
+
         if [ "${SCCACHE_GHA_RW_MODE:-}" = "READ_ONLY" ]; then
           # In READ_ONLY every put returns "Cannot write to read-only storage", and sccache counts
           # each one in cache_write_errors. So a read-only tier reports write_errors == misses_all
@@ -216,8 +238,12 @@ runs:
           # TOTAL loss is the only write-error state that is unambiguously broken. It is the
           # signature of a backend that degraded to read-only without being asked to: nothing
           # this job compiled was stored, so the job did work no future run can reuse.
-          echo "::error::sccache lost ALL $misses_all cache writes. On a read-write tier that means nothing was stored -- the backend is refusing every put, not merely throttling. Set SCCACHE_ERROR_LOG and SCCACHE_LOG=warn,sccache::server=debug to get the status codes."
-          failed=1
+          if [ "$enough_to_judge" -eq 1 ]; then
+            echo "::error::sccache lost ALL $misses_all cache writes. On a read-write tier that means nothing was stored -- the backend is refusing every put, not merely throttling. Set SCCACHE_ERROR_LOG and SCCACHE_LOG=warn,sccache::server=debug to get the status codes."
+            failed=1
+          else
+            echo "::warning::sccache lost all $misses_all cache writes, but fewer than $MIN_JUDGE were attempted: too few to tell a refusing backend from one throttling burst. Not fatal; it is fatal at $MIN_JUDGE or more."
+          fi
         elif [ "$((write_errors * 100))" -gt "$((misses_all * WARN_PCT))" ]; then
           echo "::warning::sccache lost $write_errors of $misses_all cache writes (${loss_pct}%), above the ${WARN_PCT}% notice level. Expected to be ghac 429s under cross-job contention. This is a ceiling on next run's hit rate, not a delay -- see WHAT A LOST WRITE COSTS in build.yml."
         elif [ "$write_errors" -ne 0 ]; then
@@ -227,10 +253,15 @@ runs:
         # The residual silent case: read-only reached some other way, so nothing is ever written
         # and nothing is counted as an error either. Misses without writes is the signature.
         # Guarded on misses so a 100%-hit run is not treated as a failure, and skipped entirely
-        # when the caller asked for read-only, where writing nothing is the whole point.
+        # when the caller asked for read-only, where writing nothing is the whole point. Same
+        # small-sample rule as total loss above, judged on the same count of attempted writes.
         if [ "${SCCACHE_GHA_RW_MODE:-}" != "READ_ONLY" ] && [ "$misses" -gt 0 ] && [ "$writes" -eq 0 ]; then
-          echo "::error::sccache recorded $misses Rust misses but wrote 0 objects. The ghac backend is not storing anything."
-          failed=1
+          if [ "$enough_to_judge" -eq 1 ]; then
+            echo "::error::sccache recorded $misses Rust misses but wrote 0 objects. The ghac backend is not storing anything."
+            failed=1
+          else
+            echo "::warning::sccache recorded $misses Rust misses but wrote 0 objects, out of only $misses_all attempted writes (fewer than $MIN_JUDGE). Not fatal at this sample size."
+          fi
         fi
 
         # Reported, not fatal. A timeout is a miss caused by a slow cache, which is what
