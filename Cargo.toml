@@ -81,7 +81,7 @@ hmac = "0.13.0"
 # jiff type is serialized; persisted times are strings.
 jiff = "0.2.43"
 landlock = "0.4.8"
-opentelemetry = { version = "0.32.0", features = ["trace"] }
+opentelemetry = { version = "0.33.1", features = ["trace"] }
 # Locks that cannot be poisoned.
 #
 # std's Mutex/RwLock return a Result whose Err means "a thread panicked while
@@ -104,11 +104,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
-opentelemetry-otlp = { version = "0.32.0", features = [
+opentelemetry-otlp = { version = "0.33.1", features = [
     "http-proto",
     "reqwest-rustls",
 ] }
-opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
 # Public suffix list, compiled in: which link hosts one owner holds (SPEC R-LINK.4).
 psl = "2.1"
 regex = "1.13.2"
@@ -150,7 +150,7 @@ toml = "1.2"
 uuid = { version = "1.29.3", features = ["v4"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
-tracing-opentelemetry = "0.33.0"
+tracing-opentelemetry = "0.34.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5"
 
