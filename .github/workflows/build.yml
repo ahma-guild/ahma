@@ -584,7 +584,7 @@ jobs:
     # Run on every push and PR to every branch for earliest CVE detection.
     # This job is intentionally independent of the test matrix.
     env:
-      RUSTC_WRAPPER: "" # cargo-deny runs in Docker without sccache; unset the workflow-level wrapper
+      RUSTC_WRAPPER: "" # this job compiles nothing and installs no sccache; unset the workflow-level wrapper
     steps:
       - uses: actions/checkout@v6
         with:
@@ -592,13 +592,21 @@ jobs:
           token: ${{ github.token }}
           persist-credentials: true
 
-      - name: cargo deny check
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # A prebuilt binary, not EmbarkStudios/cargo-deny-action: that action builds a Docker
+      # image from Docker Hub's `rust` on every run, and from 2026-12-16 20:39 UTC every run
+      # failed before cargo-deny started (the runner's Docker login got `401 incorrect username
+      # or password`, then `429 too many failed login attempts`), turning main and every PR red
+      # with nothing wrong in the tree. Pinned to the version the action ran, so the verdicts
+      # do not move with this change; bump it deliberately (14-day rule, /ahmadev update).
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          # Check all four categories: advisories, licenses, bans, sources
-          command: check
-          # Point at our deny.toml at the workspace root
-          manifest-path: Cargo.toml
+          tool: cargo-deny@0.22.2
+
+      # All four categories (advisories, licenses, bans, sources), against deny.toml at the
+      # workspace root.
+      - name: cargo deny check
+        run: cargo deny --manifest-path Cargo.toml check
 
       - name: Check workspace license boundaries
         run: bash ./scripts/check-license-boundaries.sh
