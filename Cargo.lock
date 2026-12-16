@@ -75,7 +75,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "iana-time-zone",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -193,7 +193,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "owo-colors",
  "parking_lot",
  "quinn",
@@ -304,7 +304,7 @@ dependencies = [
  "dirs 6.0.0",
  "dunce",
  "futures",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "landlock",
  "libc",
  "parking_lot",
@@ -352,7 +352,7 @@ dependencies = [
  "dunce",
  "globset",
  "ignore",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "opener",
  "pulldown-cmark",
  "quick-xml",
@@ -390,7 +390,7 @@ dependencies = [
  "crossterm",
  "dunce",
  "futures",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "libc",
  "parking_lot",
  "pulldown-cmark",
@@ -442,7 +442,7 @@ version = "0.23.6"
 dependencies = [
  "ahma_common",
  "anyhow",
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "rand 0.10.3",
  "serde",
  "serde_json",
@@ -840,7 +840,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1611,7 +1611,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3403,12 +3403,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
- "jiff-core 1.1.1",
- "jiff-static 1.1.1",
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -3428,9 +3428,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
 ]
@@ -3449,11 +3449,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
 dependencies = [
- "jiff-core 1.1.1",
+ "jiff-core 1.1.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -6544,7 +6544,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.43",
- "jiff 1.1.1",
+ "jiff 1.1.0",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -8996,7 +8996,7 @@ dependencies = [
 name = "xtask"
 version = "0.23.6"
 dependencies = [
- "jiff 0.2.43",
+ "jiff 1.1.0",
  "regex",
  "serde_json",
  "tempfile",

@@ -79,7 +79,7 @@ hmac = "0.13.0"
 # `tzdb-bundle-platform` embeds the tz database only where the OS has none
 # (Windows) — without it local time on Windows would be UTC. No `serde`: no
 # jiff type is serialized; persisted times are strings.
-jiff = "0.2.43"
+jiff = "1.1.0"
 landlock = "0.4.8"
 opentelemetry = { version = "0.33.1", features = ["trace"] }
 # Locks that cannot be poisoned.

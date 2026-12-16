@@ -303,14 +303,14 @@ const TERMINAL_OP_RETENTION: Duration = Duration::from_secs(3600);
 /// pair. The `Instant` is `None` when the timestamp is in the future (clock
 /// skew) or predates what a monotonic-clock subtraction can represent. `None`
 /// overall when the epoch is outside the representable range.
-fn backdate(epoch_ms: Option<u64>) -> Option<(Option<std::time::Instant>, jiff::Zoned)> {
+fn backdate(epoch_ms: Option<u64>) -> Option<(Option<std::time::Instant>, jiff::ZonedDateTime)> {
     let ms = epoch_ms?;
     // Out of range (`SystemTime` on Windows, or jiff after 9999-12-30T22:00Z)
     // is a garbage wire value: treat it as "no timestamp" rather than panic.
     let sys = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms))?;
     let local = jiff::Timestamp::try_from(sys)
         .ok()?
-        .to_zoned(ahma_common::timestamp::local_tz());
+        .to_zoned_datetime(ahma_common::timestamp::local_tz());
     let instant = std::time::SystemTime::now()
         .duration_since(sys)
         .ok()

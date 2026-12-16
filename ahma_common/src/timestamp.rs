@@ -17,7 +17,7 @@
 //!
 //! "Local" is [`local_tz`], resolved as `chrono::Local` resolved it; every
 //! surface (CLI, MCP server, hooks, TUI, vault) takes the current local time
-//! from [`local_now`], never from `jiff::Zoned::now()`. This is R-TIME.1 and
+//! from [`local_now`], never from `jiff::ZonedDateTime::now()`. This is R-TIME.1 and
 //! R-TIME.2 (`ahma_common/SPEC.md`); the tests below pin each spelling byte
 //! for byte.
 
@@ -25,7 +25,7 @@ use std::time::SystemTime;
 
 use jiff::fmt::temporal::DateTimePrinter;
 use jiff::tz::{Offset, TimeZone};
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 
 /// The local time zone, resolved the way `chrono::Local` resolved it.
 ///
@@ -92,8 +92,8 @@ fn os_zone() -> Option<TimeZone> {
 /// The current local time: replaces `chrono::Local::now()`. Use it where one
 /// reading is written twice (an audit `at` and a `granted_at` date), so both
 /// spellings name the same instant.
-pub fn local_now() -> Zoned {
-    Timestamp::now().to_zoned(local_tz())
+pub fn local_now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(local_tz())
 }
 
 /// `ts` at `offset` as RFC 3339, in chrono's `to_rfc3339()` spelling (see the
@@ -118,7 +118,7 @@ pub fn rfc3339(ts: Timestamp, offset: Offset) -> String {
 }
 
 /// `zdt` as RFC 3339 at its own offset, in chrono's spelling.
-pub fn rfc3339_zoned(zdt: &Zoned) -> String {
+pub fn rfc3339_zoned(zdt: &ZonedDateTime) -> String {
     rfc3339(zdt.timestamp(), zdt.offset())
 }
 
@@ -144,20 +144,20 @@ pub fn rfc3339_local(t: SystemTime) -> Result<String, jiff::Error> {
 /// Parse an RFC 3339 timestamp with any offset (`Z`, `z`, `+00:00`, `-05:00`)
 /// — everything [`rfc3339`] and chrono's `to_rfc3339()` ever wrote.
 pub fn parse_rfc3339(s: &str) -> Result<SystemTime, jiff::Error> {
-    s.parse::<Timestamp>().map(SystemTime::from)
+    s.parse::<Timestamp>().and_then(SystemTime::try_from)
 }
 
 /// Parse an RFC 3339 timestamp with any offset into the local time zone
 /// ([`local_tz`]): what `DateTime::parse_from_rfc3339(s)?.with_timezone(&Local)`
 /// did. `None` when `s` is not RFC 3339 with an offset, or is outside jiff's
 /// range.
-pub fn parse_rfc3339_local(s: &str) -> Option<Zoned> {
+pub fn parse_rfc3339_local(s: &str) -> Option<ZonedDateTime> {
     let ts: Timestamp = s.parse().ok()?;
-    Some(ts.to_zoned(local_tz()))
+    Some(ts.to_zoned_datetime(local_tz()))
 }
 
 /// `zdt`'s civil date as `YYYY-MM-DD` (what `format("%Y-%m-%d")` wrote).
-pub fn date(zdt: &Zoned) -> String {
+pub fn date(zdt: &ZonedDateTime) -> String {
     zdt.strftime("%Y-%m-%d").to_string()
 }
 
@@ -231,10 +231,10 @@ mod tests {
 
     #[test]
     fn zoned_uses_its_own_offset() {
-        let zdt = at(0).to_zoned(TimeZone::fixed(tz::offset(9)));
+        let zdt = at(0).to_zoned_datetime(TimeZone::fixed(tz::offset(9)));
         assert_eq!(rfc3339_zoned(&zdt), "2026-11-21T18:05:03+09:00");
         assert_eq!(date(&zdt), "2026-11-21");
-        let west = at(0).to_zoned(TimeZone::fixed(tz::offset(-10)));
+        let west = at(0).to_zoned_datetime(TimeZone::fixed(tz::offset(-10)));
         assert_eq!(
             date(&west),
             "2026-11-20",
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn parses_everything_earlier_versions_wrote() {
-        let want = SystemTime::from(at(123_456_789));
+        let want = SystemTime::try_from(at(123_456_789)).unwrap();
         for s in [
             "2026-11-21T09:05:03.123456789+00:00", // chrono Utc::to_rfc3339
             "2026-11-21T10:05:03.123456789+01:00", // chrono Local::to_rfc3339
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn round_trips_through_text() {
         for nanos in [0, 1, 1_000, 1_000_000, 120_000_000, 999_999_999] {
-            let t = SystemTime::from(at(nanos));
+            let t = SystemTime::try_from(at(nanos)).unwrap();
             assert_eq!(parse_rfc3339(&rfc3339_local(t).unwrap()).unwrap(), t);
         }
     }
@@ -284,11 +284,11 @@ mod tests {
     }
 
     /// 2026-11-21T10:15:30 civil time at a fixed offset, plus `nanos`.
-    fn civil_at(offset_secs: i32, nanos: i32) -> Zoned {
+    fn civil_at(offset_secs: i32, nanos: i32) -> ZonedDateTime {
         let tz = TimeZone::fixed(Offset::from_seconds(offset_secs).unwrap());
         jiff::civil::date(2026, 11, 21)
             .at(10, 15, 30, nanos)
-            .to_zoned(tz)
+            .to_zoned_datetime(tz)
             .unwrap()
     }
 

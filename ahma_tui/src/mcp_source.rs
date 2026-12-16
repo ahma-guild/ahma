@@ -751,7 +751,7 @@ fn parse_op_status(op_val: &Value) -> OpStatus {
 }
 
 /// Parse an RFC-3339 timestamp field off `op_val`, converted to local time.
-fn parse_rfc3339_field(op_val: &Value, key: &str) -> Option<jiff::Zoned> {
+fn parse_rfc3339_field(op_val: &Value, key: &str) -> Option<jiff::ZonedDateTime> {
     let raw = op_val.get(key).and_then(|v| v.as_str())?;
     ahma_common::timestamp::parse_rfc3339_local(raw)
 }
