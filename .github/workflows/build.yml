@@ -93,7 +93,8 @@ permissions:
 #
 # So a lost write is a normal operating condition here, not a fault: it costs one future miss,
 # never correctness. `sccache-verify` reports the rate and fails only on TOTAL loss, which cannot
-# be contention. The mechanism -- the missing RetryLayer in sccache's GHACache::build, which makes
+# be contention -- and only once at least 10 writes were attempted (`min-writes-to-judge`), since a
+# warm run's two or three writes can all land in one throttling burst. The mechanism -- the missing RetryLayer in sccache's GHACache::build, which makes
 # a 429 fatal to a write instead of retried -- is documented in that action's script, because it
 # is a property of the backend. It is filed upstream as mozilla/sccache#2821.
 #
