@@ -28,7 +28,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 /// Returns `None` when the root process is not (or no longer) visible — the
 /// caller must treat that as "no information", never as "no progress".
 pub fn process_tree_cpu_ms(root_pid: u32) -> Option<u64> {
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

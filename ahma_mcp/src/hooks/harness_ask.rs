@@ -54,7 +54,7 @@ pub(super) fn harness_pid() -> Option<u32> {
         "pwsh",
         "powershell",
     ];
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let mut pid = sys.process(Pid::from_u32(std::process::id()))?.parent()?;
     for _ in 0..8 {
