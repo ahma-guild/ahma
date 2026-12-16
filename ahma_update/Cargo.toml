@@ -27,16 +27,17 @@ base64 = "0.22"
 # `registry`/`oci`, `sign` and `mock-client` are deliberately off.  (`verify`
 # still drags in `fulcio`→`oauth`→`openidconnect` through sigstore's own feature
 # graph; that edge is upstream's, not ours.)
-sigstore = { version = "0.14", default-features = false, features = [
+sigstore = { version = "0.15.1", default-features = false, features = [
 	"verify",
 	"sigstore-trust-root",
 	"rustls-tls",
 ] }
-# Pinned to the major `sigstore` 0.14 itself uses, so the certificate types in
-# our `VerificationPolicy` impl are the same types its verifier passes us.
-x509-cert = "0.2"
-# `sha2` 0.10 (not the workspace's 0.11): `Verifier::verify_digest` takes a
-# `sha2` 0.10 `Sha256`, and we re-derive the transparency-log payload hash.
+# Pinned to the major `sigstore` 0.15 itself uses (`x509-cert ^0.3`), so the
+# certificate types in our `VerificationPolicy` impl are the same types its
+# verifier passes us.
+x509-cert = "0.3.1"
+# The `sha2` major `sigstore` 0.15 uses (`^0.11`): `Verifier::verify_digest`
+# takes its `Sha256`, and we re-derive the transparency-log payload hash.
 sha2 = "0.11.3"
 # GitHub serves out-of-band attestation bundles Snappy-compressed (`.json.sn`).
 snap = "1"

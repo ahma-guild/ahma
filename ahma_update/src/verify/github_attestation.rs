@@ -351,7 +351,7 @@ pub(crate) fn verify_log_entry(
                 .or_else(|| t.as_i64())
         })
         .context("Transparency-log entry has no integratedTime")?;
-    let validity = &certificate.tbs_certificate.validity;
+    let validity = certificate.tbs_certificate().validity();
     let not_before = validity.not_before.to_unix_duration().as_secs() as i64;
     let not_after = validity.not_after.to_unix_duration().as_secs() as i64;
     if integrated_time < not_before || integrated_time > not_after {
