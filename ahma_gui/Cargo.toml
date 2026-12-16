@@ -32,8 +32,8 @@ webbrowser = "1.2"
 # on Linux it would be WebKitGTK, a shared library that headless machines lack,
 # which would stop `ahma` from starting at all (SPEC R-DESK.1).
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-tao = { version = "0.37.3", default-features = false, features = ["rwh_06"] }
-wry = { version = "=0.57.1", default-features = false }
+tao = { version = "0.38.0", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58.2", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
