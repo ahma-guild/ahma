@@ -20,7 +20,7 @@ tower = { version = "0.5" }
 clap = { workspace = true, features = ["derive"] }
 dashmap = "6.2"
 futures.workspace = true
-owo-colors = "4.4.0"
+owo-colors = "4.4.2"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 hmac.workspace = true
@@ -58,7 +58,7 @@ rustls = "0.23"
 rustls-pki-types = "1"
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing.workspace = true
-uuid = { version = "1.29.2", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [features]
 # See ahma_mcp/Cargo.toml's `otel` comment — same rationale. This crate calls
