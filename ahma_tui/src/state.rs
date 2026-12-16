@@ -1022,7 +1022,7 @@ impl ActivityStatus {
 /// A single entry in the AI Activity ring buffer.
 #[derive(Debug, Clone)]
 pub struct AiActivityEntry {
-    pub timestamp: jiff::Zoned,
+    pub timestamp: jiff::ZonedDateTime,
     /// MCP method, e.g. `"tools/call"`, `"tools/list"`.
     pub method: String,
     /// Tool name, e.g. `"cargo_test"`.
@@ -1044,7 +1044,7 @@ const EVENT_RING_CAP: usize = 200;
 /// the operation's full-screen detail view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpEvent {
-    pub timestamp: jiff::Zoned,
+    pub timestamp: jiff::ZonedDateTime,
     pub kind: OpEventKind,
     pub op_id: String,
     /// Human title at the time of the event (`Operation::display_name`).
@@ -1131,7 +1131,7 @@ pub struct Operation {
     pub tool_name: String,
     pub status: OpStatus,
     pub started_at: Option<Instant>,
-    pub started_time: jiff::Zoned,
+    pub started_time: jiff::ZonedDateTime,
     pub description: String,
     pub cwd: Option<String>,
     pub args: Vec<String>,
@@ -1392,7 +1392,7 @@ impl LogLevel {
 
 #[derive(Debug, Clone)]
 pub struct LogEntry {
-    pub timestamp: jiff::Zoned,
+    pub timestamp: jiff::ZonedDateTime,
     pub level: LogLevel,
     pub message: String,
 }

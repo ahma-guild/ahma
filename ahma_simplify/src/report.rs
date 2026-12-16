@@ -328,7 +328,7 @@ fn write_header(report: &mut String, project_name: &str, avg_score: f64) {
 }
 
 /// The report's `Generated on` stamp: local time, whole seconds.
-fn generated_on(now: &jiff::Zoned) -> String {
+fn generated_on(now: &jiff::ZonedDateTime) -> String {
     now.strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
@@ -725,7 +725,7 @@ mod tests {
     fn generated_on_is_local_whole_seconds() {
         use jiff::tz::{TimeZone, offset};
         let ts = jiff::Timestamp::new(1_795_251_903, 500_000_000).unwrap();
-        let z = ts.to_zoned(TimeZone::fixed(offset(-8)));
+        let z = ts.to_zoned_datetime(TimeZone::fixed(offset(-8)));
         assert_eq!(generated_on(&z), "2026-11-21 01:05:03");
     }
 

@@ -11319,7 +11319,7 @@ mod tests {
         op.title = Some("cargo build".into());
         op.started_time = jiff::civil::date(2026, 11, 21)
             .at(9, 5, 7, 123_456_789)
-            .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::offset(2)))
+            .to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(2)))
             .unwrap();
         assert_eq!(
             super::format_friendly_start(&op),

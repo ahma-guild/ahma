@@ -1107,7 +1107,7 @@ fn echo_timestamp() -> String {
 
 /// [`echo_timestamp`] at a given instant: `[HH:MM:SS.mmm]`, milliseconds always
 /// three digits (`.000` included).
-fn echo_timestamp_at(now: &jiff::Zoned) -> String {
+fn echo_timestamp_at(now: &jiff::ZonedDateTime) -> String {
     format!("[{}]", now.strftime("%H:%M:%S%.3f"))
 }
 
@@ -2455,9 +2455,9 @@ mod session_logic_tests {
     fn echo_timestamp_is_local_time_with_three_digit_millis() {
         use jiff::tz::{TimeZone, offset};
         let at = |ns| jiff::Timestamp::new(1_795_251_903, ns).unwrap();
-        let z = at(0).to_zoned(TimeZone::fixed(offset(1)));
+        let z = at(0).to_zoned_datetime(TimeZone::fixed(offset(1)));
         assert_eq!(echo_timestamp_at(&z), "[10:05:03.000]");
-        let z = at(7_999_999).to_zoned(TimeZone::fixed(offset(1)));
+        let z = at(7_999_999).to_zoned_datetime(TimeZone::fixed(offset(1)));
         assert_eq!(
             echo_timestamp_at(&z),
             "[10:05:03.007]",
