@@ -34,11 +34,11 @@ tempfile.workspace = true
 # copies of the type, not a version bump.
 tree-sitter = "=0.26.9"
 toml.workspace = true
-walkdir = "2.5"
+walkdir = "2.5.1"
 globset = "0.4"
 ignore = "0.4"
 
 [dev-dependencies]
 clap.workspace = true
 tempfile.workspace = true
-walkdir = "2.5"
+walkdir = "2.5.1"
