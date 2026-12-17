@@ -41,16 +41,9 @@ ignore = [
     # ignored here until v0.19.8.  Both arrived through
     # sigstore-verification → sigstore 0.13 → json-syntax; moving `ahma verify` to
     # `sigstore` 0.14 directly removed that whole subtree, so the ignores are gone
-    # rather than merely re-justified.
-    #
-    # proc-macro-error is back, by a path that is never compiled: tao's Linux
-    # windowing stack (gtk 0.18 → glib-macros / gtk3-macros). ahma_gui depends on
-    # tao only for macOS and Windows (`ahma desktop`, SPEC R-DESK.1), where tao
-    # uses no gtk, and no Linux build links tao at all; the lockfile lists it
-    # because Cargo locks every platform. "Unmaintained", not a vulnerability, in
-    # a build-time proc macro. Drop this entry if it is ever reached on a target
-    # ahma ships (`cargo tree -i proc-macro-error --target <triple>` shows it).
-    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error (unmaintained) only via tao's Linux gtk deps; ahma_gui uses tao on macOS/Windows only, so it is never compiled for any shipped target" },
+    # rather than merely re-justified. proc-macro-error came back through tao
+    # 0.37's Linux gtk 0.18 stack and was ignored again until tao 0.38, whose gtk
+    # 0.19 no longer depends on it.
 
     # chrono was declared unmaintained on 2026-11 (all versions; no fixed
     # release exists). "Unmaintained", not a vulnerability: no flaw is reported
