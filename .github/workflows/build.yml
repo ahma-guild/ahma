@@ -705,7 +705,12 @@ jobs:
 
   job-android-nextest:
     name: Android Nextest
-    runs-on: macos-latest
+    # Linux, not macOS: the tests this job selects are config tests (the android_logcat
+    # tool definition, the android profile) that need no device, no emulator and nothing
+    # macOS-specific. macOS arm64 hosted runners are scarce: from December 2026 this job was
+    # repeatedly cancelled with "The job was not acquired by Runner of type hosted even after
+    # multiple attempts", which fails `CI green` on a PR whose code is fine.
+    runs-on: ubuntu-latest
     env:
       TERM: xterm-256color
       # TEMPORARY (mozilla/sccache#2821 validation; same revert condition as the EXPERIMENTAL
