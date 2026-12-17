@@ -43,7 +43,7 @@ tower-http = { version = "0.7", features = ["trace", "cors", "set-header"] }
 tower_governor = "0.8"
 
 # QUIC / HTTP/3 support
-base64 = "0.22"
+base64 = "0.23"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 http-body-util = "0.1"
@@ -75,7 +75,7 @@ async-trait.workspace = true
 dunce.workspace = true
 futures.workspace = true
 reqwest = { workspace = true, features = ["json", "stream", "http2", "http3"] }
-serial_test = "3.5.0"
+serial_test = "4.0.1"
 tempfile.workspace = true
 # `test-util` provides `#[tokio::test(start_paused = true)]`, so a test can prove a
 # multi-second shutdown grace period elapses without actually waiting for it.

@@ -356,7 +356,10 @@ fn left_running(run: &Run) -> Vec<Leftover> {
         // Start times are whole seconds, and clocks are read at different moments.
         .saturating_sub(2);
     let me = std::process::id();
-    let mut sys = System::new();
+    // Fails only where sysinfo has no process table at all; nothing is found then.
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
     // Processes, not their threads: on Linux each thread is otherwise listed
     // as a process of its own, with the same environment and group.
     let processes = ProcessRefreshKind::nothing().without_tasks();

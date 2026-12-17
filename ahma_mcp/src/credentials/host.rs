@@ -185,7 +185,10 @@ fn admitted(stream: &UnixStream) -> bool {
         return false;
     }
     let leader = sysinfo::Pid::from_u32(group as u32);
-    let mut system = sysinfo::System::new();
+    // No process table means the requester cannot be placed: refuse, as for a vanished pid.
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[leader]), true);
     system
         .process(leader)

@@ -103,7 +103,10 @@ pub fn confined_daemons() -> Vec<ahma_common::doctor::ConfinedDaemon> {
         return Vec::new();
     };
     let home = dunce::canonicalize(&home).unwrap_or(home);
-    let mut sys = System::new();
+    // Fails only where sysinfo has no process table at all; nothing is listed then.
+    let Ok(mut sys) = System::new() else {
+        return Vec::new();
+    };
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

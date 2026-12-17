@@ -319,8 +319,8 @@ fn parse_checkstyle_xml(path: &Path) -> Result<HashMap<PathBuf, ExternalMetrics>
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"file" => {
-                current_file = get_attr(e, b"name").map(PathBuf::from);
+            Ok(Event::Start(ref e)) if e.name().as_ref() == "file" => {
+                current_file = get_attr(e, "name").map(PathBuf::from);
                 if let Some(ref p) = current_file {
                     metrics.entry(p.clone()).or_insert_with(|| ExternalMetrics {
                         analyzer: "detekt".to_string(),
@@ -329,7 +329,7 @@ fn parse_checkstyle_xml(path: &Path) -> Result<HashMap<PathBuf, ExternalMetrics>
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if e.name().as_ref() == b"error"
+                if e.name().as_ref() == "error"
                     && let Some(ref file_path) = current_file
                     && let Some(issue) = parse_error_element(e)
                 {
@@ -344,7 +344,7 @@ fn parse_checkstyle_xml(path: &Path) -> Result<HashMap<PathBuf, ExternalMetrics>
                     entry.issues.push(issue);
                 }
             }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"file" => {
+            Ok(Event::End(ref e)) if e.name().as_ref() == "file" => {
                 current_file = None;
             }
             Ok(Event::Eof) => break,
@@ -364,7 +364,7 @@ fn parse_checkstyle_xml(path: &Path) -> Result<HashMap<PathBuf, ExternalMetrics>
 }
 
 /// Extract the value of an XML attribute by name, unescaping entity references.
-fn get_attr(e: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn get_attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
     e.attributes()
         .filter_map(|a| a.ok())
         .find(|a| a.key.as_ref() == name)
@@ -374,10 +374,10 @@ fn get_attr(e: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Option<String
 
 /// Parse a single `<error …/>` element into an [`ExternalIssue`].
 fn parse_error_element(e: &quick_xml::events::BytesStart<'_>) -> Option<ExternalIssue> {
-    let start_line: u32 = get_attr(e, b"line")?.parse().unwrap_or(0);
-    let message = get_attr(e, b"message").unwrap_or_default();
-    let source = get_attr(e, b"source").unwrap_or_default();
-    let severity_str = get_attr(e, b"severity").unwrap_or_default();
+    let start_line: u32 = get_attr(e, "line")?.parse().unwrap_or(0);
+    let message = get_attr(e, "message").unwrap_or_default();
+    let source = get_attr(e, "source").unwrap_or_default();
+    let severity_str = get_attr(e, "severity").unwrap_or_default();
 
     // Extract the bare rule name from the fully-qualified source ID
     // e.g. "detekt.complexity.CyclomaticComplexMethod" → "CyclomaticComplexMethod"

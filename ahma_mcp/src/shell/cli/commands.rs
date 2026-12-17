@@ -3028,7 +3028,7 @@ pub(crate) fn run_explain_command(topic: Option<&str>) -> Result<()> {
 /// build daemon (SPEC R-DOCTOR.7) shows up at a glance.
 pub(crate) fn run_ps_command(filter: Option<&str>) -> Result<()> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut sys = System::new();
+    let mut sys = System::new().context("cannot read the process table on this platform")?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,

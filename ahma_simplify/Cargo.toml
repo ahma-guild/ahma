@@ -20,9 +20,9 @@ ahma_common = { path = "../ahma_common" }
 anyhow.workspace = true
 dunce.workspace = true
 jiff.workspace = true
-opener = "0.8"
+opener = "0.9"
 pulldown-cmark = "0.13"
-quick-xml = "0.41"
+quick-xml = "0.42"
 regex = { workspace = true }
 rust-code-analysis = { package = "rust-code-analysis-code-split", version = "0.0.26-cs.0" }
 rustc-hash = { workspace = true }

@@ -981,7 +981,7 @@ fn client_name_from_parent_process() -> Option<&'static str> {
     if ppid <= 1 {
         return None;
     }
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
