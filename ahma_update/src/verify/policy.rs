@@ -53,7 +53,7 @@ impl SignerUriUnderRepository {
 
 impl VerificationPolicy for SignerUriUnderRepository {
     fn verify(&self, cert: &Certificate) -> Result<(), PolicyError> {
-        let (_, san): (bool, SubjectAltName) = match cert.tbs_certificate.get() {
+        let (_, san): (bool, SubjectAltName) = match cert.tbs_certificate().get_extension() {
             Ok(Some(result)) => result,
             _ => return Err(PolicyError::ExtensionNotFound),
         };
