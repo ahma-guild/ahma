@@ -1941,7 +1941,8 @@ const NESTED_SANDBOX_BLOCKED: &str = "Blocked: ahma's kernel sandbox refused a n
 /// A failed command's result when it died of something no grant opens, even
 /// though other lines of its output name a refused path (SPEC R6.2.13): a
 /// refused Mach registration ends a Chromium-based program at startup, and
-/// any path also refused in that run is incidental. `Ok` carries that error;
+/// any path also refused in that run is incidental; a bundled XPC service no
+/// sandboxed caller can reach (R6.2.16) is the same. `Ok` carries that error;
 /// `Err` hands the result back unchanged when the run succeeded or shows no
 /// such refusal, so the path scan goes on as before.
 #[allow(clippy::result_large_err)]
@@ -1950,13 +1951,21 @@ fn fatal_unrunnable(
     stderr: &str,
     stdout: &str,
 ) -> Result<anyhow::Error, Result<String, anyhow::Error>> {
-    let service = match (&result, sandbox::mach::refused_mach_service(stderr, stdout)) {
-        (Err(_), Some(service)) => service,
-        _ => return Err(result),
+    if result.is_ok() {
+        return Err(result);
+    }
+    // A refused Mach registration (R6.2.13), then a bundled XPC service no
+    // sandboxed caller can reach (R6.2.16).
+    let remediation = match sandbox::mach::refused_mach_service(stderr, stdout) {
+        Some(service) => sandbox::mach::remediation(&service),
+        None => match sandbox::bundled_xpc::unreachable_service(stderr, stdout) {
+            Some(service) => sandbox::bundled_xpc::remediation(&service),
+            None => return Err(result),
+        },
     };
     let error = result.err().map(|e| e.to_string()).unwrap_or_default();
     Ok(sandbox::SandboxError::Unfixable {
-        details: format!("{error}\n\n{}", sandbox::mach::remediation(&service)),
+        details: format!("{error}\n\n{remediation}"),
     }
     .into())
 }
@@ -2725,6 +2734,13 @@ async fn record_failure_diagnostics(
             .await;
         return;
     }
+    // A bundled XPC service no sandboxed caller can reach (SPEC R6.2.16).
+    if let Some(service) = sandbox::bundled_xpc::unreachable_service(stderr_str, stdout_str) {
+        op_monitor
+            .append_alert(op_id, sandbox::bundled_xpc::remediation(&service))
+            .await;
+        return;
+    }
     // Asked, not awaited (SPEC R-PERM.3.9): the caller still holds the
     // workspace and the operation is not yet finished.
     sandbox::grant_channel::raise_stderr_denial_question(
@@ -3058,6 +3074,33 @@ mod tests {
         );
         assert!(fatal_unrunnable(Ok("fine".into()), &stderr, "").is_err());
         assert!(fatal_unrunnable(Err(anyhow::anyhow!("x")), "cat: /x: nope", "").is_err());
+    }
+
+    /// SPEC R6.2.16 (field case 2026-12-17): xcodebuild could not reach Xcode's account
+    /// service, which macOS does not start for a sandboxed caller. No grant helps, so it is
+    /// unrunnable here, and the hook asks the escape on the re-run.
+    #[test]
+    fn an_unreachable_bundled_xpc_service_is_unrunnable() {
+        let stderr = "DVTDeveloperAccountManager: Failed to load credentials: missing \
+             Xcode-Username, NSUnderlyingError=0x6000 {Error Domain=NSCocoaErrorDomain \
+             Code=4099 \"The connection to service named com.apple.dt.Xcode.KeychainService was \
+             invalidated: Connection init failed at lookup with error 3 - No such process.\"}";
+        let err =
+            fatal_unrunnable(Err(anyhow::anyhow!("exit 65")), stderr, "").expect("unrunnable");
+        let Some(sandbox::SandboxError::Unfixable { details }) =
+            err.downcast_ref::<sandbox::SandboxError>()
+        else {
+            panic!("expected Unfixable, got {err:?}");
+        };
+        assert!(details.starts_with("exit 65\n\n"), "{details}");
+        assert!(
+            details
+                .lines()
+                .any(|l| l.starts_with("Blocked: Xcode's developer-account service")),
+            "{details}"
+        );
+        // A run that succeeded logged it and went on: nothing to report.
+        assert!(fatal_unrunnable(Ok("fine".into()), stderr, "").is_err());
     }
 
     /// SPEC R-DENY.4: a failure that reads like a refusal ahma could not

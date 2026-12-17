@@ -44,6 +44,7 @@
 //! and wrap command executions in platform-appropriate security wrappers.
 
 pub mod build_diagnostics;
+pub mod bundled_xpc;
 pub mod capability_denial;
 pub(crate) mod command;
 pub mod confinement;
