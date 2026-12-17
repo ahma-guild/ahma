@@ -280,7 +280,8 @@ fn program_is_read_only(program: &str, args: &[String]) -> bool {
                 || a == "--remote-name"
                 || a.starts_with("-o") && a.len() > 2 && !a.starts_with("--")
         }),
-        // `gh`: the viewing subcommands, and `api` without a mutating method.
+        // `gh`: the viewing subcommands, `api` without a mutating method, and
+        // the commands that change only GitHub ([`gh_changes_only_github`]).
         // Each writes only under its own config and cache directories, never
         // the working directory. `gh run watch` follows a run until it ends.
         "gh" => {
@@ -294,7 +295,7 @@ fn program_is_read_only(program: &str, args: &[String]) -> bool {
                 (Some("workflow"), Some("view" | "list")) => true,
                 (Some("api"), Some(_)) => gh_api_reads(&args[1..]),
                 (Some("--version"), _) | (Some("auth"), Some("status")) => true,
-                _ => false,
+                _ => gh_changes_only_github(args),
             }
         }
         // Cloud CLIs, for the forms that only look or wait on a cloud action
@@ -310,8 +311,13 @@ fn program_is_read_only(program: &str, args: &[String]) -> bool {
         ),
         // `sysctl` reads unless it is setting a value (`-w`, `name=value`).
         "sysctl" => !has("-w") && !args.iter().any(|a| a.contains('=')),
-        // `cargo`/`rustc`/`rustup` only to say what they are.
-        "cargo" | "rustc" | "rustup" => args.first().map(String::as_str) == Some("--version"),
+        // `cargo`/`rustc`/`rustup` only to say what they are, and an installed
+        // cargo subcommand likewise (`cargo deny --version`).
+        "cargo" | "rustc" | "rustup" => match args {
+            [flag] => is_version_flag(flag),
+            [sub, flag] => program == "cargo" && !sub.starts_with('-') && is_version_flag(flag),
+            _ => false,
+        },
         // ahma's own read-only commands, so a queued agent can still ask who is
         // holding the workspace (SPEC R2.7.9).
         "ahma" => {
@@ -330,6 +336,32 @@ fn program_is_read_only(program: &str, args: &[String]) -> bool {
         }
         p => READ_ONLY_PROGRAMS.contains(&p),
     }
+}
+
+fn is_version_flag(word: &str) -> bool {
+    word == "--version" || word == "-V"
+}
+
+/// `gh` commands that change GitHub and nothing on disk (SPEC R2.7.4):
+/// re-running or cancelling a run, dispatching a workflow, and commenting on,
+/// reviewing, editing or filing a pull request or issue. Like the viewing
+/// commands they write only under gh's own config and cache directories, so
+/// they need no workspace lease. Left out because they can touch the checkout:
+/// `pr checkout`, `pr merge` and `pr close` (`--delete-branch` deletes the
+/// local branch), `pr create` (may push), and every download or clone.
+/// They change something, so [`only_looks`] never counts them as a lookup.
+fn gh_changes_only_github(args: &[String]) -> bool {
+    let mut it = args.iter().map(String::as_str);
+    matches!(
+        (it.next(), it.next()),
+        (Some("run"), Some("rerun" | "cancel"))
+            | (Some("workflow"), Some("run"))
+            | (Some("pr"), Some("comment" | "review" | "edit" | "ready"))
+            | (
+                Some("issue"),
+                Some("comment" | "create" | "edit" | "close" | "reopen")
+            )
+    )
 }
 
 /// `gh api <args>` (endpoint included) reads unless it names a method other
@@ -418,6 +450,9 @@ fn writes_through_args(program: &str, args: &[String]) -> bool {
     match program {
         // Run another program, or a script that may write.
         "env" => !args.is_empty(),
+        // `cargo <sub> --version` runs the subcommand, which a repository's
+        // `.cargo/config.toml` can alias to anything.
+        "cargo" => args.len() > 1,
         "sed" | "gsed" => !sed_only_prints(args),
         "awk" | "gawk" | "mawk" => true,
         // Interactive: `s` saves, `!` runs a shell.
@@ -565,6 +600,9 @@ struct Reading {
     writes_through_args: bool,
     /// Some program watches until its subject ends ([`is_watcher`]).
     watches: bool,
+    /// Some program changes remote state, though nothing on disk
+    /// ([`gh_changes_only_github`]): no lease, but no lookup either.
+    changes_remote: bool,
     /// The line changes directory, so a relative path in it may not be
     /// relative to the directory it started in.
     changes_dir: bool,
@@ -596,6 +634,7 @@ fn read_line(command: &str) -> Option<(Line, Reading)> {
         }
         reading.writes_through_args |= inner_reading.writes_through_args;
         reading.watches |= inner_reading.watches;
+        reading.changes_remote |= inner_reading.changes_remote;
     }
     Some((line, reading))
 }
@@ -631,6 +670,7 @@ pub fn only_looks(command: &str) -> bool {
                 && reading.tee_files.is_empty()
                 && reading.syncs.is_none()
                 && !reading.writes_through_args
+                && !reading.changes_remote
     )
 }
 
@@ -1090,7 +1130,7 @@ const KNOWN_WRITERS: &[&str] = &[
 /// afternoon. A program named by a path (`./build.sh`, `scripts/gen`) or a
 /// variable is the project's own and counts as a writer.
 pub fn held_only_for_doubt(line: &str) -> bool {
-    if line.contains('>') || line.contains("<<") {
+    if line.contains("<<") || redirects_into_a_file(line) {
         return false;
     }
     // A reader that writes through its own arguments (`sort -o`, `curl -o`,
@@ -1100,6 +1140,22 @@ pub fn held_only_for_doubt(line: &str) -> bool {
     }
     let words = ahma_common::harness_asks::command_words(line);
     !words.is_empty() && words.iter().all(|w| !is_known_writer(w))
+}
+
+/// Whether an output redirection in `line` (or in a `$(…)` it runs) may open
+/// a file. Discarding output (`>/dev/null`, `&>/dev/null`) and merging
+/// streams (`2>&1`) open none; a line this module cannot split counts as
+/// opening one.
+fn redirects_into_a_file(line: &str) -> bool {
+    if !line.contains('>') {
+        return false;
+    }
+    let Some((lifted, inner)) = lift_substitutions(line) else {
+        return true;
+    };
+    std::iter::once(&lifted)
+        .chain(&inner)
+        .any(|l| parse_line(l).is_none_or(|parsed| !parsed.writes.is_empty()))
 }
 
 /// How long a line held only for doubt keeps the workspace (SPEC R2.7.11).
@@ -1265,6 +1321,7 @@ fn read_one_segment(seg: &Segment, reading: &mut Reading) -> Option<()> {
         .any(|w| shell_words::is_assignment(w));
     reading.writes_through_args |= assigns || writes_through_args(program, args);
     reading.watches |= is_watcher(program, args);
+    reading.changes_remote |= program == "gh" && gh_changes_only_github(args);
     Some(())
 }
 
@@ -1965,6 +2022,13 @@ mod pipeline_tests {
             "ahma doctor",
             "ahma --version",
             "cargo --version",
+            "cargo -V",
+            "rustc -V",
+            "rustup --version",
+            // An installed subcommand saying what it is (field case 2026-12-16:
+            // `cargo deny --version` waited ten minutes behind a CI watch).
+            "cargo deny --version",
+            "cargo nextest -V",
             "jq .name package.json",
             "lsof -i :8080",
         ] {
@@ -2571,8 +2635,10 @@ mod watch_and_redirect_tests {
             "gh pr merge 113 --squash",
             "gh pr create --fill",
             "gh pr checkout 113",
-            "gh run rerun 42",
+            "gh pr close 113 --delete-branch",
             "gh run download 42",
+            "gh release download v1",
+            "gh repo clone o/r",
             "gh api -X POST repos/o/r/issues",
             "gh api -XPOST repos/o/r/issues",
             "gh api --method=PATCH repos/o/r/issues/1",
@@ -2589,6 +2655,43 @@ mod watch_and_redirect_tests {
             }
             // Not even with the output sent outside the workspace.
             assert_eq!(at(&format!("{cmd} > /tmp/out.log"), true), Lane::Exclusive);
+        }
+    }
+
+    /// SPEC R2.7.4: a `gh` command that changes only GitHub (re-running or
+    /// cancelling a run, dispatching a workflow, commenting) writes nothing on
+    /// disk, so it waits for no build: it belongs to the read-only lane, where
+    /// a wrong verdict fails rather than writes. It is still no lookup
+    /// ([`only_looks`]): it changes something, so it never skips a question.
+    /// Field case 2026-12-16: `R=$(gh pr checks …); gh run watch $R …;
+    /// gh run rerun $R --failed; …` held the workspace for the whole CI run,
+    /// and an unrelated `cargo deny --version` waited ten minutes behind it.
+    #[test]
+    fn gh_commands_that_change_only_github_take_no_lease() {
+        for cmd in [
+            "gh run rerun 42",
+            "gh run rerun 42 --failed",
+            "gh run cancel 42",
+            "gh workflow run build.yml --ref main",
+            "gh pr comment 113 --body done",
+            "gh pr review 113 --approve",
+            "gh pr edit 113 --add-label deps",
+            "gh pr ready 113",
+            "gh issue comment 9 --body x",
+            "gh issue create --title t --body b",
+            "gh issue edit 9 --add-label bug",
+            "gh issue close 9",
+            "gh issue reopen 9",
+            "R=$(gh pr checks 427 --json name,link -q '.[] | .link' \
+             | sed -E 's#.*/runs/([0-9]+)/.*#\\1#'); echo \"run $R\"; \
+             gh run watch $R --interval 60 >/dev/null 2>&1; \
+             gh run rerun $R --failed && echo \"rerun requested\"; sleep 30",
+        ] {
+            assert_eq!(at(cmd, true), Lane::ReadOnly, "{cmd}");
+            assert!(
+                !only_looks(cmd),
+                "changes GitHub, so it is no lookup: {cmd}"
+            );
         }
     }
 
@@ -3225,6 +3328,7 @@ mod queue_reason_tests {
             "sed -f /other/repo/x.sed f",
             "sed -ne 1p f",
             "sed -n",
+            "cargo deny --version",
         ] {
             assert!(!only_looks(cmd), "{cmd}");
         }
@@ -3298,6 +3402,11 @@ mod doubt_tests {
             "xcrun-helper list; adb devices",
             "osascript-ish 'display notification'",
             "cd /ws && mytool status",
+            // Discarding output and merging streams open no file (field case
+            // 2026-12-16: a line with `>/dev/null 2>&1` held for a whole run).
+            "mytool watch 42 >/dev/null 2>&1; mytool status",
+            "mytool status 2>/dev/null",
+            "mytool status &>/dev/null < /dev/null",
         ] {
             assert!(held_only_for_doubt(doubt), "{doubt}");
         }
@@ -3308,6 +3417,10 @@ mod doubt_tests {
             "scripts/coach-reference.sh --against x",
             "python3 tools/gen.py",
             "mytool status > out.txt",
+            "mytool status 2> err.txt",
+            "mytool status >/dev/null 2>err.txt",
+            "mytool status >> log 2>&1",
+            "echo $(mytool status > out.txt)",
             "cat > render.sh <<'EOF'\necho hi\nEOF",
             "\"$CH\" --headless",
             "git checkout main",
