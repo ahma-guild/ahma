@@ -41,8 +41,8 @@ iana-time-zone = "0.1.65"
 url.workspace = true
 # No default features: `rcgen`'s default is the `ring` provider, which would be a second
 # rustls crypto provider next to the mandatory `aws-lc-rs` (rustls' default, and the only one
-# sigstore/tough support). One provider per workspace; guarded by the
-# `test_single_rustls_crypto_provider_invariant` test.
+# sigstore/tough support). One provider per workspace (SPEC R-CRYPTO.1);
+# guarded by `scripts/check-dependency-graph.sh`.
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }

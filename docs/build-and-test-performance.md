@@ -70,7 +70,7 @@ Cargo unifies a dependency's features across *the packages selected on the comma
 **Fix:** always run whole-workspace commands (`cargo build`, `cargo nextest run`,
 `cargo clippy --all-targets`) with no `-p` flags so Cargo unifies third-party features across
 all `default-members` in one pass. `xtask` is kept out of `default-members` on purpose so its
-`ureq`/`ring` stack does not leak into the product build.
+`ureq` stack does not leak into the product build.
 
 ### 3. One executable per `tests/*.rs` file
 
@@ -241,8 +241,9 @@ not directly comparable to phase 1's — the per-executable size and the recompi
 
 **Residuals, by design:** `xtask` is excluded from `default-members` on purpose (its `ureq`
 stack must not enter the product build), so `cargo build -p xtask` compiles its ~30 own
-dependencies — including a `ring` — once, and the single-provider check deliberately covers
-only the product graph. The former "second copy of `ahma_mcp` under `-p`" residual is gone:
+dependencies once. Since `ureq` 3.6 none of them is `ring`, and the single-provider check
+covers the whole workspace (SPEC R-CRYPTO.1). The former "second copy of `ahma_mcp` under
+`-p`" residual is gone:
 `simplify` moved to its own crate behind `ahma_bin`'s feature, so every default-flavour `-p`
 invocation resolves `ahma_mcp` identically to the workspace build; `ahma_mcp` now carries
 exactly one cargo feature, `otel` (finding 3), off by default, so this still holds for every

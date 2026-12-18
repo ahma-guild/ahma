@@ -33,8 +33,8 @@ SPEC, not here and not only in code.
 * **The one sanctioned `-p`: `xtask`.** It is not in `default-members`, so no ordinary
   invocation reaches it — it had zero CI coverage until v0.20.2, and its tests had never
   run outside a developer's machine, despite `cargo xtask bump-version` being the command
-  that cuts every release. Its `ureq` wants `ring`, which `scripts/check-dependency-graph.sh`
-  bans from the product graph, so `--workspace` is the wrong tool. CI now runs
+  that cuts every release. Its `ureq` stack is developer tooling and stays out of the product
+  build, so CI runs it by name:
   `cargo clippy -p xtask --all-targets` and `cargo nextest run -p xtask`. Don't make a habit
   of it locally: on a persistent `target/` that invocation forks the dependency resolution
   and costs a parallel copy of ~45 shared crates. On a fresh CI runner the cost is discarded.
@@ -78,9 +78,11 @@ Before you claim "all green" and stop work, run:
    not choose, so the advisories subset proves nothing about it.
 8. **If you added a dependency that touches TLS** (anything with a `rustls`, `rcgen`,
    `quinn` or `*-tls` feature): `scripts/check-dependency-graph.sh` checks that `aws-lc-rs` is the *only*
-   rustls crypto provider in the product graph. `ring` is a second provider (another
-   native build, another copy of every primitive in every binary) and only ever arrives
-   through a dependency's *default* features — turn them off, as `ahma_http_bridge/Cargo.toml`
+   rustls crypto provider in the workspace, `xtask` included, and that `rustls` is new enough
+   to prefer post-quantum key exchange without a feature flag (SPEC R-CRYPTO.1, R-CRYPTO.2).
+   `ring` is a second provider (another native build, another copy of every primitive in
+   every binary) with no post-quantum algorithms, and only ever arrives through a
+   dependency's *default* features — turn them off, as `ahma_http_bridge/Cargo.toml`
    does for `quinn` and `rcgen`. Never carry both.
 
 If an ignored test can't run (missing platform prerequisite) or is broken, say so in the PR
@@ -604,7 +606,7 @@ Capture full logs (`<cmd> 2>&1 | tee …`) and reduce concurrency to a single te
 - **R-GUARD.1**: Pre-commit and pre-push guardrail script: `./scripts/check-guardrails.sh`.
 - **R-GUARD.2**: Guardrail scripts **must** reject newly added literal `Duration::from_secs(...)` / `Duration::from_millis(...)` patterns in timeout-sensitive handshake/bridge integration tests (`scripts/lint_test_paths.sh`).
 - **R-GUARD.3**: Guardrail scripts **should** verify that custom HTTP bridge integration tests use shared startup helpers from `tests/common/server.rs`.
-- **R-GUARD.4**: Guardrail scripts **must** run `scripts/check-dependency-graph.sh` (the single-crypto-provider check), so a dependency edit that drags `ring` back in through a default feature fails before push. PR CI runs the same script on every PR.
+- **R-GUARD.4**: Guardrail scripts **must** run `scripts/check-dependency-graph.sh` (the single-crypto-provider and `rustls` version-floor check, SPEC R-CRYPTO.1 and R-CRYPTO.2), so a dependency edit that drags `ring` back in through a default feature fails before push. PR CI runs the same script on every PR.
 - **R-GUARD.5**: Guardrail scripts **must** reject a new top-level `tests/*.rs` file that is not on the per-crate root-binary allowlist (see [Test Binary Layout](#test-binary-layout--one-binary-per-harness-class)).
 - **R-GUARD.6**: Guardrail scripts **must** reject any `skills/*/SKILL.md` over the SPEC.md
   R-SK3 500-line cap, so a skill can grow with every feature PR without anyone noticing it
