@@ -191,6 +191,7 @@ may change. `planned`: agreed and specified, not started.
 | Bundle audit | experimental | Checksum is not a signature (`ahma_bundle/SPEC.md`) |
 | `ahma setup` / `ahma uninstall` | tests-pass | R-SETUP (`ahma setup --plan`: R-SETUP.3; the guided view: R-SETUP.4), R-UNINSTALL |
 | Self-update and provenance | tests-pass | `ahma_update/SPEC.md` |
+| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); planned: an asserted TLS profile, P-384 local certificates, a post-quantum release signature |
 | Release signing (R-SIGN) | in-progress | Developer-ID signing wired, awaiting the Apple secrets (R-SIGN.1); Windows is a stated assumption (R-SIGN.3) |
 | OpenTelemetry export | tests-pass | `otel` cargo feature, off by default |
 | Code complexity analysis (`ahma simplify`) | tests-pass | `ahma_simplify/SPEC.md` |
@@ -1588,6 +1589,27 @@ pages — goes through `ahma_common::http_retry`, which owns retry (R-HTTP.1–2
   design, R8.6.4), the `--restrict-network` egress proxy (a proxy must not retry on its client's
   behalf), best-effort health probes that already poll, and `xtask` (developer tooling).
 
+## 4.8 Cryptography (R-CRYPTO)
+
+ahma chooses its own cryptography in a few places: the TLS it speaks, the certificates it
+makes, and the signatures it checks. In December 2026 the US government advised moving to
+post-quantum cryptography at once, after discoveries that weaken some classical algorithms,
+and browsers began to distrust ECDSA P-256 authority keys. These rules keep what ahma chooses
+on the safe side of that change, and make a silent step backwards fail a check.
+
+- **R-CRYPTO.1 — One crypto provider, and it is `aws-lc-rs`.** No crate in the workspace,
+  `xtask` included, may put `ring` in the compile graph of a platform CI builds. `ring` has no
+  post-quantum algorithms, so a connection it serves cannot use a hybrid key exchange; it is
+  also a second native build and a second copy of every primitive in every binary. It arrives
+  only through a dependency's default features, so it is kept out by feature and version
+  selection. `scripts/check-dependency-graph.sh` enforces this.
+- **R-CRYPTO.2 — TLS prefers a hybrid post-quantum key exchange, whatever the cargo features.**
+  Every `rustls` in `Cargo.lock` is 0.23.48 or newer. From that release the `aws-lc-rs` provider
+  offers `X25519MLKEM768` first on every connection and ranks P-384 first among the classical
+  groups. Before it, the preference depended on the `prefer-post-quantum` feature, which a
+  dependency that sets `default-features = false` drops without any error. The same script
+  enforces the floor.
+
 ## 5. Tool Definition (MTDF Schema)
 
 ### 5.1 Basic Structure
@@ -2460,6 +2482,7 @@ files with the code that implements them.
 | R-LOG, R9 | Project logging, safe live-log access | this file §4.5 |
 | R-WEB (R-NET: R-WEB.16.8's name for subprocess egress approval) | Web and subprocess egress | this file §4.6 |
 | R-HTTP | Outbound HTTP | this file §4.7 |
+| R-CRYPTO | Cryptography ahma chooses: TLS, certificates, signatures | this file §4.8 |
 | R-SETUP, R-UNINSTALL, R-LIFECYCLE, R-HUB, R-ISO, R-SIGN | Install, lifetime, hub, test isolation, signing | this file §6.5 |
 | R-PROC, R12, R13, R18–R20, R22, R23, R26 | Process lifetime, shell output, cancellation, concurrency, state machines, file tools | this file §8 |
 | R-SK | Agent skills (R-SK6, R-SK7: [AGENTS.md](AGENTS.md)) | this file §10 |

@@ -50,11 +50,13 @@ http-body-util = "0.1"
 # `quinn` and `rcgen` both default to the `ring` crypto provider. `aws-lc-rs` is already
 # mandatory (rustls' default; sigstore/tough accept nothing else; reqwest's `http3` feature
 # selects `quinn/rustls-aws-lc-rs` itself), so their defaults would link a *second* provider
-# into every binary. One provider per workspace; guarded by the
-# `test_single_rustls_crypto_provider_invariant` test.
+# into every binary. One provider per workspace (SPEC R-CRYPTO.1);
+# guarded by `scripts/check-dependency-graph.sh`.
 quinn = { version = "0.11", default-features = false, features = ["log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
-rustls = "0.23"
+# 0.23.48 is the first release that prefers the hybrid post-quantum key exchange whatever
+# features are on (SPEC R-CRYPTO.2).
+rustls = "0.23.48"
 rustls-pki-types = "1"
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing.workspace = true

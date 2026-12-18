@@ -15,7 +15,9 @@ path = "src/main.rs"
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 regex = "1.13.2"
 serde_json = "1"
-ureq = { version = "3", features = ["json"] }
+# 3.6 is the first release whose default TLS provider is `aws-lc-rs`, not `ring`
+# (SPEC R-CRYPTO.1).
+ureq = { version = "3.6", features = ["json"] }
 
 [dev-dependencies]
 tempfile = "3"
