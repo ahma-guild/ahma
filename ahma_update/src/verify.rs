@@ -49,6 +49,7 @@
 
 mod github_attestation;
 mod policy;
+pub mod release_manifest;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
