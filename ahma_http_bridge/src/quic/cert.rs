@@ -1,5 +1,8 @@
 //! TLS certificate generation for the HTTP/3 (QUIC) server.
 //!
+//! The listener's TLS is ahma's strict profile (SPEC R-CRYPTO.6): TLS 1.3, hybrid
+//! post-quantum key exchange only, an ECDSA P-384 certificate, and no early data.
+//!
 //! Prefers loading the persistent certificate from `~/.ahma/tls/` (managed by
 //! [`ahma_common::local_tls`]).  Falls back to generating a fresh ephemeral
 //! self-signed certificate when the persistent store is unavailable (e.g. on
@@ -45,23 +48,21 @@ pub fn load_or_generate() -> SelfSignedCert {
                 e
             );
             generate_self_signed_cert().unwrap_or_else(|e2| {
-                // This should never happen — rcgen generation is infallible in practice.
+                // This should never happen — key generation is infallible in practice.
                 panic!("QUIC: failed to generate ephemeral self-signed cert: {e2}");
             })
         }
     }
 }
 
-/// Generate a self-signed TLS certificate valid for `127.0.0.1` and `localhost`.
+/// Generate a self-signed TLS certificate valid for `127.0.0.1` and `localhost`, of the
+/// same kind as the stored one: ECDSA P-384 with SHA-384 (SPEC R-CRYPTO.6).
 pub fn generate_self_signed_cert() -> Result<SelfSignedCert> {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string(), "localhost".to_string()])
-            .context("Failed to generate self-signed certificate")?;
-
-    let cert_der = cert.der().to_vec();
-    let key_der = signing_key.serialize_der();
-
-    Ok(SelfSignedCert { cert_der, key_der })
+    let certs = ahma_common::local_tls::generate_self_signed()?;
+    Ok(SelfSignedCert {
+        cert_der: certs.cert_der,
+        key_der: certs.key_der,
+    })
 }
 
 /// Build a rustls `ServerConfig` suitable for HTTP/3 (QUIC) with the given certificate.
@@ -72,11 +73,12 @@ pub fn build_quic_tls_config(cert: &SelfSignedCert) -> Result<Arc<rustls::Server
     let key_der = PrivateKeyDer::try_from(cert.key_der.clone())
         .map_err(|e| anyhow::anyhow!("Invalid private key DER: {}", e))?;
 
-    // ahma's own provider (`aws-lc-rs` with ahma's key-exchange order, SPEC R-CRYPTO.3),
-    // passed explicitly rather than relying on `ServerConfig::builder()`'s process
+    // ahma's own provider, with hybrid key exchange only (SPEC R-CRYPTO.6): ahma is the
+    // server here and its clients all have the hybrid, so no classical group is offered.
+    // Passed explicitly rather than relying on `ServerConfig::builder()`'s process
     // default, so this config does not depend on whether some other component installed
     // a provider first.
-    let provider = Arc::new(ahma_common::tls_profile::crypto_provider());
+    let provider = Arc::new(ahma_common::tls_profile::local_listener_provider());
     let mut tls_config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("Failed to build TLS server config with TLS 1.3")?
@@ -84,8 +86,11 @@ pub fn build_quic_tls_config(cert: &SelfSignedCert) -> Result<Arc<rustls::Server
         .with_single_cert(vec![cert_der], key_der)
         .context("Failed to build TLS server config")?;
 
-    // HTTP/3 requires the h3 ALPN token; 0-RTT reduces latency on reconnect.
-    tls_config.max_early_data_size = u32::MAX;
+    // No early data (0-RTT): whoever records it can replay it, and no client ahma
+    // ships sends any (SPEC R-CRYPTO.6). Zero is also `rustls`'s default; it is stated
+    // so that turning it back on is a visible change.
+    tls_config.max_early_data_size = 0;
+    // HTTP/3 requires the h3 ALPN token.
     tls_config.alpn_protocols = vec![b"h3".to_vec()];
 
     Ok(Arc::new(tls_config))
@@ -106,10 +111,9 @@ mod tests {
         let _ = ahma_common::tls_profile::install_default();
     }
 
-    /// The QUIC listener offers ahma's key-exchange groups in ahma's order, not
-    /// whatever the TLS library defaults to (SPEC R-CRYPTO.3).
+    /// The QUIC listener offers hybrid key exchange and nothing else (SPEC R-CRYPTO.6).
     #[test]
-    fn build_quic_tls_config_uses_the_ahma_tls_profile() {
+    fn build_quic_tls_config_offers_hybrid_key_exchange_only() {
         let cert = generate_self_signed_cert().expect("generation should succeed");
         let config = build_quic_tls_config(&cert).expect("valid cert should build a config");
         let offered: Vec<_> = config
@@ -118,9 +122,10 @@ mod tests {
             .iter()
             .map(|g| g.name())
             .collect();
+        assert_eq!(offered, vec![rustls::NamedGroup::X25519MLKEM768]);
         assert_eq!(
             offered,
-            ahma_common::tls_profile::key_exchange_group_names()
+            ahma_common::tls_profile::local_listener_group_names()
         );
     }
 
@@ -136,8 +141,20 @@ mod tests {
         );
     }
 
+    /// The ephemeral certificate is the same kind as the stored one (SPEC R-CRYPTO.6).
     #[test]
-    fn build_quic_tls_config_sets_h3_alpn_and_early_data() {
+    fn generate_self_signed_cert_uses_a_p384_key() {
+        let cert = generate_self_signed_cert().expect("generation should succeed");
+        assert_eq!(
+            ahma_common::local_tls::key_kind(&cert.key_der),
+            ahma_common::local_tls::LocalKeyKind::EcdsaP384
+        );
+    }
+
+    /// Early data (0-RTT) can be replayed by anyone who recorded it, and nothing ahma
+    /// ships sends any, so the listener accepts none (SPEC R-CRYPTO.6).
+    #[test]
+    fn build_quic_tls_config_sets_h3_alpn_and_accepts_no_early_data() {
         ensure_crypto_provider();
         let cert = generate_self_signed_cert().expect("generation should succeed");
         let config = build_quic_tls_config(&cert).expect("valid cert should build a config");
@@ -146,11 +163,16 @@ mod tests {
             config.alpn_protocols.contains(&b"h3".to_vec()),
             "alpn_protocols must contain the h3 token"
         );
-        assert_eq!(
-            config.max_early_data_size,
-            u32::MAX,
-            "max_early_data_size must be u32::MAX for 0-RTT"
-        );
+        assert_eq!(config.max_early_data_size, 0, "early data must be off");
+    }
+
+    /// quinn accepts the TLS config: TLS 1.3, a QUIC-capable cipher suite, and an
+    /// early-data size it allows.
+    #[test]
+    fn the_quic_tls_config_is_accepted_by_quinn() {
+        let cert = generate_self_signed_cert().expect("generation should succeed");
+        let config = build_quic_tls_config(&cert).expect("valid cert should build a config");
+        crate::quic::build_quinn_server_config(config).expect("quinn accepts the config");
     }
 
     #[test]
