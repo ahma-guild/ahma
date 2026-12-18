@@ -22,6 +22,7 @@ nothing is wrong. Otherwise it counts the warnings and problems that remain
 ahma doctor                 # report only; changes nothing
 ahma doctor --fix           # offers each fix in turn: y applies it, anything else skips
 ahma doctor --path ~/proj   # check a different folder (trust, logs)
+ahma doctor --tls-probe     # also: which endpoints ahma uses are post-quantum today
 ahma doctor turn temp off   # opens ahma tui and asks the doctor in your words
 ```
 
@@ -76,10 +77,52 @@ agent the report. Only the report: `--fix` stays yours (SPEC R-PROC.7).
 | A session started in a subfolder of a git checkout whose root `.claude/settings.json` carries ahma's shell hook (Claude Code reads that file only from the folder a session starts in, so the hook never ran) | warn | none — start the session at the git root, or `ahma hooks install` for a user-level hook |
 | Whether temp folders are open to your agents (`/tmp`, or `/private/tmp` and `/private/var/folders` on macOS; on by default, SPEC R5.2.5) | info | none — the finding names the command that closes temp (`ahma settings set sandbox.disable_temp true`), or reopens it |
 | A session started in a folder that holds git checkouts (one or two folders below) whose own `.claude` settings declare hooks: Claude Code loads none of them there | info; warn when ahma's shell hook is among them and your own settings carry none | none — start the session in the checkout it works on, or `ahma hooks install` |
+| Cryptography, only when there is something to say (SPEC R-DOCTOR.14): hosts allowed TLS 1.2; `ssh` preferring a classical key exchange; SSH keys of a type to replace; Cargo or rustup without post-quantum key exchange; a P-256 local certificate | warn / info | none — each finding names the one command or the two lines for `~/.ssh/config`, or says there is nothing to do yet |
+| With `--tls-probe`: the TLS version and key-exchange group each endpoint ahma is configured to use settles on | ok / info / warn | none — a classical result is the server's to change |
 
 Every applied fix is written through the same strict read-modify-write the
 rest of ahma uses (it will not rewrite a file it cannot parse) and appended to
 `~/.ahma/permissions-audit.jsonl`.
+
+## Cryptography
+
+In December 2026 the NSA advised moving to post-quantum key exchange and away from 256-bit
+curves. ahma's own connections already follow that (SPEC R-CRYPTO); the doctor looks at the
+rest of the machine, and says nothing about what is fine:
+
+```
+[!] ssh prefers a classical key exchange (`ecdh-sha2-nistp256`)
+    ssh uses the first algorithm on its list that the server also has, so git over SSH is
+    not post-quantum even with a server that offers it (GitHub does), and can be recorded
+    now and read later. Put the post-quantum ones first, in ~/.ssh/config:
+
+        Host *
+          KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512
+[i] 1 Ed25519 SSH key(s): nothing to do yet
+    ~/.ssh/id_ed25519.pub (Ed25519) — the NSA lists Ed25519 for replacement and no break
+    is public. It stays supported and ahma keeps watching; for a new key, `ssh-keygen -t
+    ecdsa -b 384`.
+```
+
+macOS's own OpenSSH is one that puts a classical exchange first, so expect the first
+finding on a Mac until you add those two lines.
+
+These checks read local files and run `ssh -G`, `cargo --version` and `rustup --version`;
+they make no network connection. `--tls-probe` adds one check that does:
+
+```
+$ ahma doctor --tls-probe
+[i] 0 of 2 endpoint(s) ahma uses negotiate post-quantum key exchange
+    github.com: TLS 1.3, X25519: classical. The server offers no post-quantum group; nothing to change on this machine.
+    api.github.com: TLS 1.3, X25519: classical. The server offers no post-quantum group; nothing to change on this machine.
+```
+
+That is what GitHub gave on 2026-12-18. An endpoint that has a hybrid group reads
+`TLS 1.3, X25519MLKEM768: post-quantum hybrid`.
+
+It connects to where ahma looks for updates and to each model provider you configured
+with an `https` URL, completes a handshake and sends nothing else. It takes no host of its
+own, so it cannot be pointed anywhere you did not already configure.
 
 ## Asking the doctor
 

@@ -180,6 +180,102 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
     }
 }
 
+/// What one finished TLS handshake settled on, for a report (SPEC R-DOCTOR.14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Negotiated {
+    /// The protocol version.
+    pub version: ProtocolVersion,
+    /// The key-exchange group, when the library reports one.
+    pub group: Option<NamedGroup>,
+}
+
+impl Negotiated {
+    /// Whether the handshake finished on TLS 1.3.
+    pub fn is_tls13(&self) -> bool {
+        self.version == ProtocolVersion::TLSv1_3
+    }
+
+    /// Whether the key exchange has a post-quantum part: ML-KEM, alone or in a
+    /// hybrid. Read from the group's name, so a hybrid a later `rustls` adds
+    /// counts without a change here.
+    pub fn post_quantum(&self) -> bool {
+        self.group
+            .is_some_and(|group| format!("{group:?}").contains("MLKEM"))
+    }
+
+    /// `TLS 1.3, X25519MLKEM768`.
+    pub fn describe(&self) -> String {
+        let version = match self.version {
+            ProtocolVersion::TLSv1_3 => "TLS 1.3".to_string(),
+            ProtocolVersion::TLSv1_2 => "TLS 1.2".to_string(),
+            other => format!("{other:?}"),
+        };
+        match self.group {
+            Some(group) => format!("{version}, {group:?}"),
+            None => version,
+        }
+    }
+}
+
+/// Shake hands with `host:port` and report what the two ends settled on. Nothing is
+/// sent after the handshake.
+///
+/// It offers ahma's own key-exchange groups (SPEC R-CRYPTO.3), and TLS 1.2 as well
+/// as TLS 1.3: this measures what the server has, so a TLS 1.2-only server is
+/// reported as that instead of as a bare failure. The certificate is checked
+/// against the system trust store, as for any connection.
+pub fn probe_endpoint(
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+) -> Result<Negotiated, String> {
+    let verifier = rustls_platform_verifier::Verifier::new(Arc::new(provider_with_tls12()))
+        .map_err(|e| format!("could not read the system trust store: {e}"))?;
+    probe_with(Arc::new(verifier), host, port, timeout)
+}
+
+fn probe_with(
+    verifier: Arc<dyn ServerCertVerifier>,
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+) -> Result<Negotiated, String> {
+    use std::net::ToSocketAddrs;
+    let config = ClientConfig::builder_with_provider(Arc::new(provider_with_tls12()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_string())
+        .map_err(|_| format!("`{host}` is not a host name"))?;
+    let address = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("no address for the name ({e})"))?
+        .next()
+        .ok_or("no address for the name")?;
+    let mut tcp = std::net::TcpStream::connect_timeout(&address, timeout)
+        .map_err(|e| format!("could not connect ({e})"))?;
+    tcp.set_read_timeout(Some(timeout))
+        .and_then(|()| tcp.set_write_timeout(Some(timeout)))
+        .map_err(|e| e.to_string())?;
+    let mut conn =
+        rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut tcp)
+            .map_err(|e| format!("the handshake failed ({e})"))?;
+    }
+    let negotiated = Negotiated {
+        version: conn
+            .protocol_version()
+            .ok_or("the handshake finished with no protocol version")?,
+        group: conn.negotiated_key_exchange_group().map(|g| g.name()),
+    };
+    conn.send_close_notify();
+    let _ = conn.complete_io(&mut tcp);
+    Ok(negotiated)
+}
+
 /// The hosts `tls.allow_tls12` lists, read once per process from the user's settings
 /// file. Inside the sandbox that file is unreadable, the list is empty, and TLS 1.3
 /// is required of every host: the safe direction to fail in.
@@ -885,6 +981,105 @@ mod tests {
         assert_eq!(negotiated.version, ProtocolVersion::TLSv1_3);
         assert_eq!(negotiated.group, NamedGroup::X25519MLKEM768);
         assert_eq!(tls12_hosts_used(), Vec::<String>::new());
+    }
+
+    /// A TLS server on a loopback port that finishes one handshake and hangs up.
+    fn handshake_once(config: Arc<ServerConfig>) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let port = listener.local_addr().expect("local address").port();
+        let server = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the probe connects");
+            let mut conn = ServerConnection::new(config).expect("server connection");
+            while conn.is_handshaking() {
+                if conn.complete_io(&mut tcp).is_err() {
+                    // Let the client read the alert before the socket closes.
+                    let _ = conn.complete_io(&mut tcp);
+                    return;
+                }
+            }
+            // Read the client's close, so the socket is not reset under it.
+            let _ = conn.complete_io(&mut tcp);
+        });
+        (port, server)
+    }
+
+    /// SPEC R-DOCTOR.14: the probe reports the version and group a real handshake
+    /// over a socket settled on, for a server with the hybrid, one without, and a
+    /// TLS 1.2-only one.
+    #[test]
+    fn the_probe_reports_what_a_handshake_settled_on() {
+        let timeout = TestTimeouts::get(TimeoutCategory::Handshake);
+        let (cert, key) = localhost_identity();
+        let classical_only = CryptoProvider {
+            kx_groups: vec![aws_lc_rs::kx_group::X25519],
+            ..aws_lc_rs::default_provider()
+        };
+        for (server, version, group, post_quantum, described) in [
+            (
+                server_config(crypto_provider(), cert.clone(), key.clone_key()),
+                ProtocolVersion::TLSv1_3,
+                NamedGroup::X25519MLKEM768,
+                true,
+                "TLS 1.3, X25519MLKEM768",
+            ),
+            (
+                server_config(classical_only, cert.clone(), key.clone_key()),
+                ProtocolVersion::TLSv1_3,
+                NamedGroup::X25519,
+                false,
+                "TLS 1.3, X25519",
+            ),
+            (
+                tls12_only_server(cert.clone(), key.clone_key()),
+                ProtocolVersion::TLSv1_2,
+                NamedGroup::secp384r1,
+                false,
+                "TLS 1.2, secp384r1",
+            ),
+        ] {
+            let (port, served) = handshake_once(server);
+            let negotiated =
+                probe_with(verifier_trusting(cert.clone()), "127.0.0.1", port, timeout)
+                    .expect("the handshake finishes");
+            served.join().expect("the server thread");
+            assert_eq!(negotiated.version, version);
+            assert_eq!(negotiated.group, Some(group));
+            assert_eq!(negotiated.post_quantum(), post_quantum);
+            assert_eq!(negotiated.is_tls13(), version == ProtocolVersion::TLSv1_3);
+            assert_eq!(negotiated.describe(), described);
+        }
+    }
+
+    /// A certificate the trust store does not know is a failed probe, with the
+    /// reason, and so is a port nothing listens on: the probe never reports a
+    /// handshake it did not finish.
+    #[test]
+    fn the_probe_fails_with_a_reason_and_never_guesses() {
+        let timeout = TestTimeouts::get(TimeoutCategory::Handshake);
+        let (cert, key) = localhost_identity();
+        let (other_cert, _) = localhost_identity();
+        let (port, served) = handshake_once(server_config(crypto_provider(), cert, key));
+        let refused = probe_with(
+            verifier_trusting(other_cert.clone()),
+            "127.0.0.1",
+            port,
+            timeout,
+        )
+        .expect_err("an untrusted certificate");
+        served.join().expect("the server thread");
+        assert!(refused.contains("handshake failed"), "{refused}");
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed_port = closed.local_addr().expect("local address").port();
+        drop(closed);
+        let unreachable = probe_with(
+            verifier_trusting(other_cert),
+            "127.0.0.1",
+            closed_port,
+            timeout,
+        )
+        .expect_err("nothing listens there");
+        assert!(unreachable.contains("could not connect"), "{unreachable}");
     }
 
     #[test]

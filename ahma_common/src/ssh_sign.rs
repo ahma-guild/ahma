@@ -242,7 +242,49 @@ pub enum SshKeyKind {
     Other,
 }
 
+/// Where a key type stands against current advice (SPEC R-CRED.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStanding {
+    /// Nothing to say.
+    Fine,
+    /// Listed for replacement with no public break: supported, and watched.
+    Watch,
+    /// Listed for replacement, and a stronger key costs one command.
+    Replace,
+}
+
 impl SshKeyKind {
+    /// The kind of the key on an `authorized_keys`-style line (`type base64
+    /// [comment]`), as a `.pub` file holds it. `None` when the line is not one.
+    pub fn of_public_key_line(line: &str) -> Option<Self> {
+        let mut parts = line.split_whitespace();
+        let kind = parts.next()?;
+        let blob = decode_base64(parts.next()?)?;
+        let mut rest = blob.as_slice();
+        (take_u32_prefixed(&mut rest)? == kind.as_bytes()).then(|| Self::of_public_blob(&blob))
+    }
+
+    /// The name a person reads: `ECDSA P-256`, `2048-bit RSA`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Ed25519 => "Ed25519".to_string(),
+            Self::EcdsaP256 => "ECDSA P-256".to_string(),
+            Self::EcdsaP384 => "ECDSA P-384".to_string(),
+            Self::Rsa { bits } => format!("{bits}-bit RSA"),
+            Self::Other => "another type".to_string(),
+        }
+    }
+
+    /// Where this key type stands.
+    pub fn standing(&self) -> KeyStanding {
+        match self {
+            Self::EcdsaP256 => KeyStanding::Replace,
+            Self::Rsa { bits } if *bits < RSA_MIN_BITS => KeyStanding::Replace,
+            Self::Ed25519 => KeyStanding::Watch,
+            Self::EcdsaP384 | Self::Rsa { .. } | Self::Other => KeyStanding::Fine,
+        }
+    }
+
     /// The kind of the key in the public key blob `blob`.
     pub fn of_public_blob(blob: &[u8]) -> Self {
         let mut rest = blob;
@@ -464,6 +506,50 @@ mod key_kind_tests {
             assert_eq!(SshKeyKind::EcdsaP384.consent_note(first), None);
             assert_eq!(SshKeyKind::Other.consent_note(first), None);
         }
+    }
+
+    /// What the consent line says and what the doctor says come from one
+    /// judgement of the key's type.
+    #[test]
+    fn a_key_types_standing_and_its_consent_line_agree() {
+        for kind in [
+            SshKeyKind::Ed25519,
+            SshKeyKind::EcdsaP256,
+            SshKeyKind::EcdsaP384,
+            SshKeyKind::Rsa { bits: 2048 },
+            SshKeyKind::Rsa { bits: 3072 },
+            SshKeyKind::Other,
+        ] {
+            let (every_time, first_time) = (kind.consent_note(false), kind.consent_note(true));
+            match kind.standing() {
+                KeyStanding::Replace => assert!(every_time.is_some(), "{kind:?}"),
+                KeyStanding::Watch => {
+                    assert!(every_time.is_none() && first_time.is_some(), "{kind:?}")
+                }
+                KeyStanding::Fine => assert!(first_time.is_none(), "{kind:?}"),
+            }
+        }
+        assert_eq!(SshKeyKind::Rsa { bits: 2048 }.label(), "2048-bit RSA");
+        assert_eq!(SshKeyKind::EcdsaP256.label(), "ECDSA P-256");
+    }
+
+    #[test]
+    fn a_public_key_line_tells_its_kind() {
+        assert_eq!(
+            SshKeyKind::of_public_key_line(&format!("ssh-ed25519 {ED25519} me@laptop")),
+            Some(SshKeyKind::Ed25519)
+        );
+        assert_eq!(
+            SshKeyKind::of_public_key_line(&format!("ecdsa-sha2-nistp384 {P384}")),
+            Some(SshKeyKind::EcdsaP384)
+        );
+        assert_eq!(
+            SshKeyKind::of_public_key_line(&format!("ssh-rsa {ED25519}")),
+            None,
+            "the name outside must be the name inside"
+        );
+        assert_eq!(SshKeyKind::of_public_key_line("not a key"), None);
+        assert_eq!(SshKeyKind::of_public_key_line(""), None);
     }
 
     /// Ed25519 stays supported; the first consent for a key says where it stands.
