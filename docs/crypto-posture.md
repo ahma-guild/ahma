@@ -1,0 +1,94 @@
+# Cryptography posture — what ahma uses, and what it is watching
+
+**Status:** stable, on by default, introduced after v0.23.7. One part is still planned: the
+post-quantum release signature. SPEC: [R-CRYPTO](../SPEC.md), R-CRED.12, R-DOCTOR.14.
+
+## Why
+
+In December 2026 the NSA advised moving to post-quantum cryptography at once, and listed
+what to replace: TLS older than 1.3, key exchange with no post-quantum part, and
+signatures on 256-bit curves (ECDSA P-256, Ed25519). No break of any of them is public.
+The advice exists because traffic recorded today can be read later by whoever breaks its
+key exchange, and because replacing keys takes years.
+
+ahma is a security boundary, so it should not be the part of your setup that is still on
+last year's defaults. This page says what ahma does about it, what it leaves to you with
+one clear line, and what is still classical and why.
+
+## What ahma does for you, with nothing to set up
+
+| Where | What you get |
+| --- | --- |
+| Every HTTPS connection ahma makes (updates, model providers, MCP servers, fetched pages) | TLS 1.3 only. Key exchange is the hybrid `X25519MLKEM768` wherever the server has it: an attacker must break both X25519 and ML-KEM. |
+| A server that offers only TLS 1.2 | Refused, with the host, the reason and the one setting that allows it ([`tls.allow_tls12`](settings.md#tls-12-hosts-tlsallow_tls12)). |
+| ahma's own HTTP/3 listener (`ahma serve http`) | Hybrid key exchange or no connection; ECDSA P-384 certificates; no early data. A stored P-256 certificate is replaced when the server starts. |
+| `git push` over SSH from the sandbox | The [SSH key broker](ssh-agent-broker.md) signs with ECDSA P-384 key files, and tells you once, at the question, where a P-256, short RSA or Ed25519 key stands. |
+| The build | One crypto library (`aws-lc-rs`), no `ring`, no OpenSSL; a `rustls` new enough to prefer the hybrid whatever a dependency's features say. CI fails a change that goes back on any of these. |
+
+## What is yours to decide
+
+ahma brings these to you where you decide, in one line, and refuses nothing that would only
+stop your work:
+
+- **A host that needs TLS 1.2.** List it in `tls.allow_tls12`. ahma warns at the first
+  TLS 1.2 connection in each process that it is not post-quantum hardened, and `ahma doctor`
+  lists the hosts until you remove them.
+- **Your SSH keys.** For a new key: `ssh-keygen -t ecdsa -b 384`. See
+  [Key types](ssh-agent-broker.md#key-types).
+- **Your SSH client's key-exchange order.** Some OpenSSH builds, macOS's among them, put a
+  classical exchange first, and then use it even with a server that offers a post-quantum
+  one. `ahma doctor` reports it with the two lines to add to `~/.ssh/config`.
+
+## Checking a machine
+
+```bash
+ahma doctor              # includes the cryptography checks; silent on what is fine
+ahma doctor --tls-probe  # also shakes hands with the endpoints ahma is configured to use
+```
+
+`--tls-probe` connects to where ahma looks for updates and to each model provider you
+configured with an `https` URL, completes a TLS handshake, sends nothing, and reports the
+TLS version and key-exchange group each one settled on. It takes no host of its own, so it
+cannot be pointed anywhere you did not already configure. See
+[doctor.md](doctor.md#cryptography).
+
+## What is still classical
+
+| What | Why | What would change it |
+| --- | --- | --- |
+| Key exchange with GitHub (`ahma update`, release downloads) | GitHub's servers offer no hybrid group; measured 2026-12-18 they accept only `X25519` and `secp256r1` from ahma's list. | GitHub turning one on. ahma already offers the hybrid first, so nothing changes on your side. |
+| Release verification (Sigstore) | Sigstore's keys are ECDSA P-256 and its digests SHA-256. | A second, post-quantum release signature (ML-DSA-87 over a SHA-512 manifest) that must also pass: planned, see [release-signing.md](release-signing.md). |
+| Certificates ahma makes | No certificate authority or client can use a post-quantum certificate today. P-384 is the classical strength the NSA keeps in the meantime, and a certificate signature cannot be attacked from a recording. | Post-quantum certificates in `rustls` and its clients. |
+| Ed25519 SSH keys | Supported: no break is public, and it is what most people have. | A public weakness, or OpenSSH shipping a post-quantum signature. |
+| Cargo's and rustup's own downloads | Not ahma's code. On macOS and Windows no Cargo has post-quantum key exchange yet. | A Cargo or rustup release; `ahma doctor` says when yours is behind. |
+
+Not affected, and left alone: session tokens and tab secrets (random bits, no public-key
+mathematics), the browser pairing code (its strength is the miss limit), and SHA-256 file
+digests.
+
+## Watch list
+
+These are the decisions on this page that a piece of news could change. At every release
+the list is re-read, and each line is either confirmed or becomes a change (SPEC
+R-CRYPTO.7). Last re-read: 2026-12-18.
+
+| Watching | Change ahma when |
+| --- | --- |
+| Ed25519 | A weakness is published, or the NSA's advice becomes a deadline: stop advising nothing, and move the consent line from "first time" to "every time". |
+| X25519 and P-256 in the client's key-exchange list | GitHub's hosts accept the hybrid or P-384: remove both groups (SPEC R-CRYPTO.3). |
+| `X25519MLKEM768`, the 768-bit hybrid | `rustls` 0.23.49 clears the 14-day dependency age gate (25 December 2026): add `SECP384R1MLKEM1024` ahead of it, for clients and for ahma's listener. |
+| Sigstore's keys and digests | Sigstore publishes a post-quantum plan, or ahma's second signature ships: update the table above and [release-signing.md](release-signing.md). |
+| TLS 1.2 on the hosts ahma reaches by default | Any of them stops offering TLS 1.3 (CI's handshake tests would not catch a remote change; `ahma doctor --tls-probe` does). |
+| Cargo on macOS and Windows; rustup before 1.29.4 | The fixes ship: change the doctor's toolchain finding from "nothing to do" to the update command. |
+| OpenSSH post-quantum signatures | OpenSSH ships one: the broker learns the key type, and it becomes the key ahma advises. |
+| `aws-lc-rs` and `rustls` advisories | Any RustSec advisory: `cargo deny check` runs on every PR. |
+
+## See also
+
+- [settings.md](settings.md#tls-12-hosts-tlsallow_tls12): `tls.allow_tls12`
+- [ssh-agent-broker.md](ssh-agent-broker.md#key-types): SSH key types
+- [connection-modes.md](connection-modes.md): the HTTP/3 listener
+- [doctor.md](doctor.md#cryptography): the cryptography checks
+- [release-signing.md](release-signing.md): how a release is verified
+- SPEC: R-CRYPTO.1 to R-CRYPTO.7 (the rules, the inventory of every algorithm, and this
+  watch list), R-CRED.12, R-DOCTOR.14

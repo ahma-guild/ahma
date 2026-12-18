@@ -326,6 +326,13 @@ attestation altogether. So a release = landing a version bump on `main`.
    > only stale duplicates of already-merged commits). If you are unsure local `main` has no
    > unpushed work, confirm with the human before resetting.
 
+2a. **Re-read the cryptography watch list** (SPEC R-CRYPTO.7): the table under *Watch list*
+   in `docs/crypto-posture.md`. For each line, check whether the fact it depends on still
+   holds (a dated line such as "clears the age gate on …" is the usual one to have changed).
+   Tell the human which lines changed. A changed line becomes its own `/ahmadev land` before
+   the bump, or a line in the release summary saying why it waits. Then set the page's
+   "Last re-read" date; that edit rides in the bump PR.
+
 3. **Decide the version. HUMAN GATE.** Default = increment the patch component `Z` of the
    current `[workspace.package].version` in `Cargo.toml`. Show the human the diff since the
    last release tag and the proposed `vX.Y.Z`, and confirm before bumping. Only deviate from
