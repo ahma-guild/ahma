@@ -191,7 +191,7 @@ may change. `planned`: agreed and specified, not started.
 | Bundle audit | experimental | Checksum is not a signature (`ahma_bundle/SPEC.md`) |
 | `ahma setup` / `ahma uninstall` | tests-pass | R-SETUP (`ahma setup --plan`: R-SETUP.3; the guided view: R-SETUP.4), R-UNINSTALL |
 | Self-update and provenance | tests-pass | `ahma_update/SPEC.md` |
-| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); planned: an asserted TLS profile, P-384 local certificates, a post-quantum release signature |
+| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); ahma's own key-exchange order, installed process-wide and checked by real handshakes (R-CRYPTO.3); an inventory of every algorithm ahma chooses (R-CRYPTO.4). Planned: TLS 1.3 by default, P-384 local certificates, a post-quantum release signature |
 | Release signing (R-SIGN) | in-progress | Developer-ID signing wired, awaiting the Apple secrets (R-SIGN.1); Windows is a stated assumption (R-SIGN.3) |
 | OpenTelemetry export | tests-pass | `otel` cargo feature, off by default |
 | Code complexity analysis (`ahma simplify`) | tests-pass | `ahma_simplify/SPEC.md` |
@@ -1609,6 +1609,39 @@ on the safe side of that change, and make a silent step backwards fail a check.
   groups. Before it, the preference depended on the `prefer-post-quantum` feature, which a
   dependency that sets `default-features = false` drops without any error. The same script
   enforces the floor.
+- **R-CRYPTO.3 — ahma states its own key-exchange order, in one place, and a handshake test
+  checks it.** `ahma_common::tls_profile` lists the groups every TLS connection offers:
+  `X25519MLKEM768`, then `secp384r1`, then `X25519`, then `secp256r1`. Both binaries install
+  it as the process-wide `rustls` default before anything else touches TLS, so every HTTPS
+  client inherits it with no change where the client is built; a server ahma runs (the QUIC
+  listener) is given it explicitly. A library default is somebody else's decision and can
+  change in a patch release, so the order is pinned by a test, and two more tests run real
+  handshakes (one in memory, one through a `reqwest` client and a socket) and assert that the
+  group negotiated is the hybrid.
+  - The 256-bit curves are last, and are there only because servers ahma depends on accept
+    nothing else. Measured 2026-12-18: `github.com`, `api.github.com`,
+    `raw.githubusercontent.com`, `uploads.github.com`, `codeload.github.com` and `ghcr.io`
+    refuse a handshake that offers only the hybrid and P-384, and accept `X25519` or
+    `secp256r1`. Without those two groups `ahma update` cannot reach its own releases.
+    Remove them when those hosts take a stronger group.
+  - No other TLS stack. `native-tls`, `openssl` and `openssl-sys` are banned in `deny.toml`:
+    a connection made through one of them never sees this profile.
+  - A second provider installed before ahma's is reported, never silently accepted.
+- **R-CRYPTO.4 — The inventory: every algorithm ahma chooses, and where each stands.** A
+  change to one of these is a change to this table in the same PR.
+
+  | Where | What ahma uses today | Standing |
+  |---|---|---|
+  | TLS key exchange, every client and the QUIC listener | R-CRYPTO.3's four groups, hybrid first | Hybrid wherever the server has it. Classical against a server that does not: GitHub today. |
+  | TLS protocol version, outbound | TLS 1.3 preferred, TLS 1.2 still accepted | Planned: TLS 1.3 unless a host is named in settings, with a notice that the host is not post-quantum hardened. |
+  | TLS protocol version, QUIC listener | TLS 1.3 only | Good. Early data (0-RTT) is on and is replayable; planned: off. |
+  | Certificates ahma generates (`~/.ahma/tls`, the QUIC listener) | Self-signed ECDSA P-256 with SHA-256 | Planned: P-384 with SHA-384, and a stored P-256 certificate replaced on load. |
+  | Release verification (`ahma verify`, `ahma update`) | Sigstore: ECDSA P-256 keys for Fulcio, Rekor and the certificate-transparency log, SHA-256 digests | Entirely classical. Planned: a second, post-quantum signature (ML-DSA-87 over a SHA-512 manifest) that must also pass. |
+  | SSH key broker, signing from a key file | Ed25519 only | No public break. The NSA lists EdDSA for replacement; planned: P-384 key files, and a note at first consent. |
+  | SSH key broker, checking a host key | Ed25519, ECDSA P-256 and P-384, RSA with SHA-2; SHA-1 signatures refused | Follows what the host offers. |
+  | Session tokens and tab secrets | 122 or 244 random bits (one or two version-4 UUIDs), compared in constant time | Not affected: no public-key mathematics. |
+  | Browser pairing code | 8 characters of 5 bits, single use, with a miss limit | Not affected: strength is the miss limit, not the length. |
+  | File digests (`SHA256SUMS`, audit records) | SHA-256 | Not affected by quantum search in practice; SHA-384 or SHA-512 wherever a new format is introduced. |
 
 ## 5. Tool Definition (MTDF Schema)
 

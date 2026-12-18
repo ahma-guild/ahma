@@ -113,6 +113,9 @@ opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
 psl = "2.1"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false }
+# 0.23.48 is the first release that prefers the hybrid post-quantum key exchange whatever
+# features are on (SPEC R-CRYPTO.2).
+rustls = "0.23.48"
 rmcp = { version = "3.9.0", features = [
     "server",
     "client",

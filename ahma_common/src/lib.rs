@@ -16,7 +16,7 @@
 //! | Operations | [`event_dispatcher`], [`op_identity`] |
 //! | Per-user hub | [`hub`], [`hub_history`] |
 //! | MCP wire | [`mcp_methods`], [`mcp_protocol`], [`session_event`], [`keepalive`], [`sse`], [`peer_factory`] |
-//! | Process and platform | [`exe_identity`], [`test_isolation`], [`process_guard`], [`timeouts`], [`file_uri`], [`hostname`], [`fs_lock`], [`local_socket`], [`local_tls`], [`digest`], [`git`] |
+//! | Process and platform | [`exe_identity`], [`test_isolation`], [`process_guard`], [`timeouts`], [`file_uri`], [`hostname`], [`fs_lock`], [`local_socket`], [`local_tls`], [`tls_profile`], [`digest`], [`git`] |
 //! | Shared definitions | [`harness`], [`prompts`], [`skills`], [`simplify_args`], [`state_machine`], [`doctor`], [`observability`], [`shell_words`] |
 //!
 //! ## Design Goal: Workspace Consistency
@@ -92,5 +92,6 @@ pub mod state_machine;
 pub mod test_isolation;
 pub mod timeouts;
 pub mod timestamp;
+pub mod tls_profile;
 pub mod web_approval;
 pub mod web_policy;

@@ -98,6 +98,17 @@ wildcards = "allow"
 # First-party per-crate license boundaries are enforced separately by
 # `scripts/check-license-boundaries.sh`, because cargo-deny bans apply
 # globally rather than by dependent crate.
+#
+# TLS is rustls with ahma's own key-exchange profile (SPEC R-CRYPTO.1, R-CRYPTO.3).
+# These are the other TLS stacks a dependency's features could bring in beside it.
+# A connection made through one of them never sees that profile. (`security-framework`
+# is in the graph and stays: `rustls-native-certs` uses it to read the macOS trust
+# store, and no handshake goes through it.)
+deny = [
+    { crate = "native-tls", reason = "TLS goes through rustls with ahma's key-exchange profile (SPEC R-CRYPTO.3); turn off the dependency feature that selects native-tls" },
+    { crate = "openssl", reason = "TLS goes through rustls with ahma's key-exchange profile (SPEC R-CRYPTO.3); turn off the dependency feature that selects OpenSSL" },
+    { crate = "openssl-sys", reason = "TLS goes through rustls with ahma's key-exchange profile (SPEC R-CRYPTO.3); turn off the dependency feature that selects OpenSSL" },
+]
 
 # ---------------------------------------------------------------------------
 # Sources – crates.io only (no git dependencies)
