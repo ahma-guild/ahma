@@ -13,6 +13,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+pub mod crypto;
+
 use crate::approver::ApproverSurface;
 use crate::config::{AhmaSettings, settings_path};
 use crate::permissions::{
@@ -74,6 +76,18 @@ pub enum FindingId {
     ConfinedDaemon,
     GrantPromptPace,
     TempAccess,
+    /// Hosts allowed TLS 1.2 (SPEC R-DOCTOR.14, as the five below).
+    CryptoTls12Hosts,
+    /// The key-exchange order `ssh` offers.
+    CryptoSshKex,
+    /// The types of the SSH keys under `~/.ssh`.
+    CryptoSshKeys,
+    /// Cargo's and rustup's own downloads.
+    CryptoToolchain,
+    /// The key of ahma's local TLS certificate.
+    CryptoLocalTls,
+    /// What the endpoints ahma uses negotiate (`ahma doctor --tls-probe`).
+    CryptoEndpoints,
 }
 
 /// One thing the doctor noticed.
@@ -354,6 +368,9 @@ pub struct DoctorInput {
     /// The permissions audit log, oldest first, for the decision-habit report
     /// (SPEC R-DOCTOR.8). Empty when there is no log.
     pub audit_entries: Vec<crate::permissions::AuditEntry>,
+    /// Where this machine's cryptography stands (SPEC R-DOCTOR.14). `None`
+    /// skips the checks (tests).
+    pub crypto: Option<crypto::CryptoProbe>,
 }
 
 /// A long-lived build helper (sccache above all) that was started from inside
@@ -404,6 +421,9 @@ impl DoctorInput {
             audit_entries: crate::permissions::audit_path()
                 .map(|p| crate::permissions::read_audit_entries(&p))
                 .unwrap_or_default(),
+            crypto: Some(crypto::CryptoProbe::collect(
+                crate::config::ahma_home_dir().as_deref(),
+            )),
         }
     }
 }
@@ -442,6 +462,13 @@ pub fn run(input: &DoctorInput) -> Vec<Finding> {
             }
         };
         check_git_auth(probe, settings, &mut findings);
+    }
+    if let Some(probe) = &input.crypto {
+        crypto::check(
+            probe,
+            settings.as_ref().unwrap_or(&AhmaSettings::default()),
+            &mut findings,
+        );
     }
     check_confined_daemons(&input.confined_daemons, &mut findings);
     check_decision_habits(&input.audit_entries, &mut findings);
@@ -1846,6 +1873,7 @@ mod tests {
             version: "1".into(),
             build_id: "b".into(),
             git_auth: None,
+            crypto: None,
             confined_daemons: Vec::new(),
             audit_entries: Vec::new(),
         }
@@ -2532,6 +2560,7 @@ mod hook_and_grant_tool_tests {
             version: "1".into(),
             build_id: "b".into(),
             git_auth: None,
+            crypto: None,
             confined_daemons: Vec::new(),
             audit_entries: Vec::new(),
         }

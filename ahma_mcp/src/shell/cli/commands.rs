@@ -2942,6 +2942,23 @@ pub(crate) fn run_doctor_command(args: super::DoctorArgs) -> Result<()> {
         let mut input = ahma_common::doctor::DoctorInput::for_workspace(&workspace);
         // SPEC R-DOCTOR.7: build daemons left running inside a sandbox.
         input.confined_daemons = crate::sandbox::confinement::confined_daemons();
+        // SPEC R-DOCTOR.14: the one check that uses the network, and only when asked.
+        if args.tls_probe
+            && let Some(crypto) = input.crypto.as_mut()
+        {
+            use ahma_common::doctor::crypto;
+            let provider_urls: Vec<String> = ahma_common::config::AhmaConfig::load()
+                .providers
+                .into_iter()
+                .map(|p| p.base_url)
+                .collect();
+            let endpoints = crypto::configured_endpoints(&provider_urls);
+            eprintln!(
+                "Shaking hands with {} endpoint(s) ahma is configured to use...",
+                endpoints.len()
+            );
+            crypto.endpoints = crypto::probe_endpoints(&endpoints, crypto::PROBE_TIMEOUT);
+        }
         input
     });
     print!("{}", ahma_common::doctor::render(&findings));

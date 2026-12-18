@@ -1628,8 +1628,11 @@ pub struct DoctorArgs {
     /// The folder to check (trust, logs). Defaults to the current directory.
     #[arg(long)]
     pub path: Option<std::path::PathBuf>,
+    /// Also connect to the endpoints ahma is configured to use (where it looks for updates, and each model provider with an https URL) and report the TLS version and key-exchange group each one settles on, so you can see which of them are post-quantum today. It completes a handshake and sends nothing else. It takes no host of its own, so it cannot be pointed anywhere you did not already configure. Without this flag the doctor makes no network connection.
+    #[arg(long)]
+    pub tls_probe: bool,
     /// A question or request in your own words, such as `ahma doctor turn temp off` or `ahma doctor why are my builds slow`. Opens ahma tui with `/doctor <words>`: the model you connected (`/connect`) answers from this report and can point you at a fix, a setting or a command, but never applies one. Without a terminal, the report is printed instead.
-    #[arg(trailing_var_arg = true, conflicts_with_all = ["fix", "path"], value_name = "WORDS")]
+    #[arg(trailing_var_arg = true, conflicts_with_all = ["fix", "path", "tls_probe"], value_name = "WORDS")]
     pub words: Vec<String>,
 }
 
@@ -4953,10 +4956,31 @@ mod tests {
             panic!("doctor");
         };
         assert_eq!(args.tui_command(), None, "no words: the plain report");
+        assert!(!args.tls_probe, "no network connection unless asked");
 
         assert!(
             Cli::try_parse_from(["ahma", "doctor", "--fix", "why"]).is_err(),
             "--fix offers the report's fixes; a question goes to the TUI"
+        );
+    }
+
+    /// SPEC R-DOCTOR.14: the probe is a flag with no value, so it cannot be
+    /// pointed at a host.
+    #[test]
+    fn the_doctors_tls_probe_is_a_flag_that_takes_no_host() {
+        let cli = Cli::try_parse_from(["ahma", "doctor", "--tls-probe"]).unwrap();
+        let Subcommands::Doctor(args) = cli.command else {
+            panic!("doctor");
+        };
+        assert!(args.tls_probe);
+        assert_eq!(args.tui_command(), None);
+        assert!(
+            Cli::try_parse_from(["ahma", "doctor", "--tls-probe=example.com"]).is_err(),
+            "no host of its own"
+        );
+        assert!(
+            Cli::try_parse_from(["ahma", "doctor", "--tls-probe", "example.com"]).is_err(),
+            "a word after it is a question for the TUI, which the flag excludes"
         );
     }
 
