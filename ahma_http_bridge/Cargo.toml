@@ -54,9 +54,7 @@ http-body-util = "0.1"
 # guarded by `scripts/check-dependency-graph.sh`.
 quinn = { version = "0.11", default-features = false, features = ["log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
-# 0.23.48 is the first release that prefers the hybrid post-quantum key exchange whatever
-# features are on (SPEC R-CRYPTO.2).
-rustls = "0.23.48"
+rustls.workspace = true
 rustls-pki-types = "1"
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing.workspace = true

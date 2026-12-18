@@ -50,6 +50,8 @@ opentelemetry_sdk = { workspace = true, optional = true }
 # Core types only (no TLS, no JSON): `http_retry` classifies `reqwest` errors and
 # statuses for every HTTP-calling crate, each of which enables its own features.
 reqwest.workspace = true
+# `tls_profile` names the key-exchange groups every TLS connection offers (SPEC R-CRYPTO.3).
+rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = [
@@ -80,5 +82,7 @@ path = "src/bin/ahma_coverage.rs"
 required-features = ["coverage"]
 
 [dev-dependencies]
+# `tls_profile`'s end-to-end test builds a real HTTPS client.
+reqwest = { workspace = true, features = ["rustls"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "test-util"] }

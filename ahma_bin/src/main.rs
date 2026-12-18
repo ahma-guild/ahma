@@ -27,6 +27,21 @@ use ahma_mcp::utils::logging::{
 /// the generous figure costs nothing until it is used.
 const MAIN_STACK_BYTES: usize = 16 * 1024 * 1024;
 
+/// Put every TLS connection this process opens on ahma's key-exchange profile (SPEC
+/// R-CRYPTO.3). Before the runtime and before any HTTP client exists: a client keeps
+/// the provider that was the default when it was built.
+fn install_tls_profile() {
+    if !ahma_common::tls_profile::install_default() {
+        // Unreachable from `main`, where nothing has touched TLS yet. Said aloud
+        // rather than ignored, because the alternative is connecting on a profile
+        // nobody chose.
+        eprintln!(
+            "ahma: another TLS provider was installed first, so connections will not use \
+             ahma's key-exchange order. Please report this."
+        );
+    }
+}
+
 fn main() -> Result<()> {
     // The link helper (SPEC R-LINK.1), run inside the sandbox as `$BROWSER`
     // or `ahma open-url`: first, before any runtime, settings or CLI parsing,
@@ -47,6 +62,7 @@ fn main() -> Result<()> {
     if args.nth(1).as_deref() == Some(ahma_mcp::askpass::SUBCOMMAND) {
         std::process::exit(ahma_mcp::askpass::run(args.next()));
     }
+    install_tls_profile();
     // The real main thread waits for work only it can do — `ahma desktop`'s
     // window (SPEC R-DESK.3) — until the runtime says it is done.
     let (main_tx, main_rx) = std::sync::mpsc::channel();

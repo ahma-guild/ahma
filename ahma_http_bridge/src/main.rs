@@ -94,6 +94,10 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Every TLS connection this process opens offers ahma's key-exchange groups (SPEC
+    // R-CRYPTO.3). First, before any client or listener exists.
+    let tls_profile_installed = ahma_common::tls_profile::install_default();
+
     // Parse args early so tracing flags are available before logging init.
     let args = Args::parse();
 
@@ -113,6 +117,15 @@ async fn main() -> anyhow::Result<()> {
         .with(otel_layer);
 
     subscriber.init();
+
+    if !tls_profile_installed {
+        // Unreachable from `main`, where nothing has touched TLS yet. Logged rather
+        // than ignored: the alternative is connecting on a profile nobody chose.
+        tracing::warn!(
+            "another TLS provider was installed first; connections will not use ahma's \
+             key-exchange order (SPEC R-CRYPTO.3)"
+        );
+    }
 
     // Determine server command: explicit arg > local debug binary > default
     let cwd = std::env::current_dir()?;
