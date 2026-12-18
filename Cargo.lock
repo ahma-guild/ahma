@@ -223,7 +223,6 @@ dependencies = [
  "owo-colors",
  "parking_lot",
  "quinn",
- "rcgen",
  "reqwest",
  "rustls",
  "rustls-pki-types",

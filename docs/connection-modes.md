@@ -318,8 +318,18 @@ HTTP/3 (406), so clients keep it on HTTP/2 or 1.1 (ahma_http_bridge R8.7.3).
 ```bash
 ahma tls init     # create the certificate (idempotent; `ahma setup` does this for you)
 ahma tls rotate   # replace it (e.g. every 30 days, or after a key compromise)
-ahma tls status   # path, age, and whether rotation is recommended
+ahma tls status   # path, age, key type, and whether rotation is recommended
 ```
 
 The private key (`~/.ahma/tls/key.der`) is mode `0600` on Unix. The certificate is self-signed
 and used only for local loopback QUIC sessions.
+
+The HTTP/3 listener is strict about its TLS (SPEC R-CRYPTO.6):
+
+- It accepts hybrid post-quantum key exchange (`X25519MLKEM768`) and nothing else. A client
+  that cannot do that stays on HTTP/2 or HTTP/1.1.
+- The certificate key is ECDSA P-384. A P-256 certificate made by an older ahma is replaced
+  the next time `ahma serve http` starts, with one warning in the log. `ahma tls status`
+  shows the key type. Restart any ahma server that was already running, so it picks up the
+  new certificate.
+- It accepts no early data (0-RTT).

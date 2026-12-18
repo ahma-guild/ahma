@@ -457,6 +457,45 @@ mod ahma_mcp_tests {
         );
     }
 
+    /// `ahma tls init` writes a P-384 identity and `ahma tls status` names the key
+    /// (SPEC R-CRYPTO.6).
+    #[test]
+    fn test_ahma_tls_init_makes_a_p384_key_and_status_says_so() {
+        let binary = build_binary_cached("ahma_bin", "ahma");
+        let tls_dir = TempDir::new().expect("tempdir");
+
+        let init = test_command(&binary)
+            .arg("--tls-dir")
+            .arg(tls_dir.path())
+            .args(["tls", "init"])
+            .output()
+            .expect("Failed to execute ahma tls init");
+        assert!(
+            init.status.success(),
+            "ahma tls init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        assert!(tls_dir.path().join("cert.der").exists());
+        assert!(tls_dir.path().join("key.der").exists());
+
+        let status = test_command(&binary)
+            .arg("--tls-dir")
+            .arg(tls_dir.path())
+            .args(["tls", "status"])
+            .output()
+            .expect("Failed to execute ahma tls status");
+        let stdout = String::from_utf8_lossy(&status.stdout);
+        assert!(status.status.success(), "ahma tls status failed: {stdout}");
+        assert!(
+            stdout.contains("ECDSA P-384"),
+            "status names the key: {stdout}"
+        );
+        assert!(
+            !stdout.contains("Replacement"),
+            "a P-384 key needs no replacement: {stdout}"
+        );
+    }
+
     #[test]
     fn test_ahma_mcp_version() {
         let binary = build_binary_cached("ahma_bin", "ahma");

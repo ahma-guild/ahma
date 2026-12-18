@@ -17,7 +17,8 @@
 //! reads that default when it builds a client, and `sigstore`'s TUF client installs its
 //! own only when none is present, so one call at the top of `main` covers every HTTPS
 //! client ahma constructs, with no change at the places that construct them. A server
-//! ahma runs itself passes [`crypto_provider`] explicitly.
+//! ahma runs itself passes [`local_listener_provider`] explicitly: the same profile
+//! with the classical groups taken out (SPEC R-CRYPTO.6).
 //!
 //! A program that embeds ahma's crates as a library and wants the same profile calls
 //! [`install_default`] before it opens its first connection.
@@ -89,6 +90,34 @@ fn provider_with_tls12() -> CryptoProvider {
     CryptoProvider {
         kx_groups: key_exchange_groups(),
         ..aws_lc_rs::default_provider()
+    }
+}
+
+/// The key-exchange groups a listener offers when ahma runs it for ahma's own clients
+/// (SPEC R-CRYPTO.6): hybrids, and nothing else.
+///
+/// [`key_exchange_groups`] ends in classical groups because ahma does not choose the
+/// servers it has to reach. Here ahma is the server, every client it ships has the
+/// hybrid, and so there is nothing a classical fallback would be for: a client that
+/// cannot do a hybrid exchange is refused, not served with less.
+pub fn local_listener_key_exchange_groups() -> Vec<&'static dyn SupportedKxGroup> {
+    vec![aws_lc_rs::kx_group::X25519MLKEM768]
+}
+
+/// The names of [`local_listener_key_exchange_groups`], in the same order.
+pub fn local_listener_group_names() -> Vec<NamedGroup> {
+    local_listener_key_exchange_groups()
+        .iter()
+        .map(|g| g.name())
+        .collect()
+}
+
+/// [`crypto_provider`] with [`local_listener_key_exchange_groups`] in place of the
+/// client's list: for a listener ahma runs itself (SPEC R-CRYPTO.6).
+pub fn local_listener_provider() -> CryptoProvider {
+    CryptoProvider {
+        kx_groups: local_listener_key_exchange_groups(),
+        ..crypto_provider()
     }
 }
 
@@ -689,6 +718,51 @@ mod tests {
             server_config(classical_server, cert, key),
         );
         assert_eq!(group, NamedGroup::secp384r1);
+    }
+
+    /// A listener ahma runs for its own clients offers hybrids and nothing else
+    /// (R-CRYPTO.6): there is no classical group to fall back to.
+    #[test]
+    fn a_local_listener_offers_hybrid_groups_only() {
+        assert_eq!(
+            local_listener_group_names(),
+            vec![NamedGroup::X25519MLKEM768]
+        );
+        let provider = local_listener_provider();
+        assert!(!provider.cipher_suites.is_empty());
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .all(|suite| suite.version().version == ProtocolVersion::TLSv1_3)
+        );
+    }
+
+    #[test]
+    fn an_ahma_client_reaches_a_local_listener_on_the_hybrid() {
+        let (cert, key) = localhost_identity();
+        let server = server_config(local_listener_provider(), cert.clone(), key);
+        let client = client_config(crypto_provider(), cert);
+        assert_eq!(negotiate(client, server), NamedGroup::X25519MLKEM768);
+    }
+
+    /// The other half of "hybrid only": a client with every classical group ahma
+    /// knows, and no hybrid, is turned away.
+    #[test]
+    fn a_local_listener_refuses_a_client_that_has_no_hybrid_group() {
+        use aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519};
+        let (cert, key) = localhost_identity();
+        let server = server_config(local_listener_provider(), cert.clone(), key);
+        let classical = CryptoProvider {
+            kx_groups: vec![SECP384R1, X25519, SECP256R1],
+            ..aws_lc_rs::default_provider()
+        };
+        let refused = try_negotiate(client_config(classical, cert), server, "localhost")
+            .expect_err("a client with no hybrid group is refused");
+        assert_eq!(
+            refused,
+            rustls::Error::AlertReceived(AlertDescription::HandshakeFailure)
+        );
     }
 
     #[test]

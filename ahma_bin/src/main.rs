@@ -409,7 +409,8 @@ fn dispatch_simplify(_args: ahma_common::simplify_args::SimplifyArgs) -> Result<
 
 fn dispatch_tls(args: ahma_mcp::shell::TlsArgs) -> Result<()> {
     use ahma_common::local_tls::{
-        LocalTlsConfig, check_rotation_needed, generate_and_save, rotate,
+        LocalKeyKind, LocalTlsConfig, check_rotation_needed, generate_and_save, key_kind,
+        load_certs, rotate,
     };
 
     let config = LocalTlsConfig::from_env();
@@ -458,6 +459,14 @@ fn dispatch_tls(args: ahma_mcp::shell::TlsArgs) -> Result<()> {
             println!("  Certificate : {}", config.cert_path().display());
             println!("  Private key : {}", config.key_path().display());
             println!("  Age         : {} day(s)", age_days);
+            let kind = load_certs(&config)
+                .map(|certs| key_kind(&certs.key_der))
+                .unwrap_or(LocalKeyKind::Other);
+            println!("  Key         : {}", kind.label());
+            // SPEC R-CRYPTO.6: a P-256 key is about to be replaced.
+            if let Some(advice) = kind.advice() {
+                println!("  Replacement : {advice}");
+            }
             if rotation_needed {
                 println!("  Rotation    : RECOMMENDED (certificate is 30+ days old)");
                 println!("  Run `ahma tls rotate` to regenerate it.");
