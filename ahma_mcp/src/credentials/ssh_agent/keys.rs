@@ -1,6 +1,7 @@
 //! SSH keys as the broker handles them: public key blobs and their
 //! fingerprints, signature verification, and signing with an unencrypted
-//! ed25519 key file read on the host. Every private-key operation goes through
+//! ed25519 or ECDSA P-384 key file read on the host (SPEC R-CRED.8,
+//! R-CRED.12). Every private-key operation goes through
 //! `aws-lc-rs`, the one crypto provider in ahma's graph (SPEC R-CRED.8): no
 //! second implementation of any primitive, and none of the `rsa` crate, whose
 //! timing advisory `deny.toml` tolerates only for public-key operations.
@@ -16,8 +17,8 @@ pub enum KeyError {
     NotOpenSsh,
     /// Protected by a passphrase: it is used through the human's own agent.
     Encrypted,
-    /// A key type the host does not sign with (RSA, ECDSA, security keys): it
-    /// is used through the human's own agent.
+    /// A key type the host does not sign with (RSA, ECDSA P-256 and P-521,
+    /// security keys): it is used through the human's own agent.
     Unsupported(String),
     /// The file does not parse.
     Malformed,
@@ -34,11 +35,26 @@ impl std::fmt::Display for KeyError {
     }
 }
 
-/// An unencrypted ed25519 key read from a file on the host, for one signature.
-/// The secret is wiped when this is dropped.
+/// The key types the host signs with from a file (SPEC R-CRED.8, R-CRED.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKeyKind {
+    /// `ssh-ed25519`: the secret is the 32-byte seed.
+    Ed25519,
+    /// `ecdsa-sha2-nistp384`: the secret is the 48-byte big-endian scalar.
+    EcdsaP384,
+}
+
+/// The name of the P-384 key type, and of its signatures.
+const P384: &str = "ecdsa-sha2-nistp384";
+/// The size in bytes of a P-384 scalar, and of each half of a signature.
+const P384_WIDTH: usize = 48;
+
+/// An unencrypted ed25519 or ECDSA P-384 key read from a file on the host,
+/// for one signature. The secret is wiped when this is dropped.
 pub struct FileKey {
     public_blob: Vec<u8>,
-    seed: [u8; 32],
+    kind: FileKeyKind,
+    secret: Vec<u8>,
     comment: String,
 }
 
@@ -53,8 +69,8 @@ impl std::fmt::Debug for FileKey {
 
 impl Drop for FileKey {
     fn drop(&mut self) {
-        for b in self.seed.iter_mut() {
-            // SAFETY: `b` is a valid, aligned reference into `self.seed`.
+        for b in self.secret.iter_mut() {
+            // SAFETY: `b` is a valid, aligned reference into `self.secret`.
             unsafe { std::ptr::write_volatile(b, 0) };
         }
         std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
@@ -70,20 +86,74 @@ impl FileKey {
         &self.comment
     }
 
-    /// Sign `data`, returning an SSH signature blob (`string "ssh-ed25519",
-    /// string signature`).
+    /// Sign `data`, returning an SSH signature blob: `string "ssh-ed25519",
+    /// string signature`, or for P-384 `string "ecdsa-sha2-nistp384", string
+    /// (mpint r, mpint s)` (RFC 5656 section 3.1.2).
     pub fn sign(&self, data: &[u8]) -> Option<Vec<u8>> {
-        let public = ed25519_public(&self.public_blob)?;
-        let pair = signature::Ed25519KeyPair::from_seed_and_public_key(&self.seed, public).ok()?;
-        debug_assert_eq!(pair.public_key().as_ref(), public);
-        let sig = pair.sign(data);
-        Some(
-            Writer::new()
-                .string(b"ssh-ed25519")
-                .string(sig.as_ref())
-                .finish(),
-        )
+        match self.kind {
+            FileKeyKind::Ed25519 => {
+                let public = ed25519_public(&self.public_blob)?;
+                let pair =
+                    signature::Ed25519KeyPair::from_seed_and_public_key(&self.secret, public)
+                        .ok()?;
+                debug_assert_eq!(pair.public_key().as_ref(), public);
+                let sig = pair.sign(data);
+                Some(
+                    Writer::new()
+                        .string(b"ssh-ed25519")
+                        .string(sig.as_ref())
+                        .finish(),
+                )
+            }
+            FileKeyKind::EcdsaP384 => {
+                let pair = p384_pair(&self.secret, p384_public(&self.public_blob)?)?;
+                let sig = pair
+                    .sign(&aws_lc_rs::rand::SystemRandom::new(), data)
+                    .ok()?;
+                // aws-lc-rs returns r and s as two fixed-width halves.
+                let (r, s) = sig.as_ref().split_at_checked(P384_WIDTH)?;
+                let inner = Writer::new().string(&mpint(r)).string(&mpint(s)).finish();
+                Some(
+                    Writer::new()
+                        .string(P384.as_bytes())
+                        .string(&inner)
+                        .finish(),
+                )
+            }
+        }
     }
+}
+
+/// An unsigned big-endian integer as an SSH `mpint`: no leading zeros, and
+/// one zero byte in front when the top bit is set (RFC 4251 section 5).
+fn mpint(unsigned_bytes: &[u8]) -> Vec<u8> {
+    let digits = unsigned(unsigned_bytes);
+    let mut out = Vec::with_capacity(digits.len() + 1);
+    if digits.first().is_some_and(|b| b & 0x80 != 0) {
+        out.push(0);
+    }
+    out.extend_from_slice(digits);
+    out
+}
+
+/// The curve point of an `ecdsa-sha2-nistp384` public key blob.
+fn p384_public(blob: &[u8]) -> Option<&[u8]> {
+    let mut r = Reader::new(blob);
+    if r.string()? != P384.as_bytes() || r.string()? != b"nistp384" {
+        return None;
+    }
+    r.string()
+}
+
+/// The P-384 signing key for `scalar` (48 bytes, big-endian), or `None` when
+/// it is not the private half of `point`.
+fn p384_pair(scalar: &[u8], point: &[u8]) -> Option<signature::EcdsaKeyPair> {
+    signature::EcdsaKeyPair::from_private_key_and_public_key(
+        &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+        scalar,
+        point,
+    )
+    .ok()
 }
 
 /// The 32-byte public key of an `ssh-ed25519` public key blob.
@@ -97,7 +167,7 @@ fn ed25519_public(blob: &[u8]) -> Option<&[u8]> {
 }
 
 /// Parse an `openssh-key-v1` private key file into a key the host can sign
-/// with: unencrypted ed25519 only.
+/// with: unencrypted ed25519 or ECDSA P-384 only.
 pub fn parse_private_key(text: &str) -> Result<FileKey, KeyError> {
     let body: String = text
         .lines()
@@ -131,25 +201,53 @@ pub fn parse_private_key(text: &str) -> Result<FileKey, KeyError> {
         return Err(KeyError::Malformed);
     }
     let kind = private.utf8().ok_or(KeyError::Malformed)?;
-    if kind != "ssh-ed25519" {
-        return Err(KeyError::Unsupported(kind.to_string()));
+    match kind {
+        "ssh-ed25519" => {
+            let public = private.string().ok_or(KeyError::Malformed)?;
+            let secret = private.string().ok_or(KeyError::Malformed)?;
+            let comment = private.string().ok_or(KeyError::Malformed)?;
+            // The secret is seed || public key, and must agree with the public blob.
+            if secret.len() != 64
+                || &secret[32..] != public
+                || ed25519_public(&public_blob) != Some(public)
+            {
+                return Err(KeyError::Malformed);
+            }
+            Ok(FileKey {
+                comment: String::from_utf8_lossy(comment).into_owned(),
+                kind: FileKeyKind::Ed25519,
+                secret: secret[..32].to_vec(),
+                public_blob,
+            })
+        }
+        P384 => {
+            let curve = private.string().ok_or(KeyError::Malformed)?;
+            let point = private.string().ok_or(KeyError::Malformed)?;
+            let scalar = unsigned(private.string().ok_or(KeyError::Malformed)?);
+            let comment = private.string().ok_or(KeyError::Malformed)?;
+            if curve != b"nistp384"
+                || scalar.len() > P384_WIDTH
+                || p384_public(&public_blob) != Some(point)
+            {
+                return Err(KeyError::Malformed);
+            }
+            // The file writes the scalar as an mpint; the key pair takes it at
+            // the curve's full width.
+            let mut key = FileKey {
+                comment: String::from_utf8_lossy(comment).into_owned(),
+                kind: FileKeyKind::EcdsaP384,
+                secret: vec![0u8; P384_WIDTH],
+                public_blob,
+            };
+            key.secret[P384_WIDTH - scalar.len()..].copy_from_slice(scalar);
+            // The scalar must be the private half of the point the file names.
+            if p384_pair(&key.secret, point).is_none() {
+                return Err(KeyError::Malformed);
+            }
+            Ok(key)
+        }
+        other => Err(KeyError::Unsupported(other.to_string())),
     }
-    let public = private.string().ok_or(KeyError::Malformed)?;
-    let secret = private.string().ok_or(KeyError::Malformed)?;
-    let comment =
-        String::from_utf8_lossy(private.string().ok_or(KeyError::Malformed)?).into_owned();
-    // The secret is seed || public key, and must agree with the public blob.
-    if secret.len() != 64 || &secret[32..] != public || ed25519_public(&public_blob) != Some(public)
-    {
-        return Err(KeyError::Malformed);
-    }
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&secret[..32]);
-    Ok(FileKey {
-        public_blob,
-        seed,
-        comment,
-    })
 }
 
 /// The public key blob of an `authorized_keys`-style line (`type base64 [comment]`).
@@ -273,6 +371,20 @@ Jl0xB6PUZH8pwIYOulHc0vIT74eV+7F00Ic8jZ9IZMgmgixMHDgr39vkSWha7uNeLDsHEP
 zdbYUnMIxPdT/DZw==
 -----END OPENSSH PRIVATE KEY-----
 ";
+    /// `ssh-keygen -t ecdsa -b 384 -N ''`.
+    pub const PLAIN_P384: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAiAAAABNlY2RzYS
+1zaGEyLW5pc3RwMzg0AAAACG5pc3RwMzg0AAAAYQTzf6Yxk7K0+awf1RfudGfiOXhc9Jp1
+SBO+wmLOk5J5equq/duien41NWkKUq44dE/oAI0qJKNWziIPWwXhEx4+7XYDYTR6hltMDS
+ah67EjvbkAe84e/2P35WwzVATdhq0AAADYNb+Z2TW/mdkAAAATZWNkc2Etc2hhMi1uaXN0
+cDM4NAAAAAhuaXN0cDM4NAAAAGEE83+mMZOytPmsH9UX7nRn4jl4XPSadUgTvsJizpOSeX
+qrqv3bonp+NTVpClKuOHRP6ACNKiSjVs4iD1sF4RMePu12A2E0eoZbTA0moeuxI725AHvO
+Hv9j9+VsM1QE3YatAAAAMQCd7bEEZdK+vhNPEUYsT0XP1/cJOJ1YXhnmjVOP+ytiR7bgUh
+gxuUCnGpWijIbE2LYAAAAMZml4dHVyZUBhaG1hAQID
+-----END OPENSSH PRIVATE KEY-----
+";
+    pub const PLAIN_P384_PUB: &str = "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBPN/pjGTsrT5rB/VF+50Z+I5eFz0mnVIE77CYs6Tknl6q6r926J6fjU1aQpSrjh0T+gAjSoko1bOIg9bBeETHj7tdgNhNHqGW0wNJqHrsSO9uQB7zh7/Y/flbDNUBN2GrQ== fixture@ahma";
+    pub const PLAIN_P384_FP: &str = "SHA256:py411X23bNjnK0DhpRjS11bbwOg8HM46jgue2Dx8tms";
     /// `ssh-keygen -t ecdsa -b 256 -N ''`.
     pub const PLAIN_ECDSA: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
@@ -320,6 +432,15 @@ v304Bi7/MNS0/zlhLofhB8BetfT2IjqF6HXAjxRxSbHlGZVHRGzSVU7nY2xc9Gjuf0LpJ/
 t/d31dKeVL/wol093QdVtSOg==
 -----END SSH SIGNATURE-----
 ";
+    const P384_SIG: &str = "-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAAIgAAAATZWNkc2Etc2hhMi1uaXN0cDM4NAAAAAhuaXN0cDM4NAAAAG
+EE83+mMZOytPmsH9UX7nRn4jl4XPSadUgTvsJizpOSeXqrqv3bonp+NTVpClKuOHRP6ACN
+KiSjVs4iD1sF4RMePu12A2E0eoZbTA0moeuxI725AHvOHv9j9+VsM1QE3YatAAAABGZpbG
+UAAAAAAAAABnNoYTUxMgAAAIUAAAATZWNkc2Etc2hhMi1uaXN0cDM4NAAAAGoAAAAxAKN1
+tUaRV/9a9enM0XlhY+yX4JHr7h1/mFyXPyw5ECdX1evQ+bQfb5O5oYXLCia0HAAAADEAmL
+vFYkYKY1TAlWTEpj19Q7XepLAPGSXY/e/LNCujuDq3dHkdSD/TVBmYgQo91Tto
+-----END SSH SIGNATURE-----
+";
     const ED25519_SIG: &str = "-----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgdKCTL6Anf5udR/85IC2kKpRQxU
 heCwsfrkxGL/tefNAAAAAEZmlsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx
@@ -363,6 +484,7 @@ OQAAAEDpi8zbMGRHLLTkgogu3u77aZ4eaBctfYezFxad2+jMXqyKKjPclL+8OeVJLxTVFK
         for (public_line, armored) in [
             (PLAIN_ED25519_PUB, ED25519_SIG),
             (ECDSA_PUB, ECDSA_SIG),
+            (PLAIN_P384_PUB, P384_SIG),
             (RSA_PUB, RSA_SIG),
         ] {
             let (public, _) = parse_public_key_line(public_line).unwrap();
@@ -414,6 +536,62 @@ mod tests {
         );
     }
 
+    /// SPEC R-CRED.12: a P-384 key file is one the host signs with itself.
+    #[test]
+    fn an_unencrypted_p384_key_signs_what_its_public_key_verifies() {
+        let key = parse_private_key(PLAIN_P384).expect("parses");
+        let (public, comment) = parse_public_key_line(PLAIN_P384_PUB).unwrap();
+        assert_eq!(key.public_blob(), public.as_slice());
+        assert_eq!(key.comment(), "fixture@ahma");
+        assert_eq!(comment, "fixture@ahma");
+        assert_eq!(
+            fingerprint(&public),
+            PLAIN_P384_FP,
+            "as ssh-keygen -l prints it"
+        );
+        assert_eq!(key_type(&public).as_deref(), Some("ecdsa-sha2-nistp384"));
+
+        let sig = key.sign(b"session data").expect("signs");
+        assert_eq!(
+            Reader::new(&sig).utf8(),
+            Some("ecdsa-sha2-nistp384"),
+            "the signature names its algorithm"
+        );
+        assert!(verify(&public, b"session data", &sig));
+        assert!(!verify(&public, b"other data", &sig));
+        let again = key.sign(b"session data").expect("signs again");
+        assert!(verify(&public, b"session data", &again));
+        let shown = format!("{key:?}");
+        assert!(
+            !shown.contains("secret") && !shown.contains("scalar"),
+            "Debug never prints the secret: {shown}"
+        );
+    }
+
+    /// The private half must belong to the public half the file names: a file
+    /// whose scalar was altered is refused, not signed with.
+    #[test]
+    fn a_p384_key_whose_halves_disagree_is_malformed() {
+        let body: String = PLAIN_P384
+            .lines()
+            .filter(|l| !l.starts_with("-----"))
+            .collect();
+        let mut raw = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap();
+        // The file ends: scalar, comment (4 + 12 bytes), 3 bytes of padding.
+        let last_scalar_byte = raw.len() - 3 - 16 - 1;
+        raw[last_scalar_byte] ^= 1;
+        let altered = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        );
+        assert_eq!(
+            parse_private_key(&altered).unwrap_err(),
+            KeyError::Malformed
+        );
+    }
+
     #[test]
     fn keys_the_host_does_not_sign_with_say_why() {
         assert_eq!(
@@ -442,7 +620,13 @@ mod tests {
     /// keys this parser refuses.
     #[test]
     fn the_doctor_agrees_which_key_files_the_host_signs_with() {
-        for text in [PLAIN_ED25519, LOCKED_ED25519, PLAIN_ECDSA, "not a key"] {
+        for text in [
+            PLAIN_ED25519,
+            PLAIN_P384,
+            LOCKED_ED25519,
+            PLAIN_ECDSA,
+            "not a key",
+        ] {
             assert_eq!(
                 ahma_common::ssh_sign::host_signs_key_file(text),
                 parse_private_key(text).is_ok(),

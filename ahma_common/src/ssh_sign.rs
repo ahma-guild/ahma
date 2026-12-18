@@ -178,9 +178,9 @@ pub fn allowed(
 }
 
 /// Whether the broker signs with the private key file `text` on the host
-/// itself: an unencrypted ed25519 `openssh-key-v1` key (SPEC R-CRED.8). Any
-/// other key — passphrase-protected, RSA, ECDSA, a security key — is used only
-/// through the human's own agent. Only the header is read, so `ahma doctor`
+/// itself: an unencrypted ed25519 or ECDSA P-384 `openssh-key-v1` key (SPEC
+/// R-CRED.8, R-CRED.12). Any other key — passphrase-protected, RSA, ECDSA
+/// P-256 or P-521, a security key — is used only through the human's own agent. Only the header is read, so `ahma doctor`
 /// can tell which keys need `ssh-add` without parsing a secret;
 /// `ahma_mcp`'s `ssh_agent::keys::parse_private_key` is what signs, and a test
 /// there holds the two to the same answer.
@@ -204,12 +204,89 @@ pub fn host_signs_key_file(text: &str) -> bool {
         let key_count = rest.get(..4)?;
         rest = &rest[4..];
         let mut public_blob = take_u32_prefixed(&mut rest)?;
+        let kind = take_u32_prefixed(&mut public_blob)?;
         Some(
             key_count == 1u32.to_be_bytes()
-                && take_u32_prefixed(&mut public_blob)? == b"ssh-ed25519",
+                && (kind == b"ssh-ed25519" || kind == b"ecdsa-sha2-nistp384"),
         )
     };
     header().unwrap_or(false)
+}
+
+/// The smallest RSA modulus, in bits, that gets no remark: what CNSA 1.0 set
+/// and current guidance still accepts until RSA is retired (SPEC R-CRED.12).
+pub const RSA_MIN_BITS: u32 = 3072;
+
+/// The command that makes the key type ahma advises: ECDSA P-384, which every
+/// OpenSSH since 5.7 has, which the broker signs with from a key file, and
+/// which the NSA does not list for replacement.
+pub const NEW_KEY_COMMAND: &str = "ssh-keygen -t ecdsa -b 384";
+
+/// The type of an SSH key, as far as what the human is told about its strength
+/// goes (SPEC R-CRED.12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshKeyKind {
+    /// `ssh-ed25519`.
+    Ed25519,
+    /// `ecdsa-sha2-nistp256`.
+    EcdsaP256,
+    /// `ecdsa-sha2-nistp384`.
+    EcdsaP384,
+    /// `ssh-rsa`, with the size of its modulus.
+    Rsa {
+        /// Modulus size in bits.
+        bits: u32,
+    },
+    /// Anything else, security keys (`sk-*`) included: advice to replace one
+    /// is advice to buy hardware, so nothing is said.
+    Other,
+}
+
+impl SshKeyKind {
+    /// The kind of the key in the public key blob `blob`.
+    pub fn of_public_blob(blob: &[u8]) -> Self {
+        let mut rest = blob;
+        match take_u32_prefixed(&mut rest) {
+            Some(b"ssh-ed25519") => Self::Ed25519,
+            Some(b"ecdsa-sha2-nistp256") => Self::EcdsaP256,
+            Some(b"ecdsa-sha2-nistp384") => Self::EcdsaP384,
+            Some(b"ssh-rsa") => {
+                let modulus = take_u32_prefixed(&mut rest)
+                    .and_then(|_exponent| take_u32_prefixed(&mut rest))
+                    .map(|n| &n[n.iter().position(|b| *b != 0).unwrap_or(n.len())..]);
+                match modulus {
+                    Some([top, more @ ..]) => Self::Rsa {
+                        bits: (more.len() as u32) * 8 + (8 - top.leading_zeros()),
+                    },
+                    _ => Self::Other,
+                }
+            }
+            _ => Self::Other,
+        }
+    }
+
+    /// One line for the human who is about to allow this key, when there is
+    /// something to say (SPEC R-CRED.12): a P-256 or short RSA key every time,
+    /// and an Ed25519 key only at its first consent (`first_consent`: no grant
+    /// names the key yet). A key that needs no remark gets none.
+    pub fn consent_note(&self, first_consent: bool) -> Option<String> {
+        match self {
+            Self::EcdsaP256 => Some(format!(
+                "This key is ECDSA P-256, a size the NSA now lists for replacement; it still \
+                 works, and `{NEW_KEY_COMMAND}` makes a stronger one."
+            )),
+            Self::Rsa { bits } if *bits < RSA_MIN_BITS => Some(format!(
+                "This key is {bits}-bit RSA, shorter than the {RSA_MIN_BITS} bits now advised; \
+                 it still works, and `{NEW_KEY_COMMAND}` makes a stronger one."
+            )),
+            Self::Ed25519 if first_consent => Some(
+                "This key is Ed25519, a type the NSA now lists for replacement; no break is \
+                 public, it stays supported, and ahma keeps watching."
+                    .to_string(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// One SSH wire `string` (a big-endian `u32` length, then that many bytes),
@@ -270,6 +347,18 @@ Jl0xB6PUZH8pwIYOulHc0vIT74eV+7F00Ic8jZ9IZMgmgixMHDgr39vkSWha7uNeLDsHEP
 zdbYUnMIxPdT/DZw==
 -----END OPENSSH PRIVATE KEY-----
 ";
+    /// `ssh-keygen -t ecdsa -b 384 -N ''`.
+    const PLAIN_P384: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAiAAAABNlY2RzYS
+1zaGEyLW5pc3RwMzg0AAAACG5pc3RwMzg0AAAAYQTzf6Yxk7K0+awf1RfudGfiOXhc9Jp1
+SBO+wmLOk5J5equq/duien41NWkKUq44dE/oAI0qJKNWziIPWwXhEx4+7XYDYTR6hltMDS
+ah67EjvbkAe84e/2P35WwzVATdhq0AAADYNb+Z2TW/mdkAAAATZWNkc2Etc2hhMi1uaXN0
+cDM4NAAAAAhuaXN0cDM4NAAAAGEE83+mMZOytPmsH9UX7nRn4jl4XPSadUgTvsJizpOSeX
+qrqv3bonp+NTVpClKuOHRP6ACNKiSjVs4iD1sF4RMePu12A2E0eoZbTA0moeuxI725AHvO
+Hv9j9+VsM1QE3YatAAAAMQCd7bEEZdK+vhNPEUYsT0XP1/cJOJ1YXhnmjVOP+ytiR7bgUh
+gxuUCnGpWijIbE2LYAAAAMZml4dHVyZUBhaG1hAQID
+-----END OPENSSH PRIVATE KEY-----
+";
     /// `ssh-keygen -t ecdsa -b 256 -N ''`.
     const PLAIN_ECDSA: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
@@ -284,10 +373,11 @@ UAAAAgb7aSNxA3WMmSyfkRHINIQqv++ErAcI2buzfm4qNRfVgAAAAHZWNAYWhtYQE=
     /// `ahma doctor` says "run `ssh-add`" only for a key the broker cannot
     /// sign with itself, so the header has to be read exactly.
     #[test]
-    fn only_an_unencrypted_ed25519_key_is_signed_on_the_host() {
+    fn only_an_unencrypted_ed25519_or_p384_key_is_signed_on_the_host() {
         assert!(host_signs_key_file(PLAIN_ED25519));
+        assert!(host_signs_key_file(PLAIN_P384), "P-384 (SPEC R-CRED.12)");
         assert!(!host_signs_key_file(LOCKED_ED25519), "passphrase");
-        assert!(!host_signs_key_file(PLAIN_ECDSA), "ecdsa");
+        assert!(!host_signs_key_file(PLAIN_ECDSA), "ecdsa P-256");
         assert!(!host_signs_key_file(
             "-----BEGIN RSA PRIVATE KEY-----\nMII=\n-----END RSA PRIVATE KEY-----"
         ));
@@ -297,6 +387,95 @@ UAAAAgb7aSNxA3WMmSyfkRHINIQqv++ErAcI2buzfm4qNRfVgAAAAHZWNAYWhtYQE=
         ));
         let truncated: String = PLAIN_ED25519.lines().take(2).collect::<Vec<_>>().join("\n");
         assert!(!host_signs_key_file(&truncated), "no END line, short body");
+    }
+}
+
+#[cfg(test)]
+mod key_kind_tests {
+    //! Public keys made with `ssh-keygen` for these tests. They protect nothing.
+    use super::*;
+
+    const ED25519: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIHSgky+gJ3+bnUf/OSAtpCqUUMVIXgsLH65MRi/7XnzQ";
+    const P256: &str = "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJq/ARmBApy7J/ct0Y8NctuWsGG4DkCcr3z/aQNZt+LrW0nAN+0mJyhrTlAq4maKP7wNCCTLx2HczsreQSK2OcU=";
+    const P384: &str = "AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBPN/pjGTsrT5rB/VF+50Z+I5eFz0mnVIE77CYs6Tknl6q6r926J6fjU1aQpSrjh0T+gAjSoko1bOIg9bBeETHj7tdgNhNHqGW0wNJqHrsSO9uQB7zh7/Y/flbDNUBN2GrQ==";
+    const RSA_3072: &str = "AAAAB3NzaC1yc2EAAAADAQABAAABgQDF7WKLbBKz3SV7zp1movu0L5KdZlK+UuJvVztvgqR9gwcmSGZNlImPokNiJ/pwBczBvdr03szsiBK6ZOstx/h8mgTSjMb8KytH6INw7yC+Rzqy1+k9/UfQKoE2IxRqML1/oO5Syxnd2QculrVrU3qC5caBn/dVIL/xeMkqOaAvueB2EONNqQwlIAuEH4dF1vSd0scjqaYiFFfr00PXsqcVKXpd1dBiUdpg7KNuTA6VCss3XFlS63Y6YjqOCPvwdhdxykDQQHX/pVpfOjXSAWoT8dreDKN8RNUQ/KUWlb570MHj7RuvMbR7iH4+wBye3veL6vZvYVLSykoVnT3inaLcB3bZPoGy+mCvm5h7lrGc5+1Wn6g/ax7p291S8C5Vwy+g/pY7BGaKxRqi3Eu7LmjOBxvPOuMe11QVW6WxZuF76qR2fzoyTP6Ou7ftZOK9ImC5YpIpM/zT/23OJPF350CMYeB3AAl5pdkyQWliVLNjb2dt5B6bl0uPBrUwABNql+8=";
+
+    fn kind(base64: &str) -> SshKeyKind {
+        SshKeyKind::of_public_blob(&decode_base64(base64).expect("base64"))
+    }
+
+    /// A public key blob for `ssh-rsa` with a modulus of exactly `bits` bits.
+    fn rsa_blob(bits: u32) -> Vec<u8> {
+        let mut modulus = vec![0xffu8; (bits as usize).div_ceil(8)];
+        modulus[0] = 0xff >> ((8 - bits % 8) % 8);
+        // A leading zero, as the SSH wire format writes a modulus whose top bit is set.
+        modulus.insert(0, 0);
+        let mut blob = Vec::new();
+        for part in [&b"ssh-rsa"[..], &[1, 0, 1], &modulus] {
+            blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        blob
+    }
+
+    #[test]
+    fn a_public_key_blob_tells_its_kind() {
+        assert_eq!(kind(ED25519), SshKeyKind::Ed25519);
+        assert_eq!(kind(P256), SshKeyKind::EcdsaP256);
+        assert_eq!(kind(P384), SshKeyKind::EcdsaP384);
+        assert_eq!(kind(RSA_3072), SshKeyKind::Rsa { bits: 3072 });
+        assert_eq!(
+            SshKeyKind::of_public_blob(&rsa_blob(2048)),
+            SshKeyKind::Rsa { bits: 2048 }
+        );
+        assert_eq!(
+            SshKeyKind::of_public_blob(&rsa_blob(3071)),
+            SshKeyKind::Rsa { bits: 3071 }
+        );
+        let mut security_key = Vec::new();
+        let name = b"sk-ssh-ed25519@openssh.com";
+        security_key.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        security_key.extend_from_slice(name);
+        assert_eq!(SshKeyKind::of_public_blob(&security_key), SshKeyKind::Other);
+        assert_eq!(SshKeyKind::of_public_blob(b""), SshKeyKind::Other);
+        assert_eq!(
+            SshKeyKind::of_public_blob(&[0, 0, 0, 9, 1]),
+            SshKeyKind::Other
+        );
+    }
+
+    /// SPEC R-CRED.12: what the human reads about the key before saying yes.
+    #[test]
+    fn a_weak_key_type_gets_one_line_and_a_strong_one_gets_none() {
+        for first in [true, false] {
+            let p256 = SshKeyKind::EcdsaP256.consent_note(first).expect("P-256");
+            assert!(p256.contains("P-256"), "{p256}");
+            assert!(p256.contains("ssh-keygen -t ecdsa -b 384"), "{p256}");
+            assert!(!p256.contains('\n'), "one line: {p256}");
+
+            let rsa = SshKeyKind::Rsa { bits: 2048 }
+                .consent_note(first)
+                .expect("RSA 2048");
+            assert!(rsa.contains("2048") && rsa.contains("3072"), "{rsa}");
+            assert!(rsa.contains("ssh-keygen -t ecdsa -b 384"), "{rsa}");
+
+            assert_eq!(SshKeyKind::Rsa { bits: 3072 }.consent_note(first), None);
+            assert_eq!(SshKeyKind::Rsa { bits: 4096 }.consent_note(first), None);
+            assert_eq!(SshKeyKind::EcdsaP384.consent_note(first), None);
+            assert_eq!(SshKeyKind::Other.consent_note(first), None);
+        }
+    }
+
+    /// Ed25519 stays supported; the first consent for a key says where it stands.
+    #[test]
+    fn an_ed25519_key_gets_its_note_at_the_first_consent_only() {
+        let note = SshKeyKind::Ed25519
+            .consent_note(true)
+            .expect("first consent");
+        assert!(note.contains("Ed25519"), "{note}");
+        assert!(note.contains("no break is public"), "{note}");
+        assert!(!note.contains('\n'), "one line: {note}");
+        assert_eq!(SshKeyKind::Ed25519.consent_note(false), None);
     }
 }
 

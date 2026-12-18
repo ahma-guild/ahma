@@ -9,6 +9,7 @@ use super::keys::{self, FileKey};
 use super::known_hosts;
 use super::proto::{self, Request};
 use super::purpose::{self, Purpose, SessionBind};
+use ahma_common::ssh_sign::SshKeyKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
@@ -56,6 +57,8 @@ impl Destination {
 pub struct SignRequest {
     pub key_fingerprint: String,
     pub key_comment: String,
+    /// The key's type, for what the human is told about it (SPEC R-CRED.12).
+    pub key_kind: SshKeyKind,
     pub destination: Destination,
 }
 
@@ -270,6 +273,7 @@ impl Broker {
         let request = SignRequest {
             key_fingerprint: keys::fingerprint(key_blob),
             key_comment: comment,
+            key_kind: SshKeyKind::of_public_blob(key_blob),
             destination: self.destination(bound, &purpose::classify(data)),
         };
         if let Decision::Deny(why) = self.consent.decide(&request).await {
@@ -395,7 +399,10 @@ impl crate::credentials::host::SocketService for Broker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::keys::fixtures::{PLAIN_ED25519, PLAIN_ED25519_FP};
+    use super::super::keys::fixtures::{
+        PLAIN_ED25519, PLAIN_ED25519_FP, PLAIN_ED25519_PUB, PLAIN_P384, PLAIN_P384_FP,
+        PLAIN_P384_PUB,
+    };
     use super::super::keys::{self, parse_private_key};
     use super::super::proto::{self, Writer};
     use super::*;
@@ -438,10 +445,7 @@ mod tests {
         std::fs::write(home.join(".ssh/id_ed25519.pub"), "ignored").unwrap();
         let line = format!(
             "github.com {}\n",
-            super::super::keys::fixtures::PLAIN_ED25519_PUB
-                .rsplit_once(' ')
-                .unwrap()
-                .0
+            PLAIN_ED25519_PUB.rsplit_once(' ').unwrap().0
         );
         std::fs::write(home.join(".ssh/known_hosts"), line).unwrap();
         let consent = Arc::new(Stub {
@@ -527,6 +531,7 @@ mod tests {
         let asked = f.consent.asked.lock().clone();
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].key_fingerprint, PLAIN_ED25519_FP);
+        assert_eq!(asked[0].key_kind, SshKeyKind::Ed25519);
         assert_eq!(
             asked[0].destination,
             Destination::Host {
@@ -655,11 +660,46 @@ mod tests {
         cancel.cancel();
     }
 
-    /// OpenSSH's own client signs through the broker: `ssh-keygen -Y sign`
-    /// given only the public key uses `SSH_AUTH_SOCK`, and `ssh-keygen -Y
-    /// verify` accepts the result. Skipped where `ssh-keygen` is not installed.
+    /// Put a second key file, a P-384 one, in the fixture's key directory.
+    fn add_p384_key_file(f: &Fixture) {
+        std::fs::write(f._dir.path().join("home/.ssh/id_ecdsa"), PLAIN_P384).unwrap();
+    }
+
+    /// SPEC R-CRED.12: a P-384 key file is listed, and a login signed with it
+    /// verifies under its public key.
     #[tokio::test]
-    async fn openssh_signs_through_the_broker() {
+    async fn a_p384_key_file_is_listed_and_signs_a_bound_login() {
+        let f = fixture(Decision::Allow);
+        add_p384_key_file(&f);
+        let p384 = parse_private_key(PLAIN_P384)
+            .unwrap()
+            .public_blob()
+            .to_vec();
+        let mut s = UnixStream::connect(&f.socket).await.unwrap();
+        let ids = proto::parse_identities_answer(
+            &call(&mut s, &[proto::SSH_AGENTC_REQUEST_IDENTITIES]).await,
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&(p384.clone(), "fixture@ahma".to_string())));
+
+        let session = b"session-0123456789abcdef";
+        assert_eq!(call(&mut s, &bind(session, false)).await, proto::success());
+        let data = userauth(session);
+        let answer = call(&mut s, &proto::sign_request(&p384, &data, 0)).await;
+        let sig = proto::parse_sign_response(&answer).expect("signed");
+        assert!(keys::verify(&p384, &data, &sig));
+
+        let asked = f.consent.asked.lock().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].key_fingerprint, PLAIN_P384_FP);
+        assert_eq!(asked[0].key_kind, SshKeyKind::EcdsaP384);
+    }
+
+    /// `ssh-keygen -Y sign` given only `public_line` signs through the broker
+    /// (it uses `SSH_AUTH_SOCK`), and `ssh-keygen -Y verify` accepts the result.
+    /// Returns without asserting where `ssh-keygen` is not installed.
+    async fn openssh_signs_and_verifies(f: &Fixture, public_line: &str) {
         if std::process::Command::new("ssh-keygen")
             .arg("-?")
             .output()
@@ -668,14 +708,9 @@ mod tests {
             eprintln!("skipped: ssh-keygen is not installed");
             return;
         }
-        let f = fixture(Decision::Allow);
         let work = tempfile::tempdir().unwrap();
         let public = work.path().join("key.pub");
-        std::fs::write(
-            &public,
-            format!("{}\n", super::super::keys::fixtures::PLAIN_ED25519_PUB),
-        )
-        .unwrap();
+        std::fs::write(&public, format!("{public_line}\n")).unwrap();
         let message = work.path().join("message");
         std::fs::write(&message, "signed through the broker\n").unwrap();
         let socket = f.socket.clone();
@@ -699,14 +734,7 @@ mod tests {
             String::from_utf8_lossy(&sign.stderr)
         );
         let signers = work.path().join("allowed_signers");
-        std::fs::write(
-            &signers,
-            format!(
-                "me@ahma {}\n",
-                super::super::keys::fixtures::PLAIN_ED25519_PUB
-            ),
-        )
-        .unwrap();
+        std::fs::write(&signers, format!("me@ahma {public_line}\n")).unwrap();
         let verify = std::process::Command::new("ssh-keygen")
             .args(["-Y", "verify", "-n", "file", "-I", "me@ahma", "-f"])
             .arg(&signers)
@@ -724,6 +752,22 @@ mod tests {
             f.consent.asked.lock()[0].destination,
             Destination::Namespace("file".into())
         );
+    }
+
+    /// OpenSSH's own client signs through the broker with the ed25519 key.
+    #[tokio::test]
+    async fn openssh_signs_through_the_broker() {
+        let f = fixture(Decision::Allow);
+        openssh_signs_and_verifies(&f, PLAIN_ED25519_PUB).await;
+    }
+
+    /// OpenSSH accepts what the host signs with a P-384 key file: the encoding
+    /// of an ECDSA signature is ahma's own, so the real verifier checks it.
+    #[tokio::test]
+    async fn openssh_accepts_a_p384_signature_made_through_the_broker() {
+        let f = fixture(Decision::Allow);
+        add_p384_key_file(&f);
+        openssh_signs_and_verifies(&f, PLAIN_P384_PUB).await;
     }
 
     #[tokio::test]
