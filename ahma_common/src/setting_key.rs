@@ -248,6 +248,7 @@ setting_keys! {
     NetworkProfileHosts = network.profile_hosts => SECURITY,
     NetworkDenyProfileHosts = network.deny_profile_hosts => SECURITY,
     NetworkLocalPorts = network.local_ports => SECURITY,
+    TlsAllowTls12 = tls.allow_tls12 => SECURITY,
     // The grant ledger itself. A project file proposing grants would be the
     // whole R5.4.5 gate bypassed in one line.
     PermissionsToolApprovals = permissions.tool_approvals => ledger(PERMISSIONS_LIST),

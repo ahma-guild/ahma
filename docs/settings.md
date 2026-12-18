@@ -229,6 +229,35 @@ Both files coexist independently.
 
 ---
 
+## TLS 1.2 hosts (`tls.allow_tls12`)
+
+ahma requires TLS 1.3 for every HTTPS connection it makes. TLS 1.2 has no post-quantum key
+exchange, so a connection that uses it can be recorded today and read later if its key
+exchange is broken. A server that does not offer TLS 1.3 is refused, and the error names
+the host and this setting.
+
+When you must reach such a server, list it:
+
+```bash
+ahma settings set tls.allow_tls12 '["legacy.example.com"]'
+```
+
+```toml
+[tls]
+allow_tls12 = ["legacy.example.com"]
+```
+
+- One entry is one host name or IP address, as it appears in the URL. A scheme, a port, a
+  path or a wildcard is ignored with a warning.
+- Only that host may use TLS 1.2. If it offers TLS 1.3, ahma still uses TLS 1.3.
+- The first time a process uses TLS 1.2 with a listed host, it logs a warning that the
+  connection is not post-quantum hardened.
+- It applies to pages ahma fetches, model providers, MCP servers and `ahma update`.
+- It is read at startup, and only from your own file: a repository's settings cannot set it
+  (SPEC R-CRYPTO.5).
+
+Remove the host when its operator turns on TLS 1.3.
+
 ## Permissions
 
 Everything ahma has been granted — filesystem scopes, web domains, per-workspace

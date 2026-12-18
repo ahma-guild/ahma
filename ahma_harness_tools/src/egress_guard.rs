@@ -378,7 +378,8 @@ pub fn guarded_client(
     } else {
         redirect::Policy::none()
     };
-    reqwest::Client::builder()
+    // A page is a host the user chose: honour their TLS 1.2 list (SPEC R-CRYPTO.5).
+    ahma_common::tls_profile::http_client_builder()
         .redirect(policy)
         .dns_resolver(Arc::new(GuardedResolver { block_private }))
         .build()

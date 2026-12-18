@@ -144,7 +144,11 @@ impl Failure {
 
 /// Classify a transport-level error from `reqwest`.
 pub fn classify_transport(error: &reqwest::Error) -> Failure {
-    if error.is_connect() {
+    if crate::tls_profile::explain_failure(error).is_some() {
+        // A refusal over the TLS version (SPEC R-CRYPTO.5) is a decision, not
+        // weather: the next attempt gets the same answer.
+        Failure::Permanent
+    } else if error.is_connect() {
         Failure::NotDelivered
     } else if error.is_timeout() || error.is_request() || error.is_body() {
         // `is_request` covers the connection closing before a response — the
@@ -354,12 +358,20 @@ impl ServiceError {
             Failure::Interrupted => format!("{} stopped responding.", capitalise(service)),
             Failure::Permanent => format!("{} couldn't complete the request.", capitalise(service)),
         };
+        let source = source.into();
+        // A server refused for its TLS version (SPEC R-CRYPTO.5) explains itself:
+        // the host, the reason, and the setting that allows it.
+        let hint = crate::tls_profile::explain_failure(source.as_ref());
+        let summary = match hint {
+            Some(_) => format!("ahma would not connect to {service}."),
+            None => summary,
+        };
         Self {
             summary,
-            hint: None,
+            hint,
             failure,
             attempts: None,
-            source: source.into(),
+            source,
         }
     }
 
@@ -458,7 +470,8 @@ pub fn find_service_error(error: &anyhow::Error) -> Option<&ServiceError> {
 pub fn user_message(error: &anyhow::Error) -> String {
     match find_service_error(error) {
         Some(service) => service.to_string(),
-        None => format!("{error:#}"),
+        None => crate::tls_profile::explain_failure(error.as_ref())
+            .unwrap_or_else(|| format!("{error:#}")),
     }
 }
 
@@ -633,6 +646,36 @@ mod tests {
 
         let plain = anyhow::anyhow!("root cause").context("outer");
         assert_eq!(user_message(&plain), "outer: root cause");
+    }
+
+    /// A server refused for its TLS version, as an HTTP client reports it.
+    fn tls_version_refusal() -> anyhow::Error {
+        let alert = rustls::Error::AlertReceived(rustls::AlertDescription::ProtocolVersion);
+        anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::InvalidData, alert))
+            .context("error sending request")
+    }
+
+    #[test]
+    fn a_tls_version_refusal_is_shown_as_its_explanation() {
+        let shown = user_message(&tls_version_refusal());
+        assert!(shown.contains("does not offer TLS 1.3"), "{shown}");
+        assert!(shown.contains("tls.allow_tls12"), "{shown}");
+    }
+
+    #[test]
+    fn a_service_error_over_the_tls_version_carries_the_explanation_as_its_hint() {
+        let service = ServiceError::new(
+            "your model provider",
+            Failure::Permanent,
+            tls_version_refusal(),
+        );
+        assert_eq!(
+            service.summary(),
+            "ahma would not connect to your model provider."
+        );
+        let hint = service.hint().expect("the refusal explains itself");
+        assert!(hint.contains("tls.allow_tls12"), "{hint}");
+        assert!(service.to_string().contains("tls.allow_tls12"));
     }
 
     /// A one-connection-per-request HTTP/1.1 stub that answers with each

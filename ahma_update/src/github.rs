@@ -20,7 +20,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The HTTP client for GitHub: identifies itself and cannot hang forever.
 pub(crate) fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    // Honour the user's TLS 1.2 list (SPEC R-CRYPTO.5): behind a proxy that
+    // inspects TLS, GitHub is only as new as the proxy.
+    ahma_common::tls_profile::http_client_builder()
         .user_agent("ahma-updater")
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)

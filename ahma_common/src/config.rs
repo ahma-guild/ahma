@@ -2200,6 +2200,27 @@ pub struct NetworkSettings {
     pub local_ports: Vec<u16>,
 }
 
+/// TLS policy for the HTTPS connections ahma itself makes (SPEC R-CRYPTO.5).
+///
+/// Lives in `~/.ahma/settings.toml`, outside every sandbox scope, so the agent
+/// cannot weaken it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsSettings {
+    /// Hosts ahma may connect to over TLS 1.2. Everything else requires TLS 1.3.
+    ///
+    /// TLS 1.2 has no post-quantum key exchange, so a connection that uses it is
+    /// not protected against being recorded now and decrypted later. List a host
+    /// here only when its operator cannot turn on TLS 1.3 yet. ahma still uses
+    /// TLS 1.3 with a listed host that offers it, and logs a warning the first
+    /// time it has to use TLS 1.2.
+    ///
+    /// One entry is one host name or IP address, exactly as it appears in the
+    /// URL: no scheme, port, path or wildcard. Read at startup.
+    /// Default: empty list
+    pub allow_tls12: Vec<String>,
+}
+
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
@@ -2396,6 +2417,8 @@ pub struct AhmaSettings {
     pub web: WebSettings,
     /// Subprocess network-egress restriction (SPEC R-NET).
     pub network: NetworkSettings,
+    /// TLS policy for ahma's own HTTPS connections (SPEC R-CRYPTO.5).
+    pub tls: TlsSettings,
     /// The unified permission ledger (SPEC R-PERM). Holds the permissions that
     /// had no home in this file before — per-workspace tool approvals, migrated
     /// out of the retired `~/.config/ahma/approvals.json`. Filesystem scopes stay
@@ -3307,6 +3330,18 @@ impl AhmaSettings {
             "local_ports",
             toml_u16_list(&self.network.local_ports),
             toml_u16_list(&d.network.local_ports),
+        );
+
+        // ── TLS ──────────────────────────────────────────────────────────────
+        w.section(
+            "TLS for ahma's own HTTPS connections (TLS 1.3 required; SPEC R-CRYPTO.5)",
+            "tls",
+        );
+        w.setting(
+            "Hosts allowed to use TLS 1.2 (one host name or IP each; no scheme, port or wildcard). TLS 1.2 has no post-quantum key exchange: list a host only until its operator turns on TLS 1.3. ahma warns when it uses TLS 1.2. Read at startup.",
+            "allow_tls12",
+            toml_str_list(&self.tls.allow_tls12),
+            toml_str_list(&d.tls.allow_tls12),
         );
 
         // ── Permissions ──────────────────────────────────────────────────────
@@ -4827,6 +4862,9 @@ mod tests {
                 profile_hosts: false,
                 deny_profile_hosts: vec!["go".into()],
                 local_ports: vec![5432],
+            },
+            tls: TlsSettings {
+                allow_tls12: vec!["legacy.example".into()],
             },
             permissions: crate::permissions::PermissionSettings {
                 tool_approvals: vec![crate::permissions::ToolApproval {

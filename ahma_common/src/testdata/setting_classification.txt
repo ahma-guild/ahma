@@ -1,24 +1,24 @@
 lmstudio.base_url tier=Some(Preference) redacted=false cli_only=false row=0 ledger=-
 lmstudio.model tier=Some(Preference) redacted=false cli_only=false row=1 ledger=-
 tools.timeout_secs tier=Some(Preference) redacted=false cli_only=false row=2 ledger=-
-tools.background_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=55 ledger=-
-tools.await_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=54 ledger=-
-tools.idle_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=59 ledger=-
-tools.request_budget_override_secs tier=Some(Preference) redacted=false cli_only=false row=64 ledger=-
-tools.force_progress_notifications tier=Some(Preference) redacted=false cli_only=false row=58 ledger=-
+tools.background_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=56 ledger=-
+tools.await_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=55 ledger=-
+tools.idle_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=60 ledger=-
+tools.request_budget_override_secs tier=Some(Preference) redacted=false cli_only=false row=65 ledger=-
+tools.force_progress_notifications tier=Some(Preference) redacted=false cli_only=false row=59 ledger=-
 tools.execution_mode tier=Some(Preference) redacted=false cli_only=false row=3 ledger=-
 tools.skip_probes tier=Some(Preference) redacted=false cli_only=false row=4 ledger=-
-tools.tools_dir tier=Some(Preference) redacted=false cli_only=false row=68 ledger=-
-tools.tool_bundles tier=Some(Preference) redacted=false cli_only=false row=67 ledger=-
-tools.minimize_tokens tier=Some(Preference) redacted=false cli_only=false row=62 ledger=-
-tools.small_model_harness tier=Some(Preference) redacted=false cli_only=false row=65 ledger=-
-tools.context_length tier=Some(Preference) redacted=false cli_only=false row=56 ledger=-
-tools.max_turns tier=Some(Preference) redacted=false cli_only=false row=61 ledger=-
-tools.mutex_groups tier=Some(Preference) redacted=false cli_only=false row=63 ledger=-
-tools.workspace_queue tier=Some(Preference) redacted=false cli_only=false row=69 ledger=-
-tools.edit_guard tier=Some(Preference) redacted=false cli_only=false row=57 ledger=-
-tools.source_readers tier=Some(Preference) redacted=false cli_only=false row=66 ledger=-
-tools.long_running tier=Some(Security) redacted=false cli_only=false row=60 ledger=-
+tools.tools_dir tier=Some(Preference) redacted=false cli_only=false row=69 ledger=-
+tools.tool_bundles tier=Some(Preference) redacted=false cli_only=false row=68 ledger=-
+tools.minimize_tokens tier=Some(Preference) redacted=false cli_only=false row=63 ledger=-
+tools.small_model_harness tier=Some(Preference) redacted=false cli_only=false row=66 ledger=-
+tools.context_length tier=Some(Preference) redacted=false cli_only=false row=57 ledger=-
+tools.max_turns tier=Some(Preference) redacted=false cli_only=false row=62 ledger=-
+tools.mutex_groups tier=Some(Preference) redacted=false cli_only=false row=64 ledger=-
+tools.workspace_queue tier=Some(Preference) redacted=false cli_only=false row=70 ledger=-
+tools.edit_guard tier=Some(Preference) redacted=false cli_only=false row=58 ledger=-
+tools.source_readers tier=Some(Preference) redacted=false cli_only=false row=67 ledger=-
+tools.long_running tier=Some(Security) redacted=false cli_only=false row=61 ledger=-
 sandbox.disable tier=Some(Security) redacted=false cli_only=true row=5 ledger=-
 sandbox.tmp_access tier=Some(Security) redacted=false cli_only=false row=6 ledger=-
 sandbox.disable_temp tier=Some(Security) redacted=false cli_only=false row=7 ledger=-
@@ -64,9 +64,9 @@ hub.drain_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=2
 agent.provider tier=Some(Preference) redacted=false cli_only=false row=23 ledger=-
 agent.model tier=Some(Preference) redacted=false cli_only=false row=22 ledger=-
 agent.provider_url tier=Some(Preference) redacted=false cli_only=false row=24 ledger=-
-web.default_policy tier=Some(Security) redacted=false cli_only=false row=71 ledger=-
-web.block_private_ranges tier=Some(Security) redacted=false cli_only=false row=70 ledger=-
-web.on_redirect_to_new_domain tier=Some(Security) redacted=false cli_only=false row=72 ledger=-
+web.default_policy tier=Some(Security) redacted=false cli_only=false row=72 ledger=-
+web.block_private_ranges tier=Some(Security) redacted=false cli_only=false row=71 ledger=-
+web.on_redirect_to_new_domain tier=Some(Security) redacted=false cli_only=false row=73 ledger=-
 web.always_allow tier=Some(Security) redacted=false cli_only=false row=- ledger=`ahma egress allow <domain>` / `ahma egress revoke <domain>`
 web.never_allow tier=Some(Security) redacted=false cli_only=false row=- ledger=`ahma egress deny <domain>` / `ahma egress revoke <domain>`
 network.restrict tier=Some(Security) redacted=false cli_only=false row=33 ledger=-
@@ -74,6 +74,7 @@ network.allow tier=Some(Security) redacted=false cli_only=false row=- ledger=`ah
 network.profile_hosts tier=Some(Security) redacted=false cli_only=false row=32 ledger=-
 network.deny_profile_hosts tier=Some(Security) redacted=false cli_only=false row=30 ledger=-
 network.local_ports tier=Some(Security) redacted=false cli_only=false row=31 ledger=-
+tls.allow_tls12 tier=Some(Security) redacted=false cli_only=false row=54 ledger=-
 permissions.tool_approvals tier=Some(Security) redacted=false cli_only=false row=- ledger=`ahma permissions list` and `ahma permissions revoke`; grants are made when a request is approved
 permissions.advisor tier=Some(Security) redacted=false cli_only=false row=34 ledger=-
 permissions.advisor_timeout_secs tier=Some(Security) redacted=false cli_only=false row=35 ledger=-
@@ -91,6 +92,7 @@ hub.<unknown> tier=None
 agent.<unknown> tier=None
 web.<unknown> tier=Some(Security)
 network.<unknown> tier=Some(Security)
+tls.<unknown> tier=Some(Security)
 permissions.<unknown> tier=Some(Security)
 log_targets.<unknown> tier=Some(Security)
 open_url.<unknown> tier=Some(Security)
