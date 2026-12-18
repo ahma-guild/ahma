@@ -1,8 +1,12 @@
 # Release Trust Model — SLSA Level 3 via Sigstore
 
 Ahma releases are verified using **GitHub Build Provenance Attestations** backed by
-[Sigstore](https://sigstore.dev). There is no private key to manage, no secret to rotate,
-and no embedded public keys in the source tree.
+[Sigstore](https://sigstore.dev). For provenance there is no private key to manage, no
+secret to rotate, and no embedded public key.
+
+Sigstore is classical cryptography throughout. `ahma update` therefore also requires a
+[second signature of a different family](#a-second-signature-ml-dsa-87), which does have a
+long-lived key. It is wired and inactive until that key exists.
 
 ## Trust model
 
@@ -103,6 +107,129 @@ re-serialising the parsed envelope, which does not round-trip. `ahma_update/src/
 documents exactly which upstream error is tolerated, and what it re-establishes
 before doing so. Both replacements are stricter than the checks they stand in for.
 
+## A second signature: ML-DSA-87
+
+Status: **wired, inactive.** No release key is pinned yet, so nothing is required of a
+release and `ahma update` fetches nothing extra. [Turning it on](#turning-on-the-second-signature)
+is a maintainer step. SPEC R-SIGN.6.
+
+**Why.** Everything above rests on ECDSA P-256 and SHA-256: Fulcio's certificates, Rekor's
+log, the certificate-transparency log. In December 2026 the NSA advised replacing P-256 and
+moving software signing to ML-DSA-87. A break of that one family, by a quantum computer or
+by mathematics, would let a forged release pass every check on this page. A second
+signature made with lattice-based ML-DSA-87, over SHA-512 digests, means a forger has to
+break two unrelated families. Neither check replaces the other: both must pass.
+
+**What a release carries.**
+
+| File | What it is |
+|---|---|
+| `RELEASE-MANIFEST` | Plain text: the release version and the SHA-512 of every archive |
+| `RELEASE-MANIFEST.sig` | An ML-DSA-87 signature over the manifest's bytes, naming the key that made it |
+
+```text
+ahma-release-manifest v1
+version 0.24.0
+sha512 3c9909afec25354d…  ahma-release-linux-x86_64.tar.gz
+sha512 b7f783baed8297f0…  ahma-release-darwin-arm64.tar.gz
+```
+
+**What `ahma update` checks**, after the attestation has passed:
+
+1. The signature verifies under a public key compiled into the running `ahma`.
+2. The manifest's `version` is the version being installed. An older release, honestly
+   signed, cannot be served under a newer tag.
+3. The manifest records the SHA-512 of the archive that was downloaded.
+
+A release that must be signed and is missing either file is refused. So is a manifest or
+signature containing any line this version does not write.
+
+**Which releases must be signed.** Every release from the first signed one on. An older
+release has no signature; you can still install one by naming it (`ahma update v0.20.0`),
+and `ahma` says it was verified by its attestation alone. The release GitHub reports as
+*latest* may not be older than the first signed one.
+
+**What it does not cover.** `scripts/install.sh` and `install.ps1` run the downloaded
+binary's own `ahma verify --self`. There the binary being checked is the checker, so a
+second signature would add nothing. It protects updates, where an `ahma` you already trust
+checks the next one. `ahma verify <path>` checks the attestation only.
+
+**Check a release yourself**, with an `ahma` that has the key pinned:
+
+```bash
+gh release download v0.24.0 --repo ahma-labs/ahma -p 'RELEASE-MANIFEST*'
+ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig
+sha512sum ahma-release-linux-x86_64.tar.gz     # compare with its line in RELEASE-MANIFEST
+```
+
+### The key, and who holds it
+
+This is the one long-lived secret in the release process. A keyless design cannot provide
+it: each build would need a secret that the next build's verifier already trusts.
+
+- **The private key is a 32-byte seed.** It lives in two places: the repository secret
+  `RELEASE_SIGNING_SEED`, which only the publish job of a release on `main` reads, and one
+  offline copy the maintainer keeps. Never in the repository, a chat, or a shell history.
+- **`ahma` reads the seed from standard input only.** It is never an argument, which
+  would show in the process list, and never an `AHMA_*` environment variable.
+- **The public key is in the source**, in `ahma_update/src/verify/release_manifest.rs`,
+  with a short id such as `2027a` and the first version that must be signed.
+- **Whoever holds the seed can sign a manifest.** That alone installs nothing: the forged
+  archive must also pass the Sigstore check, which needs this repository's workflow
+  identity. The seed is still to be guarded as if it were enough.
+
+### Turning on the second signature
+
+1. Make the key, on a machine you trust:
+
+   ```bash
+   ahma release-manifest keygen --seed-out ./release-seed
+   ```
+
+   The seed goes to `./release-seed`, readable only by you. The public key is printed.
+2. Store the seed as the release secret, and copy it to one offline place:
+
+   ```bash
+   gh secret set RELEASE_SIGNING_SEED --repo ahma-labs/ahma < ./release-seed
+   ```
+3. Pin the public key. In `ahma_update/src/verify/release_manifest.rs`, set `PINS` to the
+   printed key, an id, and `required_from`: the version of the release that will ship
+   this change.
+4. Delete `./release-seed` once the offline copy is made.
+5. Land that change and release it. The publish job signs the manifest and checks the
+   signature against the pin. With a key pinned, a missing secret or one that does not
+   match the pin fails the release before anything is published.
+
+From that release on, every `ahma update` requires the second signature.
+
+### Rotation
+
+Rotate when the maintainer changes, on a schedule you choose, or at any doubt about the
+seed.
+
+1. Make a new key as above, with a new id.
+2. Pin it **beside** the old one, and replace the secret with the new seed. Releases are
+   now signed with the new key. An `ahma` that knows both keys updates as before.
+3. An `ahma` old enough to know only the old key refuses the new releases and names the
+   key it does not know. The way forward for that machine is the install script.
+   To keep such machines updating, wait to rotate until they have had time to update to a
+   release that pins both keys.
+4. Remove the old key from the pins once no supported release needs it.
+
+To confirm a stored seed still matches a pin:
+
+```bash
+ahma release-manifest public-key < ./release-seed
+```
+
+### If the seed leaks
+
+1. Rotate at once: new key pinned, old key **removed**, secret replaced, release.
+2. Every `ahma` built from then on refuses anything signed with the old key.
+3. An `ahma` that still pins the old key would accept its signature, but the forged
+   archive must also pass the Sigstore check. Say so in the release notes and ask users to
+   update.
+
 ## macOS: signing at install, and `ahma verify --self`
 
 On macOS, after the release has passed attestation verification, `scripts/install.sh` and
@@ -168,9 +295,9 @@ gh api repos/ahma-labs/ahma/attestations/sha256:$(shasum -a 256 ahma | awk '{pri
   | jq '.attestations[0].bundle.verificationMaterial.certificate.rawBytes' | base64 -d | openssl x509 -noout -text
 ```
 
-## Why there are no keys to rotate
+## Why provenance has no keys to rotate
 
-Key rotation is a non-concept with this trust model. Each release gets a **new ephemeral
+Key rotation is a non-concept for the Sigstore attestation. Each release gets a **new ephemeral
 Fulcio certificate** that:
 - Lives for ~10 minutes (the duration of one workflow run)
 - Is bound to the exact workflow run's OIDC identity
@@ -181,7 +308,9 @@ long-lived private key anywhere. An attacker who compromises GitHub Actions woul
 impersonate the exact OIDC identity of `ahma-labs/ahma` on `refs/heads/main` — which
 GitHub's OIDC service refuses to issue outside of a legitimate workflow run.
 
-This is about **provenance**. The macOS Developer-ID signature below is a separate layer that
+This is about **provenance**. The [second signature](#a-second-signature-ml-dsa-87) is a
+separate layer with one long-lived key; holding that key does not let someone pass the
+provenance check. The macOS Developer-ID signature below is another separate layer that
 Apple requires, and it does use long-lived credentials. They prove nothing about provenance
 and `ahma` never checks them: holding them would let someone make a binary that macOS
 accepts, but not one that `ahma update` or `ahma verify` accepts.
@@ -320,7 +449,7 @@ Pass `--insecure-skip-verify` to bypass attestation verification:
 ahma update --insecure-skip-verify
 ```
 
-This skips the online Sigstore check entirely. Use only in air-gapped environments or
+This skips the online Sigstore check and the second signature entirely. Use only in air-gapped environments or
 when the GitHub API and Rekor are unreachable.
 
 Bypassing verification is deliberately a **CLI flag only** — `AHMA_INSECURE_SKIP_VERIFY`

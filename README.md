@@ -122,7 +122,7 @@ for hard isolation.
 | [`ahma simplify`](docs/simplify.md) | Code complexity analysis with fix instructions for an agent |
 | [Agent skills](docs/agent-skills.md) | The `ahma` skill: teaches an agent to use ahma well |
 | [`ahma_core`](docs/ahma-core-library.md) | Embed the sandbox and MCP service in a Rust application |
-| [Release signing](docs/release-signing.md) | Sigstore build-provenance on every release; `ahma verify` |
+| [Release signing](docs/release-signing.md) | Sigstore build-provenance on every release; `ahma verify`; a second, post-quantum signature (ML-DSA-87) wired for `ahma update` |
 | [Cryptography posture](docs/crypto-posture.md) | TLS 1.3 with post-quantum key exchange first, P-384 where ahma makes keys; what is still classical, and what would change it |
 
 ## v0.22 Experimental Features

@@ -46,6 +46,23 @@ pub async fn install_release_asset(
             .await
             .context("Release attestation verification failed; aborting install")?;
         println!("Attestation verified: archive was built by the official CI pipeline.");
+
+        // The second signature (SPEC R-SIGN.6): a different family of cryptography
+        // over the same archive, checked against a key pinned in this binary.
+        match verify_second_signature(client, asset, &archive_path, verify::release_manifest::PINS)
+            .await
+            .context("Release signature verification failed; aborting install")?
+        {
+            SecondSignature::Verified => {
+                println!("Second signature verified: ML-DSA-87 over the release manifest.");
+            }
+            SecondSignature::Predates => println!(
+                "Note: ahma {} predates the ML-DSA-87 release signature; it was verified by \
+                 its Sigstore attestation alone.",
+                asset.version
+            ),
+            SecondSignature::Inactive => {}
+        }
     } else {
         eprintln!("WARNING: Sigstore attestation verification skipped (--insecure-skip-verify).");
     }
@@ -112,6 +129,80 @@ async fn download_file(client: &reqwest::Client, url: &str, dest: &Path) -> Resu
     Ok(())
 }
 
+/// What the second-signature check found (SPEC R-SIGN.6).
+#[derive(Debug, PartialEq, Eq)]
+enum SecondSignature {
+    /// No release key is pinned in this build; nothing was fetched.
+    Inactive,
+    /// The release is older than the first signed one; nothing was fetched.
+    Predates,
+    /// The manifest is signed by a pinned key, is this version's, and records
+    /// the archive's SHA-512.
+    Verified,
+}
+
+/// The URL of another file of the same release as `asset`.
+fn release_file_url(asset: &ReleaseAsset, name: &str) -> String {
+    asset
+        .download_url
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/{name}"))
+        .unwrap_or_else(|| {
+            format!(
+                "https://github.com/ahma-labs/ahma/releases/download/{}/{name}",
+                asset.tag
+            )
+        })
+}
+
+/// Check the release's ML-DSA-87 signature over its manifest, and the archive
+/// against that manifest. `pins` is a parameter so tests can pin a key of their own.
+async fn verify_second_signature(
+    client: &reqwest::Client,
+    asset: &ReleaseAsset,
+    archive_path: &Path,
+    pins: Option<verify::release_manifest::Pins>,
+) -> Result<SecondSignature> {
+    use verify::release_manifest::{self as manifest, Requirement};
+    let pins = match manifest::requirement(pins, &asset.version) {
+        Requirement::Inactive => return Ok(SecondSignature::Inactive),
+        Requirement::Predates => return Ok(SecondSignature::Predates),
+        Requirement::Required(pins) => pins,
+    };
+    let mut texts = Vec::new();
+    for name in [manifest::MANIFEST_NAME, manifest::SIGNATURE_NAME] {
+        let url = release_file_url(asset, name);
+        let response = crate::github::get(&url, || client.get(&url)).await?;
+        if !response.status().is_success() {
+            bail!(
+                "release {} has no {name} (HTTP {}). Every release from {} on carries an \
+                 ML-DSA-87 signature, and ahma does not install one without it",
+                asset.tag,
+                response.status().as_u16(),
+                pins.required_from
+            );
+        }
+        texts.push(
+            response
+                .text()
+                .await
+                .with_context(|| format!("could not read {name}"))?,
+        );
+    }
+    let archive = fs::read(archive_path)
+        .await
+        .with_context(|| format!("Failed to read {}", archive_path.display()))?;
+    manifest::verify_file(
+        &texts[0],
+        &texts[1],
+        pins.keys,
+        &asset.version,
+        &asset.asset_name,
+        &archive,
+    )?;
+    Ok(SecondSignature::Verified)
+}
+
 /// Fetch the expected SHA256 hash for the release archive from the combined SHA256SUMS manifest.
 ///
 /// Returns `None` if the manifest is unavailable (older release or network issue).
@@ -121,16 +212,7 @@ async fn fetch_archive_checksum(
     asset: &ReleaseAsset,
     platform: &Platform,
 ) -> Result<Option<String>> {
-    let sums_url = asset
-        .download_url
-        .rsplit_once('/')
-        .map(|(base, _)| format!("{base}/SHA256SUMS"))
-        .unwrap_or_else(|| {
-            format!(
-                "https://github.com/ahma-labs/ahma/releases/download/{}/SHA256SUMS",
-                asset.tag
-            )
-        });
+    let sums_url = release_file_url(asset, "SHA256SUMS");
 
     let response = crate::github::get(&sums_url, || client.get(&sums_url)).await?;
     if !response.status().is_success() {
@@ -1039,6 +1121,131 @@ mod tests {
             result
         );
         assert_eq!(result.unwrap(), dir.path().join(platform.binary_name()));
+    }
+
+    // ── the second signature (SPEC R-SIGN.6, wiremock) ───────────────────────
+
+    /// A release server holding `archive` with a manifest and signature made for
+    /// `manifest_version`, a key pinned from `required_from`, and the asset and
+    /// archive path an update of v0.7.0 would use.
+    async fn signed_release(
+        archive: &[u8],
+        manifest_version: &str,
+        required_from: &'static str,
+        publish: bool,
+    ) -> (
+        wiremock::MockServer,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        ReleaseAsset,
+        verify::release_manifest::Pins,
+    ) {
+        use verify::release_manifest as rm;
+        use wiremock::matchers::{method, path as wm_path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let seed = [3u8; 32];
+        let platform = tar_gz_platform();
+        let name = platform.asset_name();
+        let text = rm::Manifest {
+            version: manifest_version.to_string(),
+            entries: vec![(name.clone(), rm::sha512_hex(archive))],
+        }
+        .render();
+        let signature = rm::sign(&text, "test", &seed).unwrap();
+        let keys: &'static [rm::PinnedKey] = Box::leak(Box::new([rm::PinnedKey {
+            id: "test",
+            public_key_hex: Box::leak(rm::public_key_hex(&seed).unwrap().into_boxed_str()),
+        }]));
+
+        let server = MockServer::start().await;
+        if publish {
+            for (file, body) in [(rm::MANIFEST_NAME, text), (rm::SIGNATURE_NAME, signature)] {
+                Mock::given(method("GET"))
+                    .and(wm_path(format!("/v0.7.0/{file}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                    .mount(&server)
+                    .await;
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join(&name);
+        std::fs::write(&archive_path, archive).unwrap();
+        let asset = make_asset(&format!("{}/v0.7.0/{name}", server.uri()), &platform);
+        let pins = rm::Pins {
+            keys,
+            required_from,
+        };
+        (server, dir, archive_path, asset, pins)
+    }
+
+    #[tokio::test]
+    async fn an_update_passes_the_second_signature_when_the_archive_is_the_signed_one() {
+        let (_server, _dir, archive, asset, pins) =
+            signed_release(b"the archive", "0.7.0", "0.7.0", true).await;
+        let found = verify_second_signature(&test_client(), &asset, &archive, Some(pins)).await;
+        assert_eq!(found.unwrap(), SecondSignature::Verified);
+    }
+
+    #[tokio::test]
+    async fn an_update_is_refused_when_the_archive_is_not_the_signed_one() {
+        let (_server, _dir, archive, asset, pins) =
+            signed_release(b"the archive", "0.7.0", "0.7.0", true).await;
+        std::fs::write(&archive, b"another archive").unwrap();
+        let err = verify_second_signature(&test_client(), &asset, &archive, Some(pins))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("SHA-512 mismatch"), "{err:#}");
+    }
+
+    /// An old release, honestly signed, served in a newer one's place.
+    #[tokio::test]
+    async fn an_update_is_refused_when_the_signed_manifest_is_another_versions() {
+        let (_server, _dir, archive, asset, pins) =
+            signed_release(b"the archive", "0.6.0", "0.6.0", true).await;
+        let err = verify_second_signature(&test_client(), &asset, &archive, Some(pins))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("is for ahma 0.6.0, not 0.7.0"),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_is_refused_when_a_release_that_must_be_signed_is_not() {
+        let (_server, _dir, archive, asset, pins) =
+            signed_release(b"the archive", "0.7.0", "0.7.0", false).await;
+        let err = verify_second_signature(&test_client(), &asset, &archive, Some(pins))
+            .await
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("has no RELEASE-MANIFEST") && err.contains("from 0.7.0 on"),
+            "{err}"
+        );
+    }
+
+    /// With no key pinned, or for a release older than the first signed one,
+    /// nothing is required and nothing is fetched.
+    #[tokio::test]
+    async fn a_release_that_needs_no_second_signature_makes_no_request() {
+        let (server, _dir, archive, asset, pins) =
+            signed_release(b"the archive", "0.7.0", "0.8.0", false).await;
+        let client = test_client();
+        assert_eq!(
+            verify_second_signature(&client, &asset, &archive, None)
+                .await
+                .unwrap(),
+            SecondSignature::Inactive
+        );
+        assert_eq!(
+            verify_second_signature(&client, &asset, &archive, Some(pins))
+                .await
+                .unwrap(),
+            SecondSignature::Predates
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     // ── fetch_archive_checksum (wiremock) ─────────────────────────────────────

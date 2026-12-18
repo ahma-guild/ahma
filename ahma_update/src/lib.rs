@@ -276,6 +276,14 @@ pub async fn run_release_update(
         Release::Latest => fetch_latest_asset(&client, platform).await?,
         Release::Tagged { tag } => fetch_tagged_asset(&client, tag, platform).await?,
     };
+    // SPEC R-SIGN.6: the release GitHub calls latest may not predate the second
+    // signature; only a release a person names by tag may.
+    if matches!(release, Release::Latest) && verification == Verification::Required {
+        verify::release_manifest::latest_must_be_signed(
+            verify::release_manifest::PINS,
+            &asset.version,
+        )?;
+    }
 
     let target = install_dir.join(platform.binary_name());
     if args.only_newer {

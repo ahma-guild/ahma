@@ -1090,6 +1090,9 @@ pub async fn dispatch_subcommand(cmd: Subcommands, cfg: AppConfig) -> Result<()>
             tracing::info!("Running in verify mode");
             crate::update::verify::run_cli(args).await
         }
+        Subcommands::ReleaseManifest { command } => {
+            crate::update::verify::release_manifest::run_cli(command)
+        }
         Subcommands::Setup(args) => {
             tracing::info!("Running in setup mode");
             crate::setup::run(args).await
@@ -1555,6 +1558,12 @@ pub enum Subcommands {
     Update(crate::update::UpdateArgs),
     /// Verify an artifact's GitHub Build Provenance Attestation (Sigstore SLSA Level 3).
     Verify(crate::update::verify::VerifyArgs),
+    /// Maintainer commands for the second release signature (SPEC R-SIGN.6): make a key, write a release's manifest, sign it, check it. The release workflow runs these; `docs/release-signing.md` says when a person does.
+    #[command(hide = true)]
+    ReleaseManifest {
+        #[command(subcommand)]
+        command: crate::update::verify::release_manifest::ManifestCommand,
+    },
     /// Run the interactive or automated setup wizard.
     Setup(SetupArgs),
     /// Remove integrations installed by `ahma setup` (MCP server entries, terminal hooks,
@@ -4982,6 +4991,48 @@ mod tests {
             Cli::try_parse_from(["ahma", "doctor", "--tls-probe", "example.com"]).is_err(),
             "a word after it is a question for the TUI, which the flag excludes"
         );
+    }
+
+    /// SPEC R-SIGN.6: the maintainer commands exist, take no seed as an argument,
+    /// and are not offered in `ahma --help`.
+    #[test]
+    fn the_release_manifest_commands_parse_and_stay_out_of_help() {
+        use crate::update::verify::release_manifest::ManifestCommand;
+        use clap::CommandFactory as _;
+
+        let cli = Cli::try_parse_from([
+            "ahma",
+            "release-manifest",
+            "sign",
+            "RELEASE-MANIFEST",
+            "--out",
+            "RELEASE-MANIFEST.sig",
+        ])
+        .unwrap();
+        let Subcommands::ReleaseManifest { command } = cli.command else {
+            panic!("release-manifest");
+        };
+        assert!(matches!(command, ManifestCommand::Sign { .. }));
+        assert!(
+            Cli::try_parse_from([
+                "ahma",
+                "release-manifest",
+                "sign",
+                "m",
+                "--out",
+                "s",
+                "--seed",
+                "00"
+            ])
+            .is_err(),
+            "a seed is never an argument"
+        );
+        assert!(
+            Cli::try_parse_from(["ahma", "release-manifest", "keygen"]).is_err(),
+            "a new seed goes to a named file, not the screen"
+        );
+        let help = Cli::command().render_long_help().to_string();
+        assert!(!help.contains("release-manifest"), "{help}");
     }
 
     #[test]

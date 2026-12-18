@@ -438,6 +438,7 @@ version = "0.23.7"
 dependencies = [
  "ahma_common",
  "anyhow",
+ "aws-lc-rs",
  "base64 0.23.1",
  "clap",
  "dirs",

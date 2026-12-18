@@ -11,6 +11,9 @@ version.workspace = true
 [dependencies]
 ahma_common = { path = "../ahma_common" }
 anyhow.workspace = true
+# The second release signature (ML-DSA-87, SPEC R-SIGN.6) is made and checked with
+# the crypto provider already in the graph: no second implementation.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 clap.workspace = true
 dirs.workspace = true
 dunce.workspace = true

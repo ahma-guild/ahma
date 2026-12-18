@@ -1466,6 +1466,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # SPEC R-SIGN.6: the second release signature, of a different family than
+      # Sigstore's. The manifest (the SHA-512 of every archive) is written in every
+      # release, so this step is exercised whether or not a key exists. `sign` signs
+      # only when the build pins a release key; with a key pinned, a missing or
+      # mismatched RELEASE_SIGNING_SEED fails here, before anything is published.
+      # The tool is the static linux-x86_64-musl binary this run built from this
+      # commit, and the seed reaches it on standard input: never an argument, and in
+      # the environment of this one step only. docs/release-signing.md has the key's
+      # custody and rotation.
+      - name: Write and sign the release manifest
+        if: steps.version.outputs.already_released == 'false'
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-tool"
+          tar -xzf ahma-release-linux-x86_64-musl.tar.gz -C "$RUNNER_TEMP/release-tool" ahma
+          AHMA="$RUNNER_TEMP/release-tool/ahma"
+          "$AHMA" release-manifest create --version "$VERSION" --out RELEASE-MANIFEST \
+            ahma-release-*.tar.gz ahma-release-*.zip
+          cat RELEASE-MANIFEST
+          printf '%s' "$RELEASE_SIGNING_SEED" \
+            | "$AHMA" release-manifest sign RELEASE-MANIFEST --out RELEASE-MANIFEST.sig
+          if [ -f RELEASE-MANIFEST.sig ]; then
+            "$AHMA" release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig
+          else
+            echo "::notice::Release manifest not signed: no release key is pinned yet (SPEC R-SIGN.6)"
+          fi
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_SIGNING_SEED: ${{ secrets.RELEASE_SIGNING_SEED }}
+
       - name: Create Release
         if: steps.version.outputs.already_released == 'false'
         uses: softprops/action-gh-release@v3
@@ -1531,4 +1560,6 @@ jobs:
             ahma-release-*.tar.gz
             ahma-release-*.zip
             SHA256SUMS
+            RELEASE-MANIFEST
+            RELEASE-MANIFEST.sig
 
