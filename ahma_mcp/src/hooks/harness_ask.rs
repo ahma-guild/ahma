@@ -431,19 +431,25 @@ pub(super) fn next_ssh_ask(
 }
 
 /// The dialog text for a refused SSH signature: which key, for which server,
-/// what a yes allows and for how long, and how to make it permanent.
+/// what there is to say about the key's type (SPEC R-CRED.12), what a yes
+/// allows and for how long, and how to make it permanent.
 pub(super) fn ssh_ask_reason(refusal: &harness_asks::SshRefusal) -> String {
     let key = if refusal.key_comment.is_empty() {
         refusal.key.clone()
     } else {
         format!("{} ({})", refusal.key, refusal.key_comment)
     };
+    let key_note = if refusal.key_note.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", refusal.key_note)
+    };
     format!(
         "ahma: when this command last ran it asked to use your SSH key {key} for {} ({}); the \
-         key itself never enters the sandbox. Approve to let commands in this workspace sign \
-         with it for {} for this session, then run this command. Deny and ahma will not ask \
-         about it again this session. To allow it always: `ahma permissions grant ssh-sign \
-         \"{} for {}\"`.",
+         key itself never enters the sandbox.{key_note} Approve to let commands in this \
+         workspace sign with it for {} for this session, then run this command. Deny and ahma \
+         will not ask about it again this session. To allow it always: `ahma permissions grant \
+         ssh-sign \"{} for {}\"`.",
         refusal.label, refusal.destination, refusal.label, refusal.key, refusal.destination,
     )
 }
@@ -1204,6 +1210,7 @@ mod tests {
         let request = SignRequest {
             key_fingerprint: "SHA256:key".into(),
             key_comment: "me@laptop".into(),
+            key_kind: ahma_common::ssh_sign::SshKeyKind::EcdsaP256,
             destination: Destination::Host {
                 host_key_fingerprint: "SHA256:host".into(),
                 names: vec!["github.com".into()],
@@ -1221,6 +1228,18 @@ mod tests {
         assert!(
             reason.contains("github.com") && reason.contains("never enters the sandbox"),
             "{reason}"
+        );
+        assert!(
+            reason.contains("P-256") && reason.contains("ssh-keygen -t ecdsa -b 384"),
+            "the question says what there is to say about the key's type (R-CRED.12): {reason}"
+        );
+        let unremarkable = harness_asks::SshRefusal {
+            key_note: String::new(),
+            ..refusal.clone()
+        };
+        assert!(
+            !ssh_ask_reason(&unremarkable).contains("P-256"),
+            "and nothing about a key that needs no remark"
         );
         assert!(
             next_ssh_ask(&ws, "session-1", "git push", None).is_none(),
@@ -2539,6 +2558,7 @@ mod tests {
         let request = SignRequest {
             key_fingerprint: "SHA256:mcpkey".into(),
             key_comment: "me@laptop".into(),
+            key_kind: ahma_common::ssh_sign::SshKeyKind::EcdsaP384,
             destination: Destination::Host {
                 host_key_fingerprint: "SHA256:github".into(),
                 names: vec!["github.com".into()],

@@ -192,9 +192,19 @@ impl SignConsent for RecordedConsent {
         // a refusal with no command of its own is still worth recording.
         let retry_asks = self.command_digest.is_some() || self.harness_pid.is_some();
         if retry_asks && let Some(dir) = harness_asks::default_dir() {
+            // An Ed25519 key is remarked on once: while no grant names it, for
+            // any server or workspace (SPEC R-CRED.12).
+            let first_consent = !self
+                .grants(now)
+                .iter()
+                .any(|g| g.key == request.key_fingerprint);
             let refusal = SshRefusal {
                 key: request.key_fingerprint.clone(),
                 key_comment: request.key_comment.clone(),
+                key_note: request
+                    .key_kind
+                    .consent_note(first_consent)
+                    .unwrap_or_default(),
                 destination,
                 label,
                 at: now,
@@ -340,6 +350,7 @@ impl BrokerFactory for RecordedBrokers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahma_common::ssh_sign::SshKeyKind;
 
     /// SPEC R-CRED.11: the upstream a broker forwards to is the one the
     /// sandbox denies — adopted once, read back by both. A path that is not a
@@ -367,11 +378,95 @@ mod tests {
     }
 
     fn request(destination: Destination) -> SignRequest {
+        request_with(SshKeyKind::EcdsaP384, destination)
+    }
+
+    fn request_with(key_kind: SshKeyKind, destination: Destination) -> SignRequest {
         SignRequest {
             key_fingerprint: "SHA256:key".into(),
             key_comment: "me@laptop".into(),
+            key_kind,
             destination,
         }
+    }
+
+    /// The one refusal left for the dialog after `request` is refused in a
+    /// workspace under `tmp`, with `settings` as the settings file.
+    async fn remembered(
+        tmp: &Path,
+        settings: Option<PathBuf>,
+        request: &SignRequest,
+    ) -> SshRefusal {
+        let ws = tmp.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let consent = RecordedConsent::new(ws.clone(), settings, Some(42)).for_command("git push");
+        assert!(matches!(consent.decide(request).await, Decision::Deny(_)));
+        let dir = harness_asks::default_dir().unwrap();
+        let asks = harness_asks::load(&dir, &ws, ahma_common::session_grants::now_secs());
+        assert_eq!(asks.ssh_refusals.len(), 1, "remembered for the dialog");
+        asks.ssh_refusals[0].clone()
+    }
+
+    /// SPEC R-CRED.12: the question about a key says what there is to say
+    /// about its type, and says nothing about a key that needs no remark.
+    #[tokio::test]
+    async fn a_refusal_carries_one_line_about_a_weak_key_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p256 = remembered(
+            tmp.path(),
+            None,
+            &request_with(SshKeyKind::EcdsaP256, github()),
+        )
+        .await;
+        assert!(p256.key_note.contains("P-256"), "{}", p256.key_note);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let p384 = remembered(
+            tmp.path(),
+            None,
+            &request_with(SshKeyKind::EcdsaP384, github()),
+        )
+        .await;
+        assert_eq!(p384.key_note, "");
+    }
+
+    /// Ed25519 is said once per key: while any grant names the key, the human
+    /// has already been told.
+    #[tokio::test]
+    async fn an_ed25519_key_is_remarked_on_only_while_no_grant_names_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = remembered(
+            tmp.path(),
+            None,
+            &request_with(SshKeyKind::Ed25519, github()),
+        )
+        .await;
+        assert!(first.key_note.contains("Ed25519"), "{}", first.key_note);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = tmp.path().join("settings.toml");
+        ssh_sign::persist(
+            &settings,
+            ssh_sign::SshSignGrant {
+                key: "SHA256:key".into(),
+                destination: "host:SHA256:another-host".into(),
+                label: "gitlab.com".into(),
+                workspace: tmp.path().join("ws"),
+                granted_at: ahma_common::session_grants::now_secs(),
+                expires_at: None,
+                granted_by: ahma_common::grant::GrantedBy::Named("test".into()),
+                owner_pid: None,
+            },
+            &ahma_common::approver::ApproverSurface::Cli,
+        )
+        .unwrap();
+        let later = remembered(
+            tmp.path(),
+            Some(settings),
+            &request_with(SshKeyKind::Ed25519, github()),
+        )
+        .await;
+        assert_eq!(later.key_note, "", "already granted for another server");
     }
 
     fn github() -> Destination {

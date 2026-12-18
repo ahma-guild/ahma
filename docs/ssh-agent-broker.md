@@ -49,8 +49,9 @@ The key never enters the sandbox.
 
 ## Quickstart
 
-Nothing to set up for an unencrypted ed25519 key in `~/.ssh` (`ssh-keygen -t ed25519`,
-leaving the passphrase empty).
+Nothing to set up for an unencrypted ECDSA P-384 or ed25519 key in `~/.ssh`. For a new
+key, `ssh-keygen -t ecdsa -b 384`, leaving the passphrase empty (see
+[Key types](#key-types)).
 Push; when the broker refuses, push again and answer the dialog that comes first (once
 per session).
 
@@ -69,10 +70,32 @@ ahma permissions revoke ssh-sign "SHA256:<key> for host:SHA256:<host key>" --yes
 
 ## Keys the host does not sign with
 
-Passphrase-protected, RSA, ECDSA and security keys (`sk-*`) are used through your own SSH
-agent: load them once per login with `ssh-add <key>` (on macOS, `ssh-add
+Passphrase-protected keys, RSA keys, ECDSA keys other than P-384, and security keys
+(`sk-*`) are used through your own SSH agent: load them once per login with `ssh-add <key>` (on macOS, `ssh-add
 --apple-use-keychain <key>` keeps the passphrase in the keychain). The broker still asks
 before the agent signs. `ahma doctor` says which of your keys need this.
+
+## Key types
+
+In December 2026 the NSA listed ECDSA P-256, Ed25519 and short RSA keys for replacement,
+ahead of quantum computers that could break them. None has a public break, and ahma
+refuses none of them: a refused key would only stop your push. Instead, the question that
+allows a key for a server says where the key's type stands:
+
+| Key | What the question adds |
+| --- | --- |
+| ECDSA P-384 | Nothing. |
+| RSA, 3072 bits or more | Nothing. |
+| Security key (`sk-*`) | Nothing: replacing one means buying hardware. |
+| ECDSA P-256 | One line, every time: the NSA lists it, and `ssh-keygen -t ecdsa -b 384` makes a stronger key. |
+| RSA under 3072 bits | One line, every time, with the same command. |
+| Ed25519 | One line, only while no grant names the key: the NSA lists it, no break is public, it stays supported, and ahma keeps watching. |
+
+`ssh-keygen -t ecdsa -b 384` is the key ahma advises because every OpenSSH since 5.7 has
+it, GitHub, GitLab and Bitbucket accept it, the broker signs with it from a key file with
+no agent, and it is not on the NSA's list. Check your own git host before replacing a key:
+a few accept RSA only. OpenSSH has no post-quantum key type for signing yet;
+when it does, this page and the advice change.
 
 ## Your own agent is not reachable around the broker
 
@@ -140,4 +163,5 @@ stops ahma from starting rather than picking a mode.
 - [Security sandbox](security-sandbox.md) — why key files are unreadable, and what is.
 - [Permissions and grants](permissions.md) — tiers, the ledger, the harness dialog.
 - [Settings file](settings.md) — every `[sandbox]` key.
-- [SPEC R-CRED](../SPEC.md) (R-CRED.11 for the modes and the connect deny) and R6.2.3.
+- [SPEC R-CRED](../SPEC.md) (R-CRED.11 for the modes and the connect deny, R-CRED.12 for
+  key types) and R6.2.3.

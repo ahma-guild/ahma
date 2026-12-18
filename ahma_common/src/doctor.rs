@@ -3093,7 +3093,10 @@ UMVIXgsLH65MRi/7XnzQAAAADGZpeHR1cmVAYWhtYQE=
         let f = out.iter().find(|f| f.title.contains("Git")).unwrap();
         assert_eq!(f.level, Level::Info);
         assert!(f.detail.starts_with("One thing to do: "), "{}", f.detail);
-        let keygen = f.detail.find("ssh-keygen -t ed25519").expect("a key first");
+        let keygen = f
+            .detail
+            .find("ssh-keygen -t ecdsa -b 384")
+            .expect("a key first, of the type ahma advises (R-CRED.12)");
         let gh = f.detail.find("gh auth login").expect("gh second");
         assert!(keygen < gh, "{}", f.detail);
         let first_sentence = f.detail.split(". ").next().unwrap();
@@ -3216,8 +3219,8 @@ impl GitAuthProbe {
 ///
 /// The sandbox denies reads of `~/.ssh/id_*` (R6.2.3), so inside it ssh signs
 /// only through the agent socket ahma gives it: the SSH key broker, which signs
-/// with an unencrypted ed25519 key file on the host itself and with any other
-/// key only through the human's own agent (SPEC R-CRED.8). An empty agent is
+/// with an unencrypted ed25519 or ECDSA P-384 key file on the host itself and
+/// with any other key only through the human's own agent (SPEC R-CRED.8). An empty agent is
 /// therefore a problem only when no key file is one the broker signs with, and
 /// it is invisible on the host, where ssh reads the key file directly. HTTPS is
 /// the more common transport and ahma does not block its helpers: the keychain
@@ -3244,8 +3247,8 @@ fn check_git_ssh_auth(probe: &GitAuthProbe, keys_present: bool, out: &mut Vec<Fi
     let needs_agent = if cfg!(unix) {
         format!(
             "`{first_key}` is not a key ahma's SSH key broker signs with itself: it signs \
-             unencrypted ed25519 keys, and uses passphrase-protected, RSA, ECDSA and security \
-             keys only through your SSH agent (SPEC R-CRED.8). The key file itself stays \
+             unencrypted ed25519 and ECDSA P-384 keys, and uses passphrase-protected, RSA, \
+             other ECDSA and security keys only through your SSH agent (SPEC R-CRED.8). The key file itself stays \
              unreadable inside the sandbox (SPEC R6.2.3)"
         )
     } else {
@@ -3368,7 +3371,8 @@ fn check_git_auth(probe: &GitAuthProbe, settings: &AhmaSettings, out: &mut Vec<F
 
     if helpers.is_empty() && !keys_present {
         // An SSH key works with every git host, and the broker signs with a
-        // new ed25519 key with no further setup; a host's own CLI is second.
+        // new P-384 key with no further setup (the type SPEC R-CRED.12
+        // advises); a host's own CLI is second.
         let new_key = if cfg!(unix) {
             "ahma's SSH key broker signs with it once a human allows it for each server (SPEC \
              R-CRED.3; a key with a passphrase needs `ssh-add` too)"
@@ -3380,12 +3384,13 @@ fn check_git_auth(probe: &GitAuthProbe, settings: &AhmaSettings, out: &mut Vec<F
             id: FindingId::GitAuth,
             title: "Git has no way to authenticate from inside the sandbox".into(),
             detail: format!(
-                "One thing to do: create an SSH key on the host with `ssh-keygen -t ed25519` and \
-                 add its `.pub` to your git host; {new_key}. For HTTPS instead, give git a \
+                "One thing to do: create an SSH key on the host with `{}` and add its `.pub` to \
+                 your git host; {new_key}. For HTTPS instead, give git a \
                  credential helper the sandbox can reach (on GitHub: `gh auth login`, then `gh \
                  auth setup-git`).\n\nNo `credential.helper` is configured and no key is under \
                  ~/.ssh, so a sandboxed `git push` over HTTPS prompts for a password it cannot \
-                 read. Public clones and fetches still work."
+                 read. Public clones and fetches still work.",
+                crate::ssh_sign::NEW_KEY_COMMAND
             ),
             fix: None,
         });

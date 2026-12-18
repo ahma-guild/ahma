@@ -861,6 +861,10 @@ pub struct SshRefusal {
     /// The key's comment, for the dialog text.
     #[serde(default)]
     pub key_comment: String,
+    /// One line about the key's type, when there is something to say before a
+    /// yes (SPEC R-CRED.12): [`crate::ssh_sign::SshKeyKind::consent_note`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_note: String,
     /// What it would have signed for, as [`crate::ssh_sign::SshSignGrant`]
     /// names it (`host:SHA256:…`, `sshsig:<namespace>`).
     pub destination: String,
@@ -1915,6 +1919,7 @@ mod tests {
         let refusal = SshRefusal {
             key: "SHA256:key".into(),
             key_comment: "me@laptop".into(),
+            key_note: String::new(),
             destination: "host:SHA256:host".into(),
             label: "github.com".into(),
             at: 100,
@@ -2754,6 +2759,7 @@ mod tests {
         let refusal = SshRefusal {
             key: "SHA256:key".into(),
             key_comment: "me@laptop".into(),
+            key_note: String::new(),
             destination: "host:SHA256:host".into(),
             label: "github.com".into(),
             at: 100,
@@ -3072,6 +3078,7 @@ mod tests {
         let ssh = SshRefusal {
             key: "SHA256:key".into(),
             key_comment: String::new(),
+            key_note: String::new(),
             destination: "host:SHA256:host".into(),
             label: "github.com".into(),
             at,
