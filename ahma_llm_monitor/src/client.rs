@@ -46,7 +46,9 @@ const LLM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 /// sharing one lets them share connections instead of competing pools.
 /// `reqwest::Client` is an `Arc` internally, so cloning is a refcount bump.
 static HTTP_CLIENT: std::sync::LazyLock<Client> = std::sync::LazyLock::new(|| {
-    Client::builder()
+    // A model provider is a host the user chose: honour their TLS 1.2 list
+    // (SPEC R-CRYPTO.5).
+    ahma_common::tls_profile::http_client_builder()
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .read_timeout(LLM_READ_TIMEOUT)
         .build()
@@ -68,7 +70,7 @@ static HTTP_CLIENT: std::sync::LazyLock<Client> = std::sync::LazyLock::new(|| {
 const LLM_LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 static LOCAL_HTTP_CLIENT: std::sync::LazyLock<Client> = std::sync::LazyLock::new(|| {
-    Client::builder()
+    ahma_common::tls_profile::http_client_builder()
         .connect_timeout(LLM_CONNECT_TIMEOUT)
         .read_timeout(LLM_LOCAL_READ_TIMEOUT)
         .build()

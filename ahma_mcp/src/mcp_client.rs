@@ -484,10 +484,17 @@ async fn call_mcp_tool_stdio(
 /// gate `tools/call` on `roots/list`, and this aggregation client never did —
 /// preserved as-is from the pre-unification implementation.
 async fn connect_minimal_session(base_url: &str) -> Result<StreamableHttpMcpClient> {
+    // An external MCP server is a host the user chose: honour their TLS 1.2 list
+    // (SPEC R-CRYPTO.5).
+    let client = || {
+        ahma_common::tls_profile::http_client_builder()
+            .build()
+            .context("Failed to build the HTTP client for an MCP server")
+    };
     let connector = Connector {
         mcp_url: format!("{}/mcp", base_url.trim_end_matches('/')),
-        post_client: reqwest::Client::new().into(),
-        sse_client: reqwest::Client::new().into(),
+        post_client: client()?.into(),
+        sse_client: client()?.into(),
     };
     // clientInfo.name is load-bearing: servers may key behaviour off it.
     StreamableHttpMcpClient::connect_minimal(

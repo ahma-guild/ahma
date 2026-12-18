@@ -144,7 +144,9 @@ impl HttpMcpTransport {
 
         // Build HTTP client preferring HTTP/3 (QUIC) when the server supports it.
         // reqwest with the `http3` feature automatically upgrades via Alt-Svc headers.
-        let http_client = reqwest::Client::builder()
+        // An MCP server is a host the user chose: honour their TLS 1.2 list
+        // (SPEC R-CRYPTO.5).
+        let http_client = ahma_common::tls_profile::http_client_builder()
             .build()
             .map_err(|e| McpHttpError::Custom(format!("Failed to build HTTP client: {e}")))?;
 

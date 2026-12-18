@@ -151,7 +151,9 @@ impl HttpClient {
                 Self::local_socket(path, timeout),
             ));
         }
-        let mut builder = reqwest::Client::builder();
+        // An MCP server is a host the user chose: honour their TLS 1.2 list
+        // (SPEC R-CRYPTO.5).
+        let mut builder = ahma_common::tls_profile::http_client_builder();
         if let Some(timeout) = timeout {
             builder = builder.timeout(timeout);
         }

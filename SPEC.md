@@ -191,7 +191,7 @@ may change. `planned`: agreed and specified, not started.
 | Bundle audit | experimental | Checksum is not a signature (`ahma_bundle/SPEC.md`) |
 | `ahma setup` / `ahma uninstall` | tests-pass | R-SETUP (`ahma setup --plan`: R-SETUP.3; the guided view: R-SETUP.4), R-UNINSTALL |
 | Self-update and provenance | tests-pass | `ahma_update/SPEC.md` |
-| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); ahma's own key-exchange order, installed process-wide and checked by real handshakes (R-CRYPTO.3); an inventory of every algorithm ahma chooses (R-CRYPTO.4). Planned: TLS 1.3 by default, P-384 local certificates, a post-quantum release signature |
+| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); ahma's own key-exchange order, installed process-wide and checked by real handshakes (R-CRYPTO.3); an inventory of every algorithm ahma chooses (R-CRYPTO.4); TLS 1.3 required, TLS 1.2 only for hosts the user lists, with a warning (R-CRYPTO.5). Planned: P-384 local certificates, a post-quantum release signature |
 | Release signing (R-SIGN) | in-progress | Developer-ID signing wired, awaiting the Apple secrets (R-SIGN.1); Windows is a stated assumption (R-SIGN.3) |
 | OpenTelemetry export | tests-pass | `otel` cargo feature, off by default |
 | Code complexity analysis (`ahma simplify`) | tests-pass | `ahma_simplify/SPEC.md` |
@@ -1627,13 +1627,39 @@ on the safe side of that change, and make a silent step backwards fail a check.
   - No other TLS stack. `native-tls`, `openssl` and `openssl-sys` are banned in `deny.toml`:
     a connection made through one of them never sees this profile.
   - A second provider installed before ahma's is reported, never silently accepted.
+- **R-CRYPTO.5 — TLS 1.3 is the floor; TLS 1.2 is the user's decision, host by host, and is
+  announced.** TLS 1.2 cannot carry a hybrid key exchange, so a connection that uses it is
+  exposed to being recorded now and decrypted later.
+  - The profile of R-CRYPTO.3 has no TLS 1.2 cipher suite. A client built on it does not
+    offer TLS 1.2 whatever its builder asks for, so nothing in the path can talk it down.
+    Measured 2026-12-18: every host ahma reaches by default (GitHub, Sigstore, crates.io,
+    the hosted model providers) completes a TLS 1.3 handshake on this profile.
+  - A refusal explains itself. `tls_profile::explain_failure` gives the host, the reason and
+    the one command that allows it, and `http_retry` shows that in place of the raw error
+    and does not retry: the same server gives the same answer. A server that answers with a
+    bare `handshake_failure` alert, which is what an OpenSSL-based TLS 1.2-only server sends,
+    has not said why, so the text says the TLS version is the usual reason, not the reason.
+  - `tls.allow_tls12` in `~/.ahma/settings.toml` (security tier: a repository cannot set it,
+    the agent cannot write it) lists hosts that may use TLS 1.2. An entry is one host name or
+    IP address; a URL, a port or a wildcard is dropped with a warning, never widened.
+  - The list is enforced inside the handshake, per host. A client built with
+    `tls_profile::http_client_builder` can speak TLS 1.2 once hosts are listed, and its
+    certificate verifier refuses a TLS 1.2 handshake with any host that is not on the list,
+    before the client sends its key or a byte of the request. A listed host that offers
+    TLS 1.3 still gets TLS 1.3 and the hybrid.
+  - Every client for a host the user chose is built that way: pages fetched, model
+    providers, MCP servers, and GitHub for `ahma update` (behind a proxy that inspects TLS,
+    GitHub is only as new as the proxy).
+  - The first TLS 1.2 handshake with a listed host in a process logs a warning that the
+    connection is not post-quantum hardened, and `tls_profile::tls12_hosts_used` keeps the
+    list for any surface that reports it.
 - **R-CRYPTO.4 — The inventory: every algorithm ahma chooses, and where each stands.** A
   change to one of these is a change to this table in the same PR.
 
   | Where | What ahma uses today | Standing |
   |---|---|---|
   | TLS key exchange, every client and the QUIC listener | R-CRYPTO.3's four groups, hybrid first | Hybrid wherever the server has it. Classical against a server that does not: GitHub today. |
-  | TLS protocol version, outbound | TLS 1.3 preferred, TLS 1.2 still accepted | Planned: TLS 1.3 unless a host is named in settings, with a notice that the host is not post-quantum hardened. |
+  | TLS protocol version, outbound | TLS 1.3 only; TLS 1.2 for hosts listed in `tls.allow_tls12`, with a warning (R-CRYPTO.5) | Good. A listed host is not post-quantum hardened, and ahma says so. |
   | TLS protocol version, QUIC listener | TLS 1.3 only | Good. Early data (0-RTT) is on and is replayable; planned: off. |
   | Certificates ahma generates (`~/.ahma/tls`, the QUIC listener) | Self-signed ECDSA P-256 with SHA-256 | Planned: P-384 with SHA-384, and a stored P-256 certificate replaced on load. |
   | Release verification (`ahma verify`, `ahma update`) | Sigstore: ECDSA P-256 keys for Fulcio, Rekor and the certificate-transparency log, SHA-256 digests | Entirely classical. Planned: a second, post-quantum signature (ML-DSA-87 over a SHA-512 manifest) that must also pass. |

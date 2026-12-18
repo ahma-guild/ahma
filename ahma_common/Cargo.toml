@@ -47,11 +47,16 @@ rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
-# Core types only (no TLS, no JSON): `http_retry` classifies `reqwest` errors and
-# statuses for every HTTP-calling crate, each of which enables its own features.
-reqwest.workspace = true
+# `http_retry` classifies `reqwest` errors and statuses for every HTTP-calling crate, each
+# of which enables its own features. `rustls` and `http2` are for `tls_profile`, which
+# hands `reqwest` a TLS configuration of its own that offers both HTTP versions; every
+# crate that makes HTTPS requests already turns both on, so they add nothing to a build.
+reqwest = { workspace = true, features = ["rustls", "http2"] }
 # `tls_profile` names the key-exchange groups every TLS connection offers (SPEC R-CRYPTO.3).
 rustls.workspace = true
+# The system trust store, for the one TLS configuration `tls_profile` builds itself
+# (hosts the user allowed TLS 1.2 for). The same crate and version `reqwest` uses.
+rustls-platform-verifier = "0.7.1"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = [
