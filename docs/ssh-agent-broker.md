@@ -163,5 +163,6 @@ stops ahma from starting rather than picking a mode.
 - [Security sandbox](security-sandbox.md) — why key files are unreadable, and what is.
 - [Permissions and grants](permissions.md) — tiers, the ledger, the harness dialog.
 - [Settings file](settings.md) — every `[sandbox]` key.
+- [Cryptography posture](crypto-posture.md) — where every key type ahma uses stands.
 - [SPEC R-CRED](../SPEC.md) (R-CRED.11 for the modes and the connect deny, R-CRED.12 for
   key types) and R6.2.3.

@@ -411,4 +411,5 @@ What each refusal returns: [security-sandbox.md](security-sandbox.md#linux-landl
 - [environment-variables.md](environment-variables.md) — remaining env vars reference
 - [llm-providers.md](llm-providers.md) — LLM provider configuration
 - [security-sandbox.md](security-sandbox.md) — sandbox security details
+- [crypto-posture.md](crypto-posture.md) — why TLS 1.3 is the floor, and what else ahma chooses
 - [live-log-monitoring.md](live-log-monitoring.md) — log monitor setup

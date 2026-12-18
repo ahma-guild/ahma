@@ -257,6 +257,7 @@ Every major feature in ahma **must** have a corresponding page in `docs/` and an
 | LLM providers | [docs/llm-providers.md](docs/llm-providers.md) | §5.5 |
 | Session-health notifications | [docs/session-health-notifications.md](docs/session-health-notifications.md) | R8.8 (`ahma_http_bridge/SPEC.md`) |
 | Release signing and provenance | [docs/release-signing.md](docs/release-signing.md) | R-SIGN |
+| Cryptography posture and watch list | [docs/crypto-posture.md](docs/crypto-posture.md) | R-CRYPTO |
 
 ### Maintenance Checklist
 

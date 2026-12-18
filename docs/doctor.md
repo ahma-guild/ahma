@@ -144,4 +144,5 @@ saying what that would let tools do.
 - [docs/permissions.md](permissions.md) — the permission ledger and audit log
 - [docs/settings.md](settings.md) — every setting
 - [docs/setup.md](setup.md) — `ahma setup --plan` proposes your doctor's fixes together with project-specific settings
+- [docs/crypto-posture.md](crypto-posture.md) — what the cryptography findings are measured against
 - SPEC: R-DOCTOR, R-PERM, R5.4.8

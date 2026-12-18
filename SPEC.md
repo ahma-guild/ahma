@@ -191,7 +191,7 @@ may change. `planned`: agreed and specified, not started.
 | Bundle audit | experimental | Checksum is not a signature (`ahma_bundle/SPEC.md`) |
 | `ahma setup` / `ahma uninstall` | tests-pass | R-SETUP (`ahma setup --plan`: R-SETUP.3; the guided view: R-SETUP.4), R-UNINSTALL |
 | Self-update and provenance | tests-pass | `ahma_update/SPEC.md` |
-| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); ahma's own key-exchange order, installed process-wide and checked by real handshakes (R-CRYPTO.3); an inventory of every algorithm ahma chooses (R-CRYPTO.4); TLS 1.3 required, TLS 1.2 only for hosts the user lists, with a warning (R-CRYPTO.5); ahma's own listener hybrid-only, with P-384 certificates and no early data (R-CRYPTO.6); the SSH key broker signs with P-384 key files and says where a key's type stands (R-CRED.12); `ahma doctor` reports the machine's own standing and can probe the endpoints ahma uses (R-DOCTOR.14). Planned: a post-quantum release signature |
+| Cryptography (R-CRYPTO) | in-progress | One provider and hybrid post-quantum key exchange preferred, both enforced by `scripts/check-dependency-graph.sh` (R-CRYPTO.1, R-CRYPTO.2); ahma's own key-exchange order, installed process-wide and checked by real handshakes (R-CRYPTO.3); an inventory of every algorithm ahma chooses (R-CRYPTO.4); TLS 1.3 required, TLS 1.2 only for hosts the user lists, with a warning (R-CRYPTO.5); ahma's own listener hybrid-only, with P-384 certificates and no early data (R-CRYPTO.6); the SSH key broker signs with P-384 key files and says where a key's type stands (R-CRED.12); `ahma doctor` reports the machine's own standing and can probe the endpoints ahma uses (R-DOCTOR.14); the choices that outside news could change are a watch list re-read at every release (R-CRYPTO.7, `docs/crypto-posture.md`). Planned: a post-quantum release signature |
 | Release signing (R-SIGN) | in-progress | Developer-ID signing wired, awaiting the Apple secrets (R-SIGN.1); Windows is a stated assumption (R-SIGN.3) |
 | OpenTelemetry export | tests-pass | `otel` cargo feature, off by default |
 | Code complexity analysis (`ahma simplify`) | tests-pass | `ahma_simplify/SPEC.md` |
@@ -1701,6 +1701,16 @@ on the safe side of that change, and make a silent step backwards fail a check.
   | Session tokens and tab secrets | 122 or 244 random bits (one or two version-4 UUIDs), compared in constant time | Not affected: no public-key mathematics. |
   | Browser pairing code | 8 characters of 5 bits, single use, with a miss limit | Not affected: strength is the miss limit, not the length. |
   | File digests (`SHA256SUMS`, audit records) | SHA-256 | Not affected by quantum search in practice; SHA-384 or SHA-512 wherever a new format is introduced. |
+
+- **R-CRYPTO.7 — What could change these choices is written down, with what would change
+  it, and re-read at every release.** Several rows of the inventory are right only while
+  something outside ahma stays as it is: Ed25519 has no public break, GitHub's hosts offer no
+  hybrid group, no client can use a post-quantum certificate, a newer `rustls` is still inside
+  the dependency age gate. `docs/crypto-posture.md` holds the **watch list**: each such fact,
+  and the change to ahma that follows when it stops being true. The release procedure
+  (`/ahmadev release`) **must** re-read the list before the version is chosen, and either
+  confirm each line or open a change, and record the date on the page. A choice that depends
+  on outside news and is not on the list is a defect in the list.
 
 ## 5. Tool Definition (MTDF Schema)
 
