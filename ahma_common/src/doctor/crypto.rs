@@ -72,7 +72,7 @@ pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// The first Cargo whose own downloads use post-quantum key exchange, on the
 /// platforms where any does (Rust Foundation, December 2026).
 const CARGO_PQ: (u32, u32) = (1, 89);
-/// The first rustup that prefers post-quantum key exchange (planned, December 2026).
+/// The first rustup that prefers post-quantum key exchange (released 2026-12-14).
 const RUSTUP_PQ: (u32, u32, u32) = (1, 29, 4);
 
 /// Whether an SSH key-exchange algorithm is a post-quantum hybrid: ML-KEM or NTRU
@@ -375,9 +375,10 @@ fn check_toolchain(probe: &CryptoProbe, out: &mut Vec<Finding>) {
     if let Some(version) = probe.rustup
         && version < RUSTUP_PQ
     {
+        level = Level::Warn;
         lines.push(format!(
             "rustup {}.{}.{} does not prefer post-quantum key exchange; {}.{}.{} is the first \
-             planned to: `rustup self update` once it is out.",
+             that does: `rustup self update`.",
             version.0, version.1, version.2, RUSTUP_PQ.0, RUSTUP_PQ.1, RUSTUP_PQ.2
         ));
     }
@@ -654,12 +655,27 @@ mod tests {
         let f = only(&out, FindingId::CryptoToolchain);
         assert_eq!(f.level, Level::Warn);
         assert!(f.detail.contains("rustup update stable"), "{}", f.detail);
-        // An old rustup is a note on every platform.
+        // An old rustup is one command away from it on every platform: 1.29.4 is
+        // released, so the finding names the command and promises nothing.
         let out = toolchain(Platform::Other, Some((1, 95)), Some((1, 29, 3)));
         let f = only(&out, FindingId::CryptoToolchain);
-        assert_eq!(f.level, Level::Info);
+        assert_eq!(f.level, Level::Warn);
         assert!(
-            f.detail.contains("rustup 1.29.3") && f.detail.contains("rustup self update"),
+            f.detail.contains("rustup 1.29.3") && f.detail.contains("`rustup self update`"),
+            "{}",
+            f.detail
+        );
+        assert!(
+            !f.detail.contains("planned") && !f.detail.contains("once it is out"),
+            "{}",
+            f.detail
+        );
+        // On macOS the same rustup is a warning beside the Cargo line that has no fix.
+        let out = toolchain(Platform::Macos, Some((1, 95)), Some((1, 29, 3)));
+        let f = only(&out, FindingId::CryptoToolchain);
+        assert_eq!(f.level, Level::Warn);
+        assert!(
+            f.detail.contains("Nothing to do") && f.detail.contains("`rustup self update`"),
             "{}",
             f.detail
         );
