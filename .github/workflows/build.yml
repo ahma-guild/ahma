@@ -1404,7 +1404,10 @@ jobs:
       - ci-green
       - job-release-gate
       - job-release-binaries
-    if: needs.job-release-gate.outputs.should_release == 'true'
+    if: >-
+      github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && needs.job-release-gate.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1467,33 +1470,102 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # SPEC R-SIGN.6: the second release signature, of a different family than
-      # Sigstore's. The manifest (the SHA-512 of every archive) is written in every
-      # release, so this step is exercised whether or not a key exists. `sign` signs
-      # only when the build pins a release key; with a key pinned, a missing or
-      # mismatched RELEASE_SIGNING_SEED fails here, before anything is published.
-      # The tool is the static linux-x86_64-musl binary this run built from this
-      # commit, and the seed reaches it on standard input: never an argument, and in
-      # the environment of this one step only. docs/release-signing.md has the key's
-      # custody and rotation.
-      - name: Write and sign the release manifest
+      # Sigstore's (ML-DSA-87 over SHA-512).
+      #
+      # Split into two isolated steps to limit blast radius of the newly built binary:
+      # 1. Manifest creation runs with NO access to RELEASE_SIGNING_SEED, lists every
+      #    release archive AND every raw binary (`ahma-${platform}` / `.exe`), and
+      #    independently cross-verifies every SHA-512 entry with host `sha512sum -c`.
+      # 2. Signing runs inside a network-isolated Linux namespace (`sudo unshare --net`,
+      #    no interfaces up) with a completely empty environment (`env -i`), receiving
+      #    the seed on standard input only, in a mode-0700 scratch directory. The
+      #    resulting 3-line signature envelope is validated structurally and checked
+      #    against the pinned public key and all release files before anything publishes.
+      - name: Write and cross-check the release manifest
         if: steps.version.outputs.already_released == 'false'
-        run: |
-          mkdir -p "$RUNNER_TEMP/release-tool"
-          tar -xzf ahma-release-linux-x86_64-musl.tar.gz -C "$RUNNER_TEMP/release-tool" ahma
-          AHMA="$RUNNER_TEMP/release-tool/ahma"
-          "$AHMA" release-manifest create --version "$VERSION" --out RELEASE-MANIFEST \
-            ahma-release-*.tar.gz ahma-release-*.zip
-          cat RELEASE-MANIFEST
-          printf '%s' "$RELEASE_SIGNING_SEED" \
-            | "$AHMA" release-manifest sign RELEASE-MANIFEST --out RELEASE-MANIFEST.sig
-          if [ -f RELEASE-MANIFEST.sig ]; then
-            "$AHMA" release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig
-          else
-            echo "::notice::Release manifest not signed: no release key is pinned yet (SPEC R-SIGN.6)"
-          fi
         env:
           VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-tool" "$RUNNER_TEMP/raw-binaries" "$RUNNER_TEMP/manifest-verify"
+          tar -xzf ahma-release-linux-x86_64-musl.tar.gz -C "$RUNNER_TEMP/release-tool" ahma
+          AHMA="$RUNNER_TEMP/release-tool/ahma"
+
+          for f in ahma-release-*.tar.gz; do
+            [ -f "$f" ] || continue
+            platform="${f#ahma-release-}"
+            platform="${platform%.tar.gz}"
+            tar -xOf "$f" ahma > "$RUNNER_TEMP/raw-binaries/ahma-${platform}"
+            ln -sf "$PWD/$f" "$RUNNER_TEMP/manifest-verify/$f"
+            ln -sf "$RUNNER_TEMP/raw-binaries/ahma-${platform}" "$RUNNER_TEMP/manifest-verify/ahma-${platform}"
+          done
+          for f in ahma-release-*.zip; do
+            [ -f "$f" ] || continue
+            platform="${f#ahma-release-}"
+            platform="${platform%.zip}"
+            unzip -p "$f" ahma.exe > "$RUNNER_TEMP/raw-binaries/ahma-${platform}.exe"
+            ln -sf "$PWD/$f" "$RUNNER_TEMP/manifest-verify/$f"
+            ln -sf "$RUNNER_TEMP/raw-binaries/ahma-${platform}.exe" "$RUNNER_TEMP/manifest-verify/ahma-${platform}.exe"
+          done
+
+          "$AHMA" release-manifest create --version "$VERSION" --out RELEASE-MANIFEST \
+            ahma-release-*.tar.gz ahma-release-*.zip "$RUNNER_TEMP"/raw-binaries/ahma-*
+          cat RELEASE-MANIFEST
+
+          # Independently cross-check every SHA-512 line with GNU coreutils sha512sum
+          # so the manifest's digests are verified by a host tool outside the build graph.
+          expected_files=(ahma-release-*.tar.gz ahma-release-*.zip "$RUNNER_TEMP"/raw-binaries/ahma-*)
+          sha_lines="$(grep -c '^sha512 ' RELEASE-MANIFEST)"
+          if [ "$sha_lines" -ne "${#expected_files[@]}" ]; then
+            echo "::error::RELEASE-MANIFEST has ${sha_lines} sha512 entries; expected ${#expected_files[@]}"
+            exit 1
+          fi
+          sed -n 's/^sha512 \([0-9a-f]\{128\}  .*\)$/\1/p' RELEASE-MANIFEST > "$RUNNER_TEMP/manifest-verify/SHA512SUMS"
+          (cd "$RUNNER_TEMP/manifest-verify" && sha512sum -c --strict SHA512SUMS)
+
+      - name: Sign the release manifest (network-isolated, stripped env)
+        if: steps.version.outputs.already_released == 'false'
+        env:
           RELEASE_SIGNING_SEED: ${{ secrets.RELEASE_SIGNING_SEED }}
+        run: |
+          set -euo pipefail
+          AHMA="$RUNNER_TEMP/release-tool/ahma"
+          SIGN_BOX="$RUNNER_TEMP/sign-box"
+          rm -rf "$SIGN_BOX"
+          mkdir -p "$SIGN_BOX"
+          chmod 700 "$SIGN_BOX"
+          cp RELEASE-MANIFEST "$SIGN_BOX/RELEASE-MANIFEST"
+          chmod 444 "$SIGN_BOX/RELEASE-MANIFEST"
+
+          # Execute inside an isolated network namespace with zero environment variables;
+          # the 32-byte hex seed crosses stdin only and is never in the child's environ.
+          printf '%s' "$RELEASE_SIGNING_SEED" \
+            | sudo unshare --net sudo -u "$USER" env -i \
+                "$AHMA" release-manifest sign "$SIGN_BOX/RELEASE-MANIFEST" \
+                --out "$SIGN_BOX/RELEASE-MANIFEST.sig"
+
+          if [ -f "$SIGN_BOX/RELEASE-MANIFEST.sig" ]; then
+            # Strict envelope sanity check before copying out: exact 3 lines
+            # (header, `key <id>`, and 6172-char base64 of the 4627-byte ML-DSA-87 signature).
+            line_count="$(wc -l < "$SIGN_BOX/RELEASE-MANIFEST.sig" | tr -d ' ')"
+            head_line="$(sed -n '1p' "$SIGN_BOX/RELEASE-MANIFEST.sig")"
+            key_line="$(sed -n '2p' "$SIGN_BOX/RELEASE-MANIFEST.sig")"
+            sig_line="$(sed -n '3p' "$SIGN_BOX/RELEASE-MANIFEST.sig")"
+            if [ "$line_count" != "3" ] \
+               || [ "$head_line" != "ahma-release-signature v1 ML-DSA-87" ] \
+               || ! [[ "$key_line" =~ ^key\ [A-Za-z0-9_-]+$ ]] \
+               || ! [[ "$sig_line" =~ ^[A-Za-z0-9+/]{6168,}={0,2}$ ]]; then
+              echo "::error::RELEASE-MANIFEST.sig failed strict structural validation"
+              exit 1
+            fi
+            cp "$SIGN_BOX/RELEASE-MANIFEST.sig" RELEASE-MANIFEST.sig
+            rm -rf "$SIGN_BOX"
+            "$AHMA" release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig \
+              ahma-release-*.tar.gz ahma-release-*.zip "$RUNNER_TEMP"/raw-binaries/ahma-*
+          else
+            rm -rf "$SIGN_BOX"
+            echo "::notice::Release manifest not signed: no release key is pinned yet (SPEC R-SIGN.6)"
+          fi
 
       - name: Create Release
         if: steps.version.outputs.already_released == 'false'
@@ -1524,18 +1596,23 @@ jobs:
             ahma update
             ```
 
-            ### Supply chain protection — SLSA Level 3 via Sigstore
+            ### Supply chain protection — Sigstore SLSA Level 3 + Post-Quantum ML-DSA-87
 
-            Every release archive and raw binary has a **GitHub Build Provenance Attestation** (Sigstore).
-            Attestations are keyless — signed by an ephemeral Fulcio certificate bound to this workflow's
-            OIDC identity. No private key exists; no rotation is needed.
+            Every release archive and raw binary carries two independent cryptographic verifications:
+            1. **GitHub Build Provenance Attestation** (Sigstore SLSA Level 3): keyless ephemeral Fulcio
+               certificate bound to this workflow's GitHub Actions OIDC identity and logged in Rekor.
+            2. **Post-quantum ML-DSA-87 release signature** (`RELEASE-MANIFEST.sig`): lattice-based
+               ML-DSA-87 signature over the SHA-512 manifest (`RELEASE-MANIFEST`) of every archive and
+               raw binary, verified against the public key pinned in `ahma`.
 
-            **`ahma update` and `ahma verify --self` verify the attestation automatically.**
+            **`ahma update`, `ahma verify <path>`, and `ahma verify --self` verify both automatically.**
 
             **Manual out-of-band verification:**
             ```bash
             gh attestation verify ahma-release-linux-x86_64.tar.gz \
               --repo ahma-labs/ahma
+            ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig \
+              ahma-release-linux-x86_64.tar.gz
             ```
 
             ### AGPL + SLSA: two-layer supply chain defence
