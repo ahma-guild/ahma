@@ -1179,6 +1179,7 @@ mod tests {
             edit_guard: true,
             source_readers: Vec::new(),
             long_running: Vec::new(),
+            trusted_bundle_keys: Vec::new(),
             settings_origin: crate::shell::cli::SettingsOriginCtx::default(),
             hub_idle_timeout_secs: 60,
             hub_drain_timeout_secs: 3600,

@@ -4,9 +4,10 @@ Ahma releases are verified using **GitHub Build Provenance Attestations** backed
 [Sigstore](https://sigstore.dev). For provenance there is no private key to manage, no
 secret to rotate, and no embedded public key.
 
-Sigstore is classical cryptography throughout. `ahma update` therefore also requires a
-[second signature of a different family](#a-second-signature-ml-dsa-87), which does have a
-long-lived key. It is wired and inactive until that key exists.
+Sigstore is classical cryptography throughout. From v0.24.0 on, `ahma update` and
+`ahma verify` therefore also require a
+[second signature of a different family](#a-second-signature-ml-dsa-87) (ML-DSA-87 over
+SHA-512 digests), verified against a public key pinned in `ahma`.
 
 ## Trust model
 
@@ -109,9 +110,10 @@ before doing so. Both replacements are stricter than the checks they stand in fo
 
 ## A second signature: ML-DSA-87
 
-Status: **wired, inactive.** No release key is pinned yet, so nothing is required of a
-release and `ahma update` fetches nothing extra. [Turning it on](#turning-on-the-second-signature)
-is a maintainer step. SPEC R-SIGN.6.
+Status: **active, required from v0.24.0** (pinned key `2027a`). Every release from
+v0.24.0 on carries `RELEASE-MANIFEST` and `RELEASE-MANIFEST.sig`, and both `ahma update`
+and `ahma verify` require the ML-DSA-87 signature in addition to the Sigstore
+attestation. SPEC R-SIGN.6.
 
 **Why.** Everything above rests on ECDSA P-256 and SHA-256: Fulcio's certificates, Rekor's
 log, the certificate-transparency log. In December 2026 the NSA advised replacing P-256 and
@@ -124,7 +126,7 @@ break two unrelated families. Neither check replaces the other: both must pass.
 
 | File | What it is |
 |---|---|
-| `RELEASE-MANIFEST` | Plain text: the release version and the SHA-512 of every archive |
+| `RELEASE-MANIFEST` | Plain text: the release version and the SHA-512 of every release archive and raw binary |
 | `RELEASE-MANIFEST.sig` | An ML-DSA-87 signature over the manifest's bytes, naming the key that made it |
 
 ```text
@@ -132,34 +134,41 @@ ahma-release-manifest v1
 version 0.24.0
 sha512 3c9909afec25354d…  ahma-release-linux-x86_64.tar.gz
 sha512 b7f783baed8297f0…  ahma-release-darwin-arm64.tar.gz
+sha512 9f86d081884c7d65…  ahma-linux-x86_64
+sha512 4dff4ea340f0a823…  ahma-darwin-arm64
 ```
 
-**What `ahma update` checks**, after the attestation has passed:
+**What `ahma update` and `ahma verify` check**, after the attestation has passed:
 
-1. The signature verifies under a public key compiled into the running `ahma`.
-2. The manifest's `version` is the version being installed. An older release, honestly
-   signed, cannot be served under a newer tag.
-3. The manifest records the SHA-512 of the archive that was downloaded.
+1. The signature verifies under a non-revoked public key compiled into the running `ahma`.
+2. The manifest's `version` matches the release being installed or verified (`ahma verify`
+   resolves the release tag from the attestation's `gitCommit` against GitHub's tags, and
+   `ahma verify --self` also checks that it matches the running binary's own version). An
+   older release, honestly signed, cannot be served under a newer tag.
+3. The manifest records the SHA-512 of the archive (`ahma-release-{platform}.tar.gz`/`.zip`)
+   or raw binary (`ahma-{platform}`/`.exe`) being verified.
 
 A release that must be signed and is missing either file is refused. So is a manifest or
 signature containing any line this version does not write.
 
-**Which releases must be signed.** Every release from the first signed one on. An older
-release has no signature; you can still install one by naming it (`ahma update v0.20.0`),
-and `ahma` says it was verified by its attestation alone. The release GitHub reports as
-*latest* may not be older than the first signed one.
+**Which releases must be signed, and anti-rollback.** Every release from v0.24.0 on. An
+older release has no signature; you can still install or verify one by tag (`ahma update
+v0.20.0`), and `ahma` says it was verified by its attestation alone. The release GitHub
+reports as *latest* may not be older than v0.24.0, and `ahma update` on *latest* (without
+`--force`) also refuses any version older than the currently installed `ahma`.
 
-**What it does not cover.** `scripts/install.sh` and `install.ps1` run the downloaded
-binary's own `ahma verify --self`. There the binary being checked is the checker, so a
-second signature would add nothing. It protects updates, where an `ahma` you already trust
-checks the next one. `ahma verify <path>` checks the attestation only.
+**What it does not cover.** First-time bootstrap installs (`scripts/install.sh` and
+`install.ps1`) run the downloaded binary's own `ahma verify --self`: although that checks
+both the attestation and `RELEASE-MANIFEST.sig`, the binary being checked is the checker,
+so first-time trust still rests on the bootstrap download (TOFU). It gives independent
+two-family protection on every update from v0.24.0 onward, and whenever an already-trusted
+`ahma` runs `ahma verify <downloaded-file>`.
 
-**Check a release yourself**, with an `ahma` that has the key pinned:
+**Check a release yourself**, offline once downloaded, with an `ahma` that has the key pinned:
 
 ```bash
-gh release download v0.24.0 --repo ahma-labs/ahma -p 'RELEASE-MANIFEST*'
-ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig
-sha512sum ahma-release-linux-x86_64.tar.gz     # compare with its line in RELEASE-MANIFEST
+gh release download v0.24.0 --repo ahma-labs/ahma -p 'RELEASE-MANIFEST*' -p 'ahma-release-linux-x86_64.tar.gz'
+ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig ahma-release-linux-x86_64.tar.gz
 ```
 
 ### The key, and who holds it
@@ -168,10 +177,14 @@ This is the one long-lived secret in the release process. A keyless design canno
 it: each build would need a secret that the next build's verifier already trusts.
 
 - **The private key is a 32-byte seed.** It lives in two places: the repository secret
-  `RELEASE_SIGNING_SEED`, which only the publish job of a release on `main` reads, and one
-  offline copy the maintainer keeps. Never in the repository, a chat, or a shell history.
-- **`ahma` reads the seed from standard input only.** It is never an argument, which
-  would show in the process list, and never an `AHMA_*` environment variable.
+  `RELEASE_SIGNING_SEED`, which only the isolated signing step of the publish job on
+  `main` reads, and one offline copy the maintainer keeps. Never in the repository, a
+  chat, or a shell history.
+- **`ahma` reads the seed from standard input only, and zeroizes it in memory on drop.**
+  It is never an argument, which would show in the process list, and never an `AHMA_*`
+  environment variable. In CI, manifest creation runs without the secret and cross-checks
+  every digest with host `sha512sum`, while `release-manifest sign` runs inside a
+  network-isolated Linux namespace (`unshare --net`) with an empty environment (`env -i`).
 - **The public key is in the source**, in `ahma_update/src/verify/release_manifest.rs`,
   with a short id such as `2027a` and the first version that must be signed.
 - **Whoever holds the seed can sign a manifest.** That alone installs nothing: the forged
@@ -224,11 +237,13 @@ ahma release-manifest public-key < ./release-seed
 
 ### If the seed leaks
 
-1. Rotate at once: new key pinned, old key **removed**, secret replaced, release.
-2. Every `ahma` built from then on refuses anything signed with the old key.
+1. Rotate at once: new key pinned in `PINS.keys`, old key moved to `PINS.revoked` (with a
+   short reason), secret replaced, release.
+2. Every `ahma` built from then on refuses anything signed with the revoked key with an
+   explicit compromised-key warning (never advising the install script).
 3. An `ahma` that still pins the old key would accept its signature, but the forged
-   archive must also pass the Sigstore check. Say so in the release notes and ask users to
-   update.
+   archive must also pass the Sigstore check (and `ahma update` refuses downgrades to
+   older versions). Say so in the release notes and ask users to update.
 
 ## macOS: signing at install, and `ahma verify --self`
 

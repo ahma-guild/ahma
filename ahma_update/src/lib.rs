@@ -150,6 +150,30 @@ pub fn only_newer(installed: Option<&str>, latest: &str) -> OnlyNewer {
     }
 }
 
+/// Refuse a `Release::Latest` update that would downgrade an installed `ahma`
+/// when `--force` was not passed (SPEC R-SIGN.6).
+///
+/// An older release (even one `>= PINS.required_from` with a valid ML-DSA-87
+/// signature and Sigstore attestation) replayed as GitHub's `latest` must not
+/// silently roll an updated machine back to an older version. A human who wants
+/// an older release names it (`ahma update vX.Y.Z`) or passes `--force`.
+pub fn latest_must_not_downgrade(installed: Option<&str>, latest: &str) -> Result<()> {
+    use ahma_common::exe_identity::parse_semver;
+    let Some(installed) = installed else {
+        return Ok(());
+    };
+    if let (Some(have), Some(want)) = (parse_semver(installed), parse_semver(latest))
+        && want < have
+    {
+        anyhow::bail!(
+            "the latest release is reported as ahma {latest}, older than the installed \
+             ahma {installed}. Refusing to downgrade automatically: to install an older \
+             release on purpose, name it (`ahma update v{latest}`) or pass `--force`."
+        );
+    }
+    Ok(())
+}
+
 impl UpdateArgs {
     /// Whether this update writes anything (`--dry-run`).
     pub fn run_mode(&self) -> RunMode {
@@ -286,8 +310,8 @@ pub async fn run_release_update(
     }
 
     let target = install_dir.join(platform.binary_name());
+    let installed = read_installed_version(&target).await;
     if args.only_newer {
-        let installed = read_installed_version(&target).await;
         match only_newer(installed.as_deref(), &asset.version) {
             OnlyNewer::Install => {}
             OnlyNewer::AlreadyCurrent => {
@@ -305,26 +329,29 @@ pub async fn run_release_update(
             OnlyNewer::Refuse(why) => anyhow::bail!("ahma update --only-newer: {why}"),
         }
     }
-    if !args.force
-        && let Some(installed) = read_installed_version(&target).await
-    {
-        if installed == asset.version {
-            println!(
-                "Ahma {installed} is already installed at {}",
-                target.display()
-            );
-            if run == RunMode::DryRun {
-                println!("[dry-run] Would reinstall with --force");
-            } else {
-                println!("Use --force to reinstall anyway.");
-            }
-            return Ok(UpdateOutcome {
-                binary_path: target,
-                binary_changed: false,
-                attestation: verification.into(),
-            });
+    if !args.force {
+        if matches!(release, Release::Latest) {
+            latest_must_not_downgrade(installed.as_deref(), &asset.version)?;
         }
-        println!("Upgrading ahma from {installed} to {}...", asset.version);
+        if let Some(installed) = installed.as_deref() {
+            if installed == asset.version {
+                println!(
+                    "Ahma {installed} is already installed at {}",
+                    target.display()
+                );
+                if run == RunMode::DryRun {
+                    println!("[dry-run] Would reinstall with --force");
+                } else {
+                    println!("Use --force to reinstall anyway.");
+                }
+                return Ok(UpdateOutcome {
+                    binary_path: target,
+                    binary_changed: false,
+                    attestation: verification.into(),
+                });
+            }
+            println!("Upgrading ahma from {installed} to {}...", asset.version);
+        }
     }
 
     println!("Installing Ahma {} for {}...", asset.version, platform.id);
@@ -1191,5 +1218,25 @@ mod tests {
             argv.extend_from_slice(extra);
             assert!(Cli::try_parse_from(&argv).is_err(), "{argv:?}");
         }
+    }
+
+    /// Anti-rollback (SPEC R-SIGN.6): `ahma update` on `Release::Latest`
+    /// without `--force` must refuse a `latest` version older than the
+    /// installed binary, so replaying an older validly signed release cannot
+    /// silently downgrade an updated machine.
+    #[test]
+    fn latest_release_must_not_silently_downgrade_an_installed_version() {
+        latest_must_not_downgrade(None, "0.24.0").expect("fresh install");
+        latest_must_not_downgrade(Some("0.24.0"), "0.24.0").expect("same version");
+        latest_must_not_downgrade(Some("0.24.0"), "0.24.1").expect("upgrade");
+
+        let err = latest_must_not_downgrade(Some("0.24.2"), "0.24.0").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("older than the installed")
+                && msg.contains("ahma update v0.24.0")
+                && msg.contains("--force"),
+            "{msg}"
+        );
     }
 }

@@ -144,6 +144,10 @@ pub struct AppConfig {
     /// Commands declared to run without the workspace lease
     /// (`[tools].long_running`, SPEC R2.7.10).
     pub long_running: Vec<ahma_common::config::LongRunningCommand>,
+    /// ML-DSA-87 public keys (hex) required to sign external/workspace MTDF
+    /// tool directories before loading (`[tools].trusted_bundle_keys` /
+    /// `--trusted-bundle-key`, `ahma_bundle/SPEC.md`).
+    pub trusted_bundle_keys: Vec<String>,
 
     // ── Sandbox ─────────────────────────────────────────────────────────────
     /// Disable the kernel sandbox entirely (AHMA_DISABLE_SANDBOX=1).
@@ -317,6 +321,7 @@ impl Default for AppConfig {
             edit_guard: true,
             source_readers: Vec::new(),
             long_running: Vec::new(),
+            trusted_bundle_keys: Vec::new(),
 
             no_sandbox: false,
             restrict_network: false,
@@ -1225,6 +1230,10 @@ pub struct Cli {
     #[arg(long = "tools-dir", global = true)]
     pub tools_dir: Option<PathBuf>,
 
+    /// ML-DSA-87 public key (hex) required to sign external/workspace MTDF tool directories before ahma loads them. Repeat to allow multiple signers (`tools.trusted_bundle_keys`).
+    #[arg(long = "trusted-bundle-key", value_name = "HEX", global = true)]
+    pub trusted_bundle_keys: Vec<String>,
+
     /// Put the system temp directory in ahma's own scope (file tools, working_directory), after the workspace.
     /// This is already the default (`[sandbox] tmp_access = true`), so the flag only matters when your settings turn it off; it is kept so existing MCP configs keep working.
     /// `--disable-temp-files` overrides it.
@@ -1540,7 +1549,7 @@ pub enum Subcommands {
     },
     /// Local TLS certificate management: init, rotate, and check status.
     Tls(TlsArgs),
-    /// Bundle management: audit MTDF tool bundles for supply-chain risks, and record or check a SHA-256 content manifest.
+    /// Bundle management: audit MTDF tool bundles, record SHA-256 corruption checksums, or sign and verify bundles with post-quantum ML-DSA-87 keys.
     Bundle(BundleArgs),
     /// LLM provider management: add, list, test, and remove named providers.
     Llm(LlmArgs),
@@ -2955,17 +2964,17 @@ pub struct BundleArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum BundleCommand {
-    /// Audit a bundle directory. Scans all JSON files for secrets, missing path
-    /// validation, prompt-injection payloads, and other security risks.
+    /// Audit a bundle directory. Scans all JSON files for secrets, missing path validation, prompt-injection payloads, and other security risks.
     Audit(BundleAuditArgs),
-    /// Write a SHA-256 content manifest for a bundle directory. This is a
-    /// corruption check, not a signature: the manifest is unsigned and lives
-    /// inside the bundle, so anyone who can edit a bundle file can rewrite it
-    /// too. Was `ahma bundle sign`, which claimed more than it did.
-    #[command(alias = "sign")]
+    /// Write an unsigned SHA-256 content manifest (`bundle.manifest.json`) for a bundle directory. Detects accidental corruption only, not tampering; use `ahma bundle sign` for post-quantum ML-DSA-87 tamper-evidence.
     Checksum(BundleChecksumArgs),
-    /// Re-hash a bundle directory and compare it against its content manifest.
-    /// Detects corruption; see `checksum` for what it does not detect.
+    /// Generate a new 32-byte ML-DSA-87 bundle signing seed (written to a new owner-only file) and print its hex public key.
+    Keygen(BundleKeygenArgs),
+    /// Print the ML-DSA-87 public key (hex) of a bundle signing seed read from standard input.
+    PublicKey,
+    /// Sign all JSON tool definitions in a bundle directory with ML-DSA-87 over a canonical SHA-512 manifest (`bundle.manifest` and `bundle.manifest.sig`). Reads the 32-byte hex seed from standard input only.
+    Sign(BundleSignArgs),
+    /// Verify a bundle directory. With `--public-key` or `--public-key-file`, verifies the post-quantum ML-DSA-87 signature and SHA-512 manifest against the external key; without a key, checks the unsigned SHA-256 corruption manifest only.
     Verify(BundleChecksumVerifyArgs),
 }
 
@@ -2980,12 +2989,40 @@ pub struct BundleAuditArgs {
     pub strict: bool,
 }
 
+/// Arguments for `ahma bundle keygen --seed-out <path>`.
+#[derive(Parser, Debug)]
+pub struct BundleKeygenArgs {
+    /// Where to write the new 32-byte hex seed (mode 0600; refuses existing files).
+    #[arg(long)]
+    pub seed_out: PathBuf,
+    /// Optionally write the hex ML-DSA-87 public key to this file as well as stdout.
+    #[arg(long)]
+    pub public_key_out: Option<PathBuf>,
+}
+
+/// Arguments for `ahma bundle sign <path>`.
+#[derive(Parser, Debug)]
+pub struct BundleSignArgs {
+    /// Path to the bundle directory to sign with ML-DSA-87 (reads seed from stdin).
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+    /// Optional single-word identifier written on the signature's `key` line (defaults to the public key's 16-char fingerprint).
+    #[arg(long)]
+    pub key_id: Option<String>,
+}
+
 /// Arguments for `ahma bundle verify <path>`.
 #[derive(Parser, Debug)]
 pub struct BundleChecksumVerifyArgs {
-    /// Path to the bundle directory to check against its manifest.
+    /// Path to the bundle directory to check.
     #[arg(value_name = "PATH")]
     pub path: PathBuf,
+    /// Trusted ML-DSA-87 public key (hex) for tamper-evident verification of `bundle.manifest` + `bundle.manifest.sig`.
+    #[arg(long, conflicts_with = "public_key_file")]
+    pub public_key: Option<String>,
+    /// Path to a file outside the bundle containing a trusted ML-DSA-87 public key (hex).
+    #[arg(long, conflicts_with = "public_key")]
+    pub public_key_file: Option<PathBuf>,
 }
 
 /// Arguments for `ahma bundle checksum <path>`.
@@ -3890,6 +3927,13 @@ pub fn build_app_config_with_settings(
     let mut settings_origin = settings_origin_ctx(cli);
     settings_origin.startup_lines = startup_settings_lines(&s, &settings_origin);
 
+    let mut trusted_bundle_keys = s.tools.trusted_bundle_keys.clone();
+    for key in &cli.trusted_bundle_keys {
+        if !trusted_bundle_keys.contains(key) {
+            trusted_bundle_keys.push(key.clone());
+        }
+    }
+
     AppConfig {
         tools_dir,
         explicit_tools_dir,
@@ -3910,6 +3954,7 @@ pub fn build_app_config_with_settings(
         edit_guard: s.tools.edit_guard,
         source_readers: s.tools.source_readers.clone(),
         long_running: s.tools.long_running.clone(),
+        trusted_bundle_keys,
 
         no_sandbox: sandbox.no_sandbox,
         restrict_network: cli.restrict_network || s.network.restrict,

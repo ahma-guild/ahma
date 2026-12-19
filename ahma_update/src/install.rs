@@ -40,9 +40,11 @@ pub async fn install_release_asset(
     }
 
     // Cryptographic verification: confirm the archive has a valid GitHub Build Provenance
-    // Attestation (Sigstore SLSA Level 3) from the official ahma-labs/ahma pipeline.
+    // Attestation (Sigstore SLSA Level 3) from the official ahma-labs/ahma pipeline, and
+    // verify the second post-quantum ML-DSA-87 release signature (SPEC R-SIGN.6).
+    let mut second_signature_key = None;
     if verification == super::Verification::Required {
-        verify::verify_artifact(&archive_path)
+        verify::verify_provenance(&archive_path)
             .await
             .context("Release attestation verification failed; aborting install")?;
         println!("Attestation verified: archive was built by the official CI pipeline.");
@@ -53,8 +55,11 @@ pub async fn install_release_asset(
             .await
             .context("Release signature verification failed; aborting install")?
         {
-            SecondSignature::Verified => {
-                println!("Second signature verified: ML-DSA-87 over the release manifest.");
+            SecondSignature::Verified { key_id } => {
+                println!(
+                    "Second signature verified: ML-DSA-87 over the release manifest (key `{key_id}`)."
+                );
+                second_signature_key = Some(key_id);
             }
             SecondSignature::Predates => println!(
                 "Note: ahma {} predates the ML-DSA-87 release signature; it was verified by \
@@ -81,6 +86,7 @@ pub async fn install_release_asset(
         super::Verification::Required => Some(receipt::VerifiedArtifact {
             name: asset.asset_name.clone(),
             sha256: file_sha256_hex(&archive_path).await?,
+            second_signature_key,
         }),
     };
     let released_sha256 = file_sha256_hex(&extracted).await?;
@@ -138,7 +144,7 @@ enum SecondSignature {
     Predates,
     /// The manifest is signed by a pinned key, is this version's, and records
     /// the archive's SHA-512.
-    Verified,
+    Verified { key_id: String },
 }
 
 /// The URL of another file of the same release as `asset`.
@@ -192,15 +198,15 @@ async fn verify_second_signature(
     let archive = fs::read(archive_path)
         .await
         .with_context(|| format!("Failed to read {}", archive_path.display()))?;
-    manifest::verify_file(
+    let key_id = manifest::verify_file_with_pins(
         &texts[0],
         &texts[1],
-        pins.keys,
+        pins,
         &asset.version,
         &asset.asset_name,
         &archive,
     )?;
-    Ok(SecondSignature::Verified)
+    Ok(SecondSignature::Verified { key_id })
 }
 
 /// Fetch the expected SHA256 hash for the release archive from the combined SHA256SUMS manifest.
@@ -1174,6 +1180,7 @@ mod tests {
         let asset = make_asset(&format!("{}/v0.7.0/{name}", server.uri()), &platform);
         let pins = rm::Pins {
             keys,
+            revoked: &[],
             required_from,
         };
         (server, dir, archive_path, asset, pins)
@@ -1184,7 +1191,12 @@ mod tests {
         let (_server, _dir, archive, asset, pins) =
             signed_release(b"the archive", "0.7.0", "0.7.0", true).await;
         let found = verify_second_signature(&test_client(), &asset, &archive, Some(pins)).await;
-        assert_eq!(found.unwrap(), SecondSignature::Verified);
+        assert_eq!(
+            found.unwrap(),
+            SecondSignature::Verified {
+                key_id: "test".to_string()
+            }
+        );
     }
 
     #[tokio::test]

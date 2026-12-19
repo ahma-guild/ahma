@@ -122,7 +122,7 @@ for hard isolation.
 | [`ahma simplify`](docs/simplify.md) | Code complexity analysis with fix instructions for an agent |
 | [Agent skills](docs/agent-skills.md) | The `ahma` skill: teaches an agent to use ahma well |
 | [`ahma_core`](docs/ahma-core-library.md) | Embed the sandbox and MCP service in a Rust application |
-| [Release signing](docs/release-signing.md) | Sigstore build-provenance on every release; `ahma verify`; a second, post-quantum signature (ML-DSA-87) wired for `ahma update` |
+| [Release signing](docs/release-signing.md) | Sigstore build-provenance on every release; `ahma verify` and `ahma update` also require a pinned post-quantum signature (ML-DSA-87 over SHA-512) |
 | [Cryptography posture](docs/crypto-posture.md) | TLS 1.3 with post-quantum key exchange first, P-384 where ahma makes keys; what is still classical, and what would change it |
 
 ## v0.22 Experimental Features
@@ -135,7 +135,7 @@ for hard isolation.
 | [Opening web links](docs/open-links.md) | `gh … --web` from the sandbox opens your browser, for sites you allowed (macOS, Linux; in progress) |
 | [Task vaults](docs/task-vault.md) | One directory per task as the whole scope; `rm` moves to the vault's trash |
 | [Team policy in Cedar](docs/cedar-policy.md) | Forbid-only Cedar rules that narrow what ahma allows on every surface; `ahma policy validate`, `list`, `explain`, `export`, `verify` |
-| [Bundle audit](docs/bundle-audit.md) | Checks MTDF bundles for secrets, missing path validation and injection payloads |
+| [Bundle audit and signing](docs/bundle-audit.md) | Checks MTDF bundles for secrets, missing path validation and injection payloads; post-quantum ML-DSA-87 detached bundle signing and optional load-time trust gate |
 
 ## Getting an agent to use ahma
 

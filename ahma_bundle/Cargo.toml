@@ -3,7 +3,7 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 name = "ahma_bundle"
-description = "MTDF tool-bundle supply-chain audit (`ahma bundle audit`), SHA-256 content manifests (`ahma bundle checksum`/`verify`) (MIT OR Apache-2.0)."
+description = "MTDF tool-bundle supply-chain audit (`ahma bundle audit`), SHA-256 content manifests (`ahma bundle checksum`), and post-quantum ML-DSA-87 detached bundle signing and verification (`ahma bundle sign`/`verify`) (MIT OR Apache-2.0)."
 readme.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -11,11 +11,15 @@ version.workspace = true
 [dependencies]
 ahma_common = { path = "../ahma_common" }
 anyhow.workspace = true
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23"
 reqwest = { workspace = true, features = ["json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+zeroize = "1.9"
 
 [dev-dependencies]
 tempfile.workspace = true

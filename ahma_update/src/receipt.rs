@@ -44,12 +44,14 @@ pub struct InstallReceipt {
     pub released_sha256: String,
     /// SHA-256 of the binary as installed, after the installer changed it.
     pub installed_sha256: String,
+    /// Optional ML-DSA-87 key id verified at install (`RELEASE-MANIFEST.sig`, SPEC R-SIGN.6).
+    pub second_signature_key: Option<String>,
 }
 
 impl InstallReceipt {
     /// The receipt file's contents.
     pub fn render(&self) -> String {
-        format!(
+        let mut out = format!(
             "# ahma install receipt (SPEC R-SIGN.1; see docs/release-signing.md).\n\
              # The installer verified the release, then re-signed the binary on this machine,\n\
              # which changes its SHA-256. This is a local record, not a signature.\n\
@@ -65,7 +67,15 @@ impl InstallReceipt {
             self.verified_sha256,
             self.released_sha256,
             self.installed_sha256,
-        )
+        );
+        if let Some(key_id) = self
+            .second_signature_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+        {
+            out.push_str(&format!("second_signature_key={key_id}\n"));
+        }
+        out
     }
 
     /// Parse a receipt file's contents.
@@ -80,6 +90,7 @@ impl InstallReceipt {
         let mut verified_sha256 = None;
         let mut released_sha256 = None;
         let mut installed_sha256 = None;
+        let mut second_signature_key = None;
 
         for line in text.lines() {
             let line = line.trim();
@@ -97,6 +108,7 @@ impl InstallReceipt {
                 "verified_sha256" => verified_sha256 = Some(value),
                 "released_sha256" => released_sha256 = Some(value),
                 "installed_sha256" => installed_sha256 = Some(value),
+                "second_signature_key" if !value.is_empty() => second_signature_key = Some(value),
                 _ => {}
             }
         }
@@ -111,6 +123,7 @@ impl InstallReceipt {
             verified_sha256: require_digest("verified_sha256", verified_sha256)?,
             released_sha256: require_digest("released_sha256", released_sha256)?,
             installed_sha256: require_digest("installed_sha256", installed_sha256)?,
+            second_signature_key,
         })
     }
 
@@ -118,6 +131,12 @@ impl InstallReceipt {
     pub fn explain(&self, binary: &Path) -> String {
         let installer = non_empty_or(&self.installer, "the installer");
         let version = non_empty_or(&self.version, "unknown version");
+        let verified_what = match self.second_signature_key.as_deref() {
+            Some(key_id) => format!(
+                "build-provenance attestation and ML-DSA-87 release signature (key `{key_id}`) passed"
+            ),
+            None => "build-provenance attestation passed".to_string(),
+        };
         format!(
             "Verified at install, then re-signed on this machine.\n\
              {binary} (sha256:{installed}) is not byte-identical to a released artifact,\n\
@@ -125,7 +144,7 @@ impl InstallReceipt {
              release, then re-signed the binary ad hoc with the hardened runtime (SPEC\n\
              R-SIGN.1), which rewrites its code signature and so its SHA-256.\n\
              Install receipt {receipt}:\n\
-             \x20 verified   {artifact} (sha256:{verified}): build-provenance attestation passed\n\
+             \x20 verified   {artifact} (sha256:{verified}): {verified_what}\n\
              \x20 released   ahma {version} binary sha256:{released}\n\
              \x20 installed  sha256:{installed}: matches this file\n\
              The receipt is a local record, not a signature: whatever can rewrite this binary\n\
@@ -203,6 +222,8 @@ pub struct VerifiedArtifact {
     pub name: String,
     /// Its SHA-256.
     pub sha256: String,
+    /// Optional ML-DSA-87 key id verified for the release manifest (SPEC R-SIGN.6).
+    pub second_signature_key: Option<String>,
 }
 
 /// Write, or remove, the receipt for an installed `binary`.
@@ -234,6 +255,7 @@ pub async fn record_install(
                 verified_sha256: verified.sha256.clone(),
                 released_sha256: released_sha256.to_string(),
                 installed_sha256,
+                second_signature_key: verified.second_signature_key.clone(),
             };
             tokio::fs::write(&path, receipt.render())
                 .await
@@ -263,6 +285,7 @@ mod tests {
             verified_sha256: D_ARCHIVE.to_string(),
             released_sha256: D_RELEASED.to_string(),
             installed_sha256: installed_sha256.to_string(),
+            second_signature_key: None,
         }
     }
 
@@ -362,6 +385,7 @@ mod tests {
         let verified = VerifiedArtifact {
             name: "ahma-release-darwin-arm64.tar.gz".to_string(),
             sha256: D_ARCHIVE.to_string(),
+            second_signature_key: None,
         };
 
         // Re-signed after a verified download: receipt written, and it matches.
@@ -418,5 +442,23 @@ mod tests {
         assert!(text.contains("re-signed"), "{text}");
         assert!(text.contains("not a signature"), "{text}");
         assert!(text.contains("ahma.install-receipt"), "{text}");
+    }
+
+    #[test]
+    fn receipt_records_and_explains_second_signature_key_when_present() {
+        let mut receipt = sample(&sha256_hex(b"installed"));
+        receipt.second_signature_key = Some("2027a".to_string());
+        let rendered = receipt.render();
+        assert!(
+            rendered.contains("second_signature_key=2027a\n"),
+            "{rendered}"
+        );
+        let parsed = InstallReceipt::parse(&rendered).unwrap();
+        assert_eq!(parsed.second_signature_key.as_deref(), Some("2027a"));
+        let explanation = parsed.explain(Path::new("/home/me/.local/bin/ahma"));
+        assert!(
+            explanation.contains("ML-DSA-87") && explanation.contains("2027a"),
+            "{explanation}"
+        );
     }
 }

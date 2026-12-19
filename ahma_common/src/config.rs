@@ -1003,6 +1003,14 @@ pub struct ToolSettings {
     /// Default: `[]`
     #[serde(default)]
     pub long_running: Vec<LongRunningCommand>,
+    /// Optional ML-DSA-87 public keys (lowercase hex, 2,592 bytes each) that must
+    /// sign any external (`--tools-dir`) or workspace (`.ahma/`) MTDF tool
+    /// directory before ahma loads it (`ahma_bundle/SPEC.md`). Empty (default)
+    /// allows unsigned tool directories as before. Security tier: only your own
+    /// `~/.ahma/settings.toml` may set this, never a repository's file.
+    /// Default: `[]`
+    #[serde(default)]
+    pub trusted_bundle_keys: Vec<String>,
 }
 
 /// One entry of `[tools] long_running` (SPEC R2.7.10).
@@ -1038,6 +1046,7 @@ impl Default for ToolSettings {
             edit_guard: true,
             source_readers: Vec::new(),
             long_running: Vec::new(),
+            trusted_bundle_keys: Vec::new(),
         }
     }
 }
@@ -2971,6 +2980,12 @@ impl AhmaSettings {
             toml_long_running(&self.tools.long_running),
             toml_long_running(&d.tools.long_running),
         );
+        w.setting(
+            "ML-DSA-87 public keys (hex) required to sign external/workspace MTDF tool directories before ahma loads them. Empty allows unsigned tool directories (ahma_bundle/SPEC.md).",
+            "trusted_bundle_keys",
+            toml_str_list(&self.tools.trusted_bundle_keys),
+            toml_str_list(&d.tools.trusted_bundle_keys),
+        );
 
         // ── Sandbox & filesystem security ────────────────────────────────────
         w.section("Sandbox & filesystem security", "sandbox");
@@ -4781,6 +4796,7 @@ mod tests {
                     command: "scripts/audition ask".into(),
                     timeout_secs: Some(14400),
                 }],
+                trusted_bundle_keys: vec!["aa".repeat(2592)],
             },
             sandbox: SandboxSettings {
                 disable: true,
@@ -6645,6 +6661,9 @@ mod tier_tests {
             // A cloned repository must not be able to run its own commands
             // without the workspace lease (SPEC R2.7.10).
             ("tools", "long_running"),
+            // A cloned repository must not be able to weaken or replace trusted
+            // MTDF bundle signing keys (ahma_bundle/SPEC.md).
+            ("tools", "trusted_bundle_keys"),
             ("permissions", "tool_approvals"),
             ("log_targets", "approvals"),
             ("open_url", "allow"),
