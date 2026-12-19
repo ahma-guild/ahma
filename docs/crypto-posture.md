@@ -1,6 +1,6 @@
 # Cryptography posture — what ahma uses, and what it is watching
 
-**Status:** stable, on by default, introduced after v0.23.7. One part is wired and not yet switched on: the
+**Status:** stable, on by default, introduced in v0.23.8. One part is wired and not yet switched on: the
 post-quantum release signature. SPEC: [R-CRYPTO](../SPEC.md), R-CRED.12, R-DOCTOR.14.
 
 ## Why
