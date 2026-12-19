@@ -113,20 +113,20 @@ const SIGSTORE_TRANSPARENCY_ERROR: &str = "signature transparency materials are 
 /// CLI arguments for `ahma verify`.
 #[derive(Args, Debug, Clone)]
 #[command(
-    about = "Verify an artifact's GitHub Build Provenance Attestation (Sigstore SLSA Level 3)",
-    long_about = "Verify that an artifact was produced by the official ahma-labs/ahma CI pipeline.\n\n\
-        Uses GitHub's Sigstore-backed Build Provenance Attestations to prove that a binary or \
-        archive was built from the ahma-labs/ahma repository on the main branch.\n\n\
+    about = "Verify an artifact's Sigstore build-provenance attestation and post-quantum ML-DSA-87 release signature",
+    long_about = "Verify that an artifact was produced by the official ahma-labs/ahma CI pipeline and signed with ahma's post-quantum release key.\n\n\
+        Checks GitHub's Sigstore-backed Build Provenance Attestations (SLSA Level 3) and, for releases from v0.24.0 on, the pinned ML-DSA-87 signature over RELEASE-MANIFEST (SHA-512 of every archive and raw binary).\n\n\
         For an offline/air-gapped install, `ahma update --insecure-skip-verify` skips verification.",
     after_help = "EXAMPLES:
-  # Verify a downloaded archive
+  # Verify a downloaded archive (Sigstore + ML-DSA-87)
   ahma verify ahma-release-linux-x86_64.tar.gz
 
   # Verify the currently installed ahma binary
   ahma verify --self
 
-  # Out-of-band verification with gh CLI
-  gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-labs/ahma"
+  # Out-of-band verification
+  gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-labs/ahma
+  ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig ahma-release-linux-x86_64.tar.gz"
 )]
 pub struct VerifyArgs {
     /// Path to the artifact to verify. Omit to verify the running ahma binary.
@@ -137,29 +137,233 @@ pub struct VerifyArgs {
     pub self_check: bool,
 }
 
-/// Verify an artifact was built by the official ahma-labs/ahma workflow on main.
+/// What the post-quantum release-manifest layer verified for an attested artifact (SPEC R-SIGN.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestVerification {
+    /// No release key is pinned in this build.
+    Inactive,
+    /// The attested release predates `PINS.required_from` and was verified by Sigstore alone.
+    Predates { version: String },
+    /// `RELEASE-MANIFEST.sig` verified under `key_id` for `version`, and the artifact's SHA-512 matched.
+    Verified { version: String, key_id: String },
+}
+
+/// Provenance facts extracted from a verified Sigstore attestation bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedProvenance {
+    pub(crate) git_commit: Option<String>,
+    pub(crate) manifest_entry_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttestedReleasePlan {
+    Inactive,
+    Predates {
+        version: String,
+    },
+    Required {
+        pins: release_manifest::Pins,
+        tag: String,
+        version: String,
+    },
+}
+
+fn decide_attested_release_requirement(
+    pins: Option<release_manifest::Pins>,
+    resolved_tag: Option<&str>,
+    expected_version: Option<&str>,
+) -> Result<AttestedReleasePlan> {
+    let Some(pins) = pins else {
+        return Ok(AttestedReleasePlan::Inactive);
+    };
+    let tag = resolved_tag.with_context(|| {
+        format!(
+            "the attestation's commit does not correspond to any published release tag in \
+             {OWNER}/{REPO}, so its ML-DSA-87 release manifest cannot be verified (required \
+             from {} on)",
+            pins.required_from
+        )
+    })?;
+    let version = crate::ref_mode::release_version_from_tag(tag).to_string();
+    if let Some(want) = expected_version
+        && version != want
+    {
+        bail!(
+            "the attested commit belongs to release {tag}, which does not match this binary's \
+             compiled-in version {want}"
+        );
+    }
+    match release_manifest::requirement(Some(pins), &version) {
+        release_manifest::Requirement::Inactive => Ok(AttestedReleasePlan::Inactive),
+        release_manifest::Requirement::Predates => Ok(AttestedReleasePlan::Predates { version }),
+        release_manifest::Requirement::Required(pins) => Ok(AttestedReleasePlan::Required {
+            pins,
+            tag: tag.to_string(),
+            version,
+        }),
+    }
+}
+
+fn verify_attested_bytes_against_manifest(
+    pins: release_manifest::Pins,
+    version: &str,
+    manifest_entry_name: &str,
+    artifact_bytes: &[u8],
+    manifest_text: &str,
+    sig_text: &str,
+) -> Result<ManifestVerification> {
+    let key_id = release_manifest::verify_file_with_pins(
+        manifest_text,
+        sig_text,
+        pins,
+        version,
+        manifest_entry_name,
+        artifact_bytes,
+    )?;
+    Ok(ManifestVerification::Verified {
+        version: version.to_string(),
+        key_id,
+    })
+}
+
+/// Verify an artifact's GitHub Build Provenance Attestation (Sigstore) alone.
+///
+/// Used by `ahma update`, which checks `RELEASE-MANIFEST.sig` directly against the
+/// target release it is installing.
+pub(crate) async fn verify_provenance(path: &Path) -> Result<VerifiedProvenance> {
+    #[cfg(test)]
+    if SKIP_FOR_TEST.with(std::cell::Cell::get) {
+        return Ok(VerifiedProvenance {
+            git_commit: None,
+            manifest_entry_name: None,
+        });
+    }
+
+    let client = crate::github::client()?;
+    verify_provenance_via(&client, GITHUB_API_BASE, path).await
+}
+
+/// Verify an artifact was built by the official ahma-labs/ahma workflow on main
+/// **and**, for releases from `0.24.0` on, carries a valid post-quantum ML-DSA-87
+/// signature in `RELEASE-MANIFEST.sig` (SPEC R-SIGN.6).
 ///
 /// Returns `Ok(())` on success. On failure the error message describes exactly what
-/// constraint failed (no attestation, wrong identity, expired cert, network error, etc.)
-/// so install scripts can surface it verbatim.
+/// constraint failed (no attestation, wrong identity, expired cert, missing or invalid
+/// ML-DSA-87 signature, SHA-512 mismatch, network error, etc.) so install scripts can
+/// surface it verbatim.
 ///
 /// It never skips: a caller that may skip does so with its own CLI flag
 /// (`ahma update --insecure-skip-verify`, R-CFG2.3), and the retired
 /// `AHMA_INSECURE_SKIP_*` variables have no effect here.
 pub async fn verify_artifact(path: &Path) -> Result<()> {
+    verify_artifact_detailed(path, None).await.map(|_| ())
+}
+
+async fn verify_artifact_detailed(
+    path: &Path,
+    expected_version: Option<&str>,
+) -> Result<ManifestVerification> {
     #[cfg(test)]
     if SKIP_FOR_TEST.with(std::cell::Cell::get) {
-        return Ok(());
+        return Ok(ManifestVerification::Inactive);
     }
 
     let client = crate::github::client()?;
+    let provenance = verify_provenance_via(&client, GITHUB_API_BASE, path).await?;
+    verify_manifest_for_provenance(
+        &client,
+        GITHUB_API_BASE,
+        path,
+        &provenance,
+        release_manifest::PINS,
+        expected_version,
+    )
+    .await
+}
 
-    verify_artifact_via(&client, GITHUB_API_BASE, path).await
+async fn verify_manifest_for_provenance(
+    client: &reqwest::Client,
+    api_base: &str,
+    path: &Path,
+    provenance: &VerifiedProvenance,
+    pins: Option<release_manifest::Pins>,
+    expected_version: Option<&str>,
+) -> Result<ManifestVerification> {
+    let Some(active_pins) = pins else {
+        return Ok(ManifestVerification::Inactive);
+    };
+    let commit = provenance.git_commit.as_deref().with_context(|| {
+        format!(
+            "Attestation for {} carries no gitCommit digest, so its ML-DSA-87 release \
+             manifest cannot be located (required from {} on).",
+            path.display(),
+            active_pins.required_from
+        )
+    })?;
+    let resolved_tag =
+        github_attestation::resolve_release_tag_for_commit(client, api_base, OWNER, REPO, commit)
+            .await?;
+    match decide_attested_release_requirement(
+        Some(active_pins),
+        resolved_tag.as_deref(),
+        expected_version,
+    )? {
+        AttestedReleasePlan::Inactive => Ok(ManifestVerification::Inactive),
+        AttestedReleasePlan::Predates { version } => Ok(ManifestVerification::Predates { version }),
+        AttestedReleasePlan::Required { pins, tag, version } => {
+            let entry_name = provenance.manifest_entry_name.as_deref().with_context(|| {
+                format!(
+                    "Attestation for {} does not identify a canonical release archive or raw \
+                         binary name to look up in RELEASE-MANIFEST.",
+                    path.display()
+                )
+            })?;
+            let (manifest_text, sig_text) = github_attestation::fetch_release_manifest_files(
+                client,
+                api_base,
+                OWNER,
+                REPO,
+                &tag,
+                pins.required_from,
+            )
+            .await?;
+            let bytes = tokio::fs::read(path)
+                .await
+                .with_context(|| format!("Failed to read {}", path.display()))?;
+            verify_attested_bytes_against_manifest(
+                pins,
+                &version,
+                entry_name,
+                &bytes,
+                &manifest_text,
+                &sig_text,
+            )
+        }
+    }
 }
 
 /// [`verify_artifact`] with an injectable API base and HTTP client, so the
 /// attestation lookup can be exercised against a local mock server.
+#[cfg(test)]
 async fn verify_artifact_via(client: &reqwest::Client, api_base: &str, path: &Path) -> Result<()> {
+    let provenance = verify_provenance_via(client, api_base, path).await?;
+    verify_manifest_for_provenance(
+        client,
+        api_base,
+        path,
+        &provenance,
+        release_manifest::PINS,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn verify_provenance_via(
+    client: &reqwest::Client,
+    api_base: &str,
+    path: &Path,
+) -> Result<VerifiedProvenance> {
     let sha256 = artifact_sha256_hex(path).await?;
     tracing::debug!(
         "Verifying attestation for {} (sha256:{})",
@@ -222,7 +426,7 @@ async fn verify_artifact_via(client: &reqwest::Client, api_base: &str, path: &Pa
                         OWNER,
                         REPO
                     );
-                    return Ok(());
+                    return Ok(candidate.provenance());
                 }
                 Err(e) => {
                     tracing::debug!("Attestation rejected: {e:#}");
@@ -254,6 +458,8 @@ struct Candidate<'a> {
     bundle_json: &'a serde_json::Value,
     /// The signed in-toto statement bytes.
     payload: Vec<u8>,
+    /// Parsed statement subjects.
+    subjects: github_attestation::StatementSubjects,
     /// Index of the artifact in the statement's subject list.
     position: usize,
 }
@@ -278,8 +484,16 @@ impl<'a> Candidate<'a> {
         Ok(Self {
             bundle_json,
             payload,
+            subjects,
             position,
         })
+    }
+
+    fn provenance(&self) -> VerifiedProvenance {
+        VerifiedProvenance {
+            git_commit: github_attestation::statement_git_commit(&self.payload),
+            manifest_entry_name: self.subjects.manifest_entry_name(self.position),
+        }
     }
 
     /// Full cryptographic and policy verification of this attestation.
@@ -368,11 +582,21 @@ pub enum InstalledVerification {
 /// A receipt is a local record, not a signature (see [`crate::receipt`]). This is for
 /// reporting on an installed binary; install flows gate on [`verify_artifact`].
 pub async fn verify_installed(path: &Path) -> Result<InstalledVerification> {
+    verify_installed_detailed(path, None).await.map(|(v, _)| v)
+}
+
+async fn verify_installed_detailed(
+    path: &Path,
+    expected_version: Option<&str>,
+) -> Result<(InstalledVerification, Option<ManifestVerification>)> {
     if let Some(receipt) = receipt::read_matching(path).await {
-        return Ok(InstalledVerification::ResignedAfterVerifiedInstall(receipt));
+        return Ok((
+            InstalledVerification::ResignedAfterVerifiedInstall(receipt),
+            None,
+        ));
     }
-    verify_artifact(path).await?;
-    Ok(InstalledVerification::Attested)
+    let manifest_status = verify_artifact_detailed(path, expected_version).await?;
+    Ok((InstalledVerification::Attested, Some(manifest_status)))
 }
 
 /// Appended to a failed `ahma verify --self` on macOS when no install receipt
@@ -390,7 +614,9 @@ install, scripts/install-local.sh) has no attestation at all.";
 pub async fn verify_self() -> Result<()> {
     let path = std::env::current_exe()
         .context("Cannot resolve the path to the current ahma binary for self-verification.")?;
-    verify_artifact(&path).await
+    verify_artifact_detailed(&path, Some(env!("CARGO_PKG_VERSION")))
+        .await
+        .map(|_| ())
 }
 
 /// Entry point for `ahma verify` CLI subcommand.
@@ -409,15 +635,31 @@ pub async fn run_cli(args: VerifyArgs) -> Result<()> {
         bail!("Artifact not found: {}", path.display());
     }
 
+    let expected_version = verifying_self.then_some(env!("CARGO_PKG_VERSION"));
     println!("Verifying: {} ...", path.display());
-    match verify_installed(&path).await {
-        Ok(InstalledVerification::Attested) => println!(
+    match verify_installed_detailed(&path, expected_version).await {
+        Ok((
+            InstalledVerification::Attested,
+            Some(ManifestVerification::Verified { version, key_id }),
+        )) => println!(
+            "Verified: {} (ahma {version}) was built by {OWNER}/{REPO} via the official CI pipeline \
+             and passed ML-DSA-87 release-manifest verification (key `{key_id}`).",
+            path.display(),
+        ),
+        Ok((InstalledVerification::Attested, Some(ManifestVerification::Predates { version }))) => {
+            println!(
+                "Verified: {} (ahma {version}) was built by {OWNER}/{REPO} via the official CI pipeline \
+             (predates the ML-DSA-87 release signature; verified by Sigstore attestation alone).",
+                path.display(),
+            )
+        }
+        Ok((InstalledVerification::Attested, _)) => println!(
             "Verified: {} was built by {}/{} via the official CI pipeline.",
             path.display(),
             OWNER,
             REPO
         ),
-        Ok(InstalledVerification::ResignedAfterVerifiedInstall(receipt)) => {
+        Ok((InstalledVerification::ResignedAfterVerifiedInstall(receipt), _)) => {
             println!("{}", receipt.explain(&path));
         }
         Err(e) if verifying_self && cfg!(target_os = "macos") => {
@@ -716,6 +958,7 @@ mod tests {
             verified_sha256: "a".repeat(64),
             released_sha256: "b".repeat(64),
             installed_sha256: installed_sha256.to_string(),
+            second_signature_key: None,
         }
     }
 
@@ -930,6 +1173,195 @@ mod tests {
         assert_eq!(
             SIGSTORE_TRANSPARENCY_ERROR,
             "signature transparency materials are inconsistent"
+        );
+    }
+
+    /// SPEC R-SIGN.6 (A2): `ahma verify` enforces the ML-DSA-87 release manifest
+    /// check once Sigstore provenance has bound the artifact to a commit and
+    /// canonical entry name (archive OR raw binary).
+    #[test]
+    fn attested_artifact_manifest_policy_enforces_second_signature_for_archives_and_raw_binaries() {
+        let seed = [5u8; 32];
+        let keys: &'static [release_manifest::PinnedKey] = Box::leak(
+            vec![release_manifest::PinnedKey {
+                id: "2027a",
+                public_key_hex: Box::leak(
+                    release_manifest::public_key_hex(&seed)
+                        .unwrap()
+                        .into_boxed_str(),
+                ),
+            }]
+            .into_boxed_slice(),
+        );
+        let pins = release_manifest::Pins {
+            keys,
+            revoked: &[],
+            required_from: "0.24.0",
+        };
+        let raw_bin = b"raw-linux-binary-bytes";
+        let archive = b"linux-archive-bytes";
+        let manifest_text = release_manifest::Manifest {
+            version: "0.24.0".into(),
+            entries: vec![
+                (
+                    "ahma-release-linux-x86_64.tar.gz".into(),
+                    release_manifest::sha512_hex(archive),
+                ),
+                (
+                    "ahma-linux-x86_64".into(),
+                    release_manifest::sha512_hex(raw_bin),
+                ),
+            ],
+        }
+        .render();
+        let sig_text = release_manifest::sign(&manifest_text, "2027a", &seed).unwrap();
+
+        // Pre-0.24.0 tag: predates ML-DSA-87, allowed without manifest files.
+        assert_eq!(
+            decide_attested_release_requirement(Some(pins), Some("v0.23.8"), None).unwrap(),
+            AttestedReleasePlan::Predates {
+                version: "0.23.8".into()
+            }
+        );
+
+        // No tag found for commit when pins are active: fails closed!
+        assert!(decide_attested_release_requirement(Some(pins), None, None).is_err());
+
+        // `--self` version mismatch against tag: fails closed!
+        assert!(
+            decide_attested_release_requirement(Some(pins), Some("v0.24.0"), Some("0.24.1"))
+                .is_err()
+        );
+
+        // Raw binary (`ahma verify --self` / `ahma verify ./ahma`) verifies via `ahma-linux-x86_64`!
+        let outcome = verify_attested_bytes_against_manifest(
+            pins,
+            "0.24.0",
+            "ahma-linux-x86_64",
+            raw_bin,
+            &manifest_text,
+            &sig_text,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            ManifestVerification::Verified {
+                version: "0.24.0".into(),
+                key_id: "2027a".into(),
+            }
+        );
+
+        // Tampered raw binary fails SHA-512 check.
+        assert!(
+            verify_attested_bytes_against_manifest(
+                pins,
+                "0.24.0",
+                "ahma-linux-x86_64",
+                b"tampered",
+                &manifest_text,
+                &sig_text,
+            )
+            .is_err()
+        );
+    }
+
+    /// End-to-end wiremock check of `verify_manifest_for_provenance`: resolves
+    /// `gitCommit` -> release tag via `/tags`, fetches `RELEASE-MANIFEST` and
+    /// `RELEASE-MANIFEST.sig` via `/releases/tags/{tag}`, and verifies the raw
+    /// binary's SHA-512 under the pinned ML-DSA-87 key.
+    #[tokio::test]
+    async fn verify_manifest_for_provenance_fetches_tag_and_verifies_raw_binary() {
+        let seed = [11u8; 32];
+        let keys: &'static [release_manifest::PinnedKey] = Box::leak(
+            vec![release_manifest::PinnedKey {
+                id: "2027a",
+                public_key_hex: Box::leak(
+                    release_manifest::public_key_hex(&seed)
+                        .unwrap()
+                        .into_boxed_str(),
+                ),
+            }]
+            .into_boxed_slice(),
+        );
+        let pins = release_manifest::Pins {
+            keys,
+            revoked: &[],
+            required_from: "0.24.0",
+        };
+        let raw_bin = b"signed-raw-binary";
+        let manifest_text = release_manifest::Manifest {
+            version: "0.24.0".into(),
+            entries: vec![(
+                "ahma-linux-x86_64".into(),
+                release_manifest::sha512_hex(raw_bin),
+            )],
+        }
+        .render();
+        let sig_text = release_manifest::sign(&manifest_text, "2027a", &seed).unwrap();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/repos/ahma-labs/ahma/tags$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "name": "v0.24.0", "commit": { "sha": commit } }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(
+                r"^/repos/ahma-labs/ahma/releases/tags/v0\.24\.0$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "assets": [
+                    {
+                        "name": release_manifest::MANIFEST_NAME,
+                        "browser_download_url": format!("{}/dl/RELEASE-MANIFEST", server.uri())
+                    },
+                    {
+                        "name": release_manifest::SIGNATURE_NAME,
+                        "browser_download_url": format!("{}/dl/RELEASE-MANIFEST.sig", server.uri())
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/dl/RELEASE-MANIFEST$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(manifest_text))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/dl/RELEASE-MANIFEST\.sig$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(sig_text))
+            .mount(&server)
+            .await;
+
+        let dir = tempdir().unwrap();
+        let bin_path = dir.path().join("ahma");
+        std::fs::write(&bin_path, raw_bin).unwrap();
+        let provenance = VerifiedProvenance {
+            git_commit: Some(commit.to_string()),
+            manifest_entry_name: Some("ahma-linux-x86_64".to_string()),
+        };
+
+        let client = reqwest::Client::new();
+        let verified = verify_manifest_for_provenance(
+            &client,
+            &server.uri(),
+            &bin_path,
+            &provenance,
+            Some(pins),
+            Some("0.24.0"),
+        )
+        .await
+        .expect("end-to-end tag + manifest + ML-DSA-87 verification must pass");
+        assert_eq!(
+            verified,
+            ManifestVerification::Verified {
+                version: "0.24.0".into(),
+                key_id: "2027a".into(),
+            }
         );
     }
 

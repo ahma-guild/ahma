@@ -48,6 +48,7 @@ tar = "0.4"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "time"] }
 tracing.workspace = true
+zeroize = "1.9"
 # Only `deflate` is used: we extract our own release .zip (produced by `7z a`,
 # which emits deflate) and write deflate zips in tests. zip's default features
 # additionally pull in bzip2, aes-crypto, lzma, zstd, xz, ppmd and deflate64 —

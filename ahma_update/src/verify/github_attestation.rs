@@ -162,6 +162,8 @@ pub(crate) struct StatementSubjects {
     /// carries no sha256 digest (GitHub's release attestations, for instance,
     /// name the repository itself with a `sha1`).
     pub(crate) sha256: Vec<Option<String>>,
+    /// `subject[i].name`, as written in the signed in-toto statement.
+    pub(crate) names: Vec<Option<String>>,
 }
 
 impl StatementSubjects {
@@ -170,6 +172,40 @@ impl StatementSubjects {
         self.sha256
             .iter()
             .position(|s| s.as_deref() == Some(digest))
+    }
+
+    /// The canonical file name recorded in `RELEASE-MANIFEST` for the subject at
+    /// `position` (SPEC R-SIGN.6):
+    /// - an archive subject (`ahma-release-{platform}.tar.gz` / `.zip`) uses its own name;
+    /// - a raw binary subject (`ahma` / `ahma.exe`) derives `ahma-{platform}` or
+    ///   `ahma-{platform}.exe` from the sibling archive subject in the same statement,
+    ///   so `ahma verify --self` and `ahma verify <renamed-path>` match the manifest entry.
+    pub(crate) fn manifest_entry_name(&self, position: usize) -> Option<String> {
+        let raw_name = self.names.get(position)?.as_deref()?;
+        let basename = raw_name.rsplit(['/', '\\']).next()?;
+        if basename.starts_with("ahma-release-")
+            && (basename.ends_with(".tar.gz") || basename.ends_with(".zip"))
+        {
+            return Some(basename.to_string());
+        }
+        if matches!(basename, "ahma" | "ahma.exe") {
+            for sibling in self.names.iter().flatten() {
+                let sib_base = sibling.rsplit(['/', '\\']).next().unwrap_or(sibling);
+                if let Some(platform) = sib_base
+                    .strip_prefix("ahma-release-")
+                    .and_then(|rest| rest.strip_suffix(".tar.gz"))
+                {
+                    return Some(format!("ahma-{platform}"));
+                }
+                if let Some(platform) = sib_base
+                    .strip_prefix("ahma-release-")
+                    .and_then(|rest| rest.strip_suffix(".zip"))
+                {
+                    return Some(format!("ahma-{platform}.exe"));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -190,7 +226,7 @@ pub(crate) fn dsse_payload(bundle: &serde_json::Value) -> Result<Vec<u8>> {
         .context("Attestation bundle dsseEnvelope.payload is not valid base64")
 }
 
-/// Parse the subject digests of an in-toto statement.
+/// Parse the subject digests and names of an in-toto statement.
 pub(crate) fn statement_subjects(payload: &[u8]) -> Result<StatementSubjects> {
     let statement: serde_json::Value =
         serde_json::from_slice(payload).context("Attestation payload is not valid JSON")?;
@@ -209,7 +245,172 @@ pub(crate) fn statement_subjects(payload: &[u8]) -> Result<StatementSubjects> {
                 .map(str::to_ascii_lowercase)
         })
         .collect();
-    Ok(StatementSubjects { sha256 })
+    let names = subjects
+        .iter()
+        .map(|subject| {
+            subject
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    Ok(StatementSubjects { sha256, names })
+}
+
+/// Extract the lowercase hex `gitCommit` SHA from an in-toto SLSA provenance statement.
+pub(crate) fn statement_git_commit(payload: &[u8]) -> Option<String> {
+    let statement: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let deps = statement
+        .get("predicate")?
+        .get("buildDefinition")?
+        .get("resolvedDependencies")?
+        .as_array()?;
+    deps.iter().find_map(|dep| {
+        dep.get("digest")?
+            .get("gitCommit")?
+            .as_str()
+            .map(str::to_ascii_lowercase)
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubTagEntry {
+    name: String,
+    commit: GitHubTagCommit,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubTagCommit {
+    sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAssets {
+    assets: Vec<GitHubReleaseAssetEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubReleaseAssetEntry {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Resolve the published semver release tag (e.g. `"v0.24.0"`) pointing to `git_commit`.
+pub(crate) async fn resolve_release_tag_for_commit(
+    client: &reqwest::Client,
+    api_base: &str,
+    owner: &str,
+    repo: &str,
+    git_commit: &str,
+) -> Result<Option<String>> {
+    const TAGS_PER_PAGE: usize = 100;
+    const MAX_TAG_PAGES: usize = 5;
+
+    for page in 1..=MAX_TAG_PAGES {
+        let url = format!("{api_base}/repos/{owner}/{repo}/tags");
+        let response =
+            crate::github::get(&format!("release tags (page {page}) from {url}"), || {
+                client
+                    .get(&url)
+                    .header("User-Agent", "ahma-updater")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                    .query(&[
+                        ("per_page", TAGS_PER_PAGE.to_string()),
+                        ("page", page.to_string()),
+                    ])
+            })
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(crate::github::status_error("GitHub tags lookup", response).await);
+        }
+
+        let tags: Vec<GitHubTagEntry> = response
+            .json()
+            .await
+            .with_context(|| format!("Failed to parse GitHub tags response from {url}"))?;
+        let count = tags.len();
+        for entry in tags {
+            if entry.commit.sha.eq_ignore_ascii_case(git_commit) {
+                let version = crate::ref_mode::release_version_from_tag(&entry.name);
+                if ahma_common::exe_identity::parse_semver(version).is_some() {
+                    return Ok(Some(entry.name));
+                }
+            }
+        }
+        if count < TAGS_PER_PAGE {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Fetch `RELEASE-MANIFEST` and `RELEASE-MANIFEST.sig` for `tag` via the GitHub Releases API.
+pub(crate) async fn fetch_release_manifest_files(
+    client: &reqwest::Client,
+    api_base: &str,
+    owner: &str,
+    repo: &str,
+    tag: &str,
+    required_from: &str,
+) -> Result<(String, String)> {
+    use super::release_manifest::{MANIFEST_NAME, SIGNATURE_NAME};
+
+    let release_url = format!("{api_base}/repos/{owner}/{repo}/releases/tags/{tag}");
+    let response = crate::github::get(&format!("release {tag} from {release_url}"), || {
+        client
+            .get(&release_url)
+            .header("User-Agent", "ahma-updater")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+    })
+    .await?;
+
+    if !response.status().is_success() {
+        return Err(
+            crate::github::status_error(&format!("GitHub release {tag} lookup"), response).await,
+        );
+    }
+
+    let release: GitHubReleaseAssets = response
+        .json()
+        .await
+        .with_context(|| format!("Failed to parse release {tag} metadata"))?;
+
+    let mut texts = Vec::with_capacity(2);
+    for expected_name in [MANIFEST_NAME, SIGNATURE_NAME] {
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| a.name == expected_name)
+            .with_context(|| {
+                format!(
+                    "release {tag} has no {expected_name}. Every release from {required_from} on \
+                     carries an ML-DSA-87 signature, and ahma refuses one without it"
+                )
+            })?;
+        let dl_resp = crate::github::get(&asset.browser_download_url, || {
+            client
+                .get(&asset.browser_download_url)
+                .header("User-Agent", "ahma-updater")
+        })
+        .await?;
+        if !dl_resp.status().is_success() {
+            return Err(crate::github::status_error(
+                &format!("Download of {expected_name} for {tag}"),
+                dl_resp,
+            )
+            .await);
+        }
+        texts.push(
+            dl_resp
+                .text()
+                .await
+                .with_context(|| format!("could not read {expected_name} for {tag}"))?,
+        );
+    }
+    Ok((texts.remove(0), texts.remove(0)))
 }
 
 /// Check that the bundle's Rekor transparency-log entry actually describes *this*
@@ -592,5 +793,44 @@ mod tests {
     #[test]
     fn hex_lower_is_lowercase_and_padded() {
         assert_eq!(hex_lower(&[0x0a, 0xff, 0x00]), "0aff00");
+    }
+
+    #[test]
+    fn statement_extracts_git_commit_and_canonical_manifest_entry_names() {
+        let bundle = fixture();
+        let payload = dsse_payload(&bundle).unwrap();
+        let subjects = statement_subjects(&payload).unwrap();
+
+        assert_eq!(
+            statement_git_commit(&payload).as_deref(),
+            Some("7e7c55d65e39cb70afa6b2ce7f1c4e778fefa356")
+        );
+        // subject[0] is the archive itself; subject[1] is the raw binary `ahma`,
+        // which maps to `ahma-linux-x86_64` in RELEASE-MANIFEST.
+        assert_eq!(
+            subjects.manifest_entry_name(0).as_deref(),
+            Some("ahma-release-linux-x86_64.tar.gz")
+        );
+        assert_eq!(
+            subjects.manifest_entry_name(1).as_deref(),
+            Some("ahma-linux-x86_64")
+        );
+
+        // Windows shape: `.zip` archive + `ahma.exe` raw binary -> `ahma-windows-x86_64.exe`.
+        let win_payload = br#"{
+            "subject": [
+                {"name": "ahma-release-windows-x86_64.zip", "digest": {"sha256": "11"}},
+                {"name": "dist/ahma.exe", "digest": {"sha256": "22"}}
+            ]
+        }"#;
+        let win_subjects = statement_subjects(win_payload).unwrap();
+        assert_eq!(
+            win_subjects.manifest_entry_name(0).as_deref(),
+            Some("ahma-release-windows-x86_64.zip")
+        );
+        assert_eq!(
+            win_subjects.manifest_entry_name(1).as_deref(),
+            Some("ahma-windows-x86_64.exe")
+        );
     }
 }
