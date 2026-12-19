@@ -11,8 +11,8 @@
 //! The manifest lives *inside the bundle it describes*, so anyone who can alter a
 //! bundle file can regenerate the manifest in the same motion and the check
 //! passes. Nothing here is signed; there is no key, no trust root, and no
-//! attacker this defeats. Tamper-evidence needs a detached signature verified
-//! against a key the attacker cannot write, and it is not implemented.
+//! attacker this defeats. For tamper-evidence, use [`crate::signing`] (ML-DSA-87
+//! detached signatures over a SHA-512 `bundle.manifest`).
 //!
 //! ## Naming
 //!

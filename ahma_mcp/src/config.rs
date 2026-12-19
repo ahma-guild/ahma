@@ -37,7 +37,7 @@
 //! - **Dynamic Behavior**: The server's behavior, such as whether a command runs
 //!   synchronously or asynchronously, can be controlled directly from the configuration files.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -818,12 +818,30 @@ fn validate_tool_name(name: &str, source: &str) -> anyhow::Result<()> {
 
 async fn load_configs_from_dir(
     dir: &Path,
+    trusted_bundle_keys: &[String],
     configs: &mut HashMap<String, ToolConfig>,
 ) -> anyhow::Result<()> {
     use tokio::fs;
 
     if !fs::try_exists(dir).await.unwrap_or(false) {
         return Ok(());
+    }
+
+    if !trusted_bundle_keys.is_empty() && ahma_bundle::has_tool_json_files(dir)? {
+        let verified = ahma_bundle::verify_bundle_signature(dir, trusted_bundle_keys)
+            .with_context(|| {
+                format!(
+                    "Refusing to load unsigned or untrusted MTDF tools directory '{}' \
+                     (`tools.trusted_bundle_keys` is configured)",
+                    dir.display()
+                )
+            })?;
+        tracing::info!(
+            "Verified ML-DSA-87 signature on tools directory '{}' (key `{}`, {} file(s))",
+            dir.display(),
+            verified.key_id,
+            verified.files_verified
+        );
     }
 
     let mut entries = match fs::read_dir(dir).await {
@@ -852,6 +870,7 @@ async fn load_configs_from_dir(
 
 fn is_json_config_path(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()) == Some("json")
+        && path.file_name().and_then(|n| n.to_str()) != Some("bundle.manifest.json")
 }
 
 async fn load_single_config_path(
@@ -882,11 +901,38 @@ async fn load_single_config_path(
 /// Definitions that collide with nothing still load: layering an extra directory
 /// is the whole point (a client workspace gets its own tools *in addition to* the
 /// operator's set, never instead of it).
-async fn overlay_untrusted_tool_dir(dir: &Path, configs: &mut HashMap<String, ToolConfig>) {
+async fn overlay_untrusted_tool_dir(
+    dir: &Path,
+    trusted_bundle_keys: &[String],
+    configs: &mut HashMap<String, ToolConfig>,
+) {
     use tokio::fs;
 
     if !fs::try_exists(dir).await.unwrap_or(false) {
         return;
+    }
+
+    if !trusted_bundle_keys.is_empty() {
+        match ahma_bundle::has_tool_json_files(dir) {
+            Ok(false) => return,
+            Ok(true) => {
+                if let Err(err) = ahma_bundle::verify_bundle_signature(dir, trusted_bundle_keys) {
+                    tracing::warn!(
+                        "Refusing workspace tools directory '{}': failed ML-DSA-87 bundle \
+                         signature verification under `tools.trusted_bundle_keys`: {err:#}",
+                        dir.display()
+                    );
+                    return;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Skipping unreadable workspace tools directory '{}': {err:#}",
+                    dir.display()
+                );
+                return;
+            }
+        }
     }
 
     let mut entries = match fs::read_dir(dir).await {
@@ -952,7 +998,7 @@ pub async fn load_tool_configs_with_untrusted_overlay(
     untrusted_dir: &Path,
 ) -> anyhow::Result<HashMap<String, ToolConfig>> {
     let mut configs = load_tool_configs_from_dirs(config, trusted_dirs).await?;
-    overlay_untrusted_tool_dir(untrusted_dir, &mut configs).await;
+    overlay_untrusted_tool_dir(untrusted_dir, &config.trusted_bundle_keys, &mut configs).await;
     Ok(configs)
 }
 
@@ -1066,7 +1112,7 @@ pub async fn load_tool_configs_from_dirs(
     // always take precedence and are always fully loaded.
 
     for dir in all_dirs {
-        load_configs_from_dir(&dir, &mut configs).await?;
+        load_configs_from_dir(&dir, &config.trusted_bundle_keys, &mut configs).await?;
     }
 
     // Load built-in tools based on configured bundles
@@ -1213,5 +1259,112 @@ mod concurrency_tests {
             Some(Lane::ReadOnly),
             "run_download writes into the workspace"
         );
+    }
+}
+
+#[cfg(test)]
+mod trusted_bundle_key_tests {
+    use super::*;
+    use crate::shell::cli::AppConfig;
+    use tempfile::TempDir;
+
+    fn write_tool_json(dir: &Path, filename: &str, tool_name: &str) {
+        let json = format!(
+            r#"{{
+                "name": "{tool_name}",
+                "description": "Test tool {tool_name}",
+                "command": "echo",
+                "enabled": true,
+                "subcommand": [{{ "name": "default", "description": "run", "enabled": true }}]
+            }}"#
+        );
+        std::fs::write(dir.join(filename), json).expect("write tool json");
+    }
+
+    fn minimal_app_config(trusted_bundle_keys: Vec<String>) -> AppConfig {
+        AppConfig {
+            trusted_bundle_keys,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tool_configs_enforces_ml_dsa_87_when_trusted_keys_configured() {
+        let bundle_dir = TempDir::new().unwrap();
+        write_tool_json(bundle_dir.path(), "alpha.json", "alpha_tool");
+
+        let seed = ahma_bundle::generate_seed().unwrap();
+        let pubkey = ahma_bundle::public_key_hex(seed.as_slice()).unwrap();
+        let other_seed = ahma_bundle::generate_seed().unwrap();
+        let other_pubkey = ahma_bundle::public_key_hex(other_seed.as_slice()).unwrap();
+
+        // 1. Empty trusted_bundle_keys keeps existing permissive behaviour.
+        let permissive = load_tool_configs(&minimal_app_config(vec![]), Some(bundle_dir.path()))
+            .await
+            .expect("empty trusted_bundle_keys allows unsigned directory");
+        assert!(permissive.contains_key("alpha_tool"));
+
+        // 2. Configured trusted_bundle_keys refuses an unsigned directory.
+        let err = load_tool_configs(
+            &minimal_app_config(vec![pubkey.clone()]),
+            Some(bundle_dir.path()),
+        )
+        .await
+        .expect_err("unsigned directory must be refused when trusted_bundle_keys is set");
+        assert!(
+            format!("{err:#}").contains("tools.trusted_bundle_keys"),
+            "unexpected error: {err:#}"
+        );
+
+        // 3. Signing with the trusted key lets the directory load.
+        ahma_bundle::sign_bundle(bundle_dir.path(), seed.as_slice(), Some("team-key")).unwrap();
+        let loaded = load_tool_configs(
+            &minimal_app_config(vec![pubkey.clone()]),
+            Some(bundle_dir.path()),
+        )
+        .await
+        .expect("signed directory must load under its trusted public key");
+        assert!(loaded.contains_key("alpha_tool"));
+
+        // 4. Signing with an untrusted key is refused.
+        let wrong_key_err = load_tool_configs(
+            &minimal_app_config(vec![other_pubkey]),
+            Some(bundle_dir.path()),
+        )
+        .await
+        .expect_err("bundle signed by non-trusted key must be refused");
+        assert!(
+            format!("{wrong_key_err:#}").contains("tools.trusted_bundle_keys"),
+            "unexpected error: {wrong_key_err:#}"
+        );
+
+        // 5. Tampering with a tool file after signing is refused.
+        write_tool_json(bundle_dir.path(), "alpha.json", "tampered_tool");
+        load_tool_configs(&minimal_app_config(vec![pubkey]), Some(bundle_dir.path()))
+            .await
+            .expect_err("tampered bundle must fail ML-DSA-87 verification");
+    }
+
+    #[tokio::test]
+    async fn untrusted_workspace_overlay_skips_unsigned_dir_and_loads_signed_dir() {
+        let workspace_tools = TempDir::new().unwrap();
+        write_tool_json(workspace_tools.path(), "ws.json", "workspace_only_tool");
+
+        let seed = ahma_bundle::generate_seed().unwrap();
+        let pubkey = ahma_bundle::public_key_hex(seed.as_slice()).unwrap();
+        let cfg = minimal_app_config(vec![pubkey]);
+
+        // Unsigned workspace overlay is skipped (does not error the whole server, does not load).
+        let before = load_tool_configs_with_untrusted_overlay(&cfg, &[], workspace_tools.path())
+            .await
+            .unwrap();
+        assert!(!before.contains_key("workspace_only_tool"));
+
+        // Once signed by the trusted key, the workspace overlay loads.
+        ahma_bundle::sign_bundle(workspace_tools.path(), seed.as_slice(), None).unwrap();
+        let after = load_tool_configs_with_untrusted_overlay(&cfg, &[], workspace_tools.path())
+            .await
+            .unwrap();
+        assert!(after.contains_key("workspace_only_tool"));
     }
 }

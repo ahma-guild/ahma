@@ -15,10 +15,11 @@ tools.small_model_harness tier=Some(Preference) redacted=false cli_only=false ro
 tools.context_length tier=Some(Preference) redacted=false cli_only=false row=57 ledger=-
 tools.max_turns tier=Some(Preference) redacted=false cli_only=false row=62 ledger=-
 tools.mutex_groups tier=Some(Preference) redacted=false cli_only=false row=64 ledger=-
-tools.workspace_queue tier=Some(Preference) redacted=false cli_only=false row=70 ledger=-
+tools.workspace_queue tier=Some(Preference) redacted=false cli_only=false row=71 ledger=-
 tools.edit_guard tier=Some(Preference) redacted=false cli_only=false row=58 ledger=-
 tools.source_readers tier=Some(Preference) redacted=false cli_only=false row=67 ledger=-
 tools.long_running tier=Some(Security) redacted=false cli_only=false row=61 ledger=-
+tools.trusted_bundle_keys tier=Some(Security) redacted=false cli_only=false row=70 ledger=-
 sandbox.disable tier=Some(Security) redacted=false cli_only=true row=5 ledger=-
 sandbox.tmp_access tier=Some(Security) redacted=false cli_only=false row=6 ledger=-
 sandbox.disable_temp tier=Some(Security) redacted=false cli_only=false row=7 ledger=-
@@ -64,9 +65,9 @@ hub.drain_timeout_secs tier=Some(Preference) redacted=false cli_only=false row=2
 agent.provider tier=Some(Preference) redacted=false cli_only=false row=23 ledger=-
 agent.model tier=Some(Preference) redacted=false cli_only=false row=22 ledger=-
 agent.provider_url tier=Some(Preference) redacted=false cli_only=false row=24 ledger=-
-web.default_policy tier=Some(Security) redacted=false cli_only=false row=72 ledger=-
-web.block_private_ranges tier=Some(Security) redacted=false cli_only=false row=71 ledger=-
-web.on_redirect_to_new_domain tier=Some(Security) redacted=false cli_only=false row=73 ledger=-
+web.default_policy tier=Some(Security) redacted=false cli_only=false row=73 ledger=-
+web.block_private_ranges tier=Some(Security) redacted=false cli_only=false row=72 ledger=-
+web.on_redirect_to_new_domain tier=Some(Security) redacted=false cli_only=false row=74 ledger=-
 web.always_allow tier=Some(Security) redacted=false cli_only=false row=- ledger=`ahma egress allow <domain>` / `ahma egress revoke <domain>`
 web.never_allow tier=Some(Security) redacted=false cli_only=false row=- ledger=`ahma egress deny <domain>` / `ahma egress revoke <domain>`
 network.restrict tier=Some(Security) redacted=false cli_only=false row=33 ledger=-

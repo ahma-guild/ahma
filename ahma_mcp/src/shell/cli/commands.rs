@@ -6,9 +6,9 @@
 
 use super::{
     AppConfig, BundleArgs, BundleAuditArgs, BundleChecksumArgs, BundleChecksumVerifyArgs,
-    BundleCommand, EgressArgs, EgressCommand, InfoArgs, LogsArgs, LogsCommand, NetworkArgs,
-    NetworkCommand, PermissionsArgs, PermissionsCommand, PromptsArgs, PromptsCommand, SandboxArgs,
-    SandboxCommand, SettingsArgs, SettingsCommand, SettingsOriginCtx,
+    BundleCommand, BundleKeygenArgs, BundleSignArgs, EgressArgs, EgressCommand, InfoArgs, LogsArgs,
+    LogsCommand, NetworkArgs, NetworkCommand, PermissionsArgs, PermissionsCommand, PromptsArgs,
+    PromptsCommand, SandboxArgs, SandboxCommand, SettingsArgs, SettingsCommand, SettingsOriginCtx,
 };
 use crate::shell::{list_tools, resolution};
 use ahma_common::approver::ApproverSurface;
@@ -2604,21 +2604,97 @@ const CHECKSUM_SCOPE_NOTE: &str = "Note: this is a corruption check, not a signa
      the manifest.";
 
 fn verify_bundle_command(verify_args: BundleChecksumVerifyArgs) -> Result<()> {
+    if let Some(key_hex) = verify_args.public_key.as_deref() {
+        let verified =
+            crate::bundle::verify_bundle_signature(&verify_args.path, &[key_hex.to_string()])?;
+        println!(
+            "PASS ML-DSA-87 signature verified (key `{}`): {} tool file(s) match SHA-512 manifest.",
+            verified.key_id, verified.files_verified
+        );
+        return Ok(());
+    }
+    if let Some(key_file) = verify_args.public_key_file.as_deref() {
+        let key_hex = crate::bundle::load_external_public_key(key_file, &verify_args.path)?;
+        let verified = crate::bundle::verify_bundle_signature(&verify_args.path, &[key_hex])?;
+        println!(
+            "PASS ML-DSA-87 signature verified (key `{}`): {} tool file(s) match SHA-512 manifest.",
+            verified.key_id, verified.files_verified
+        );
+        return Ok(());
+    }
+
     println!(
         "Checking bundle against its manifest: {}",
         verify_args.path.display()
     );
+    let has_sig = verify_args
+        .path
+        .join(crate::bundle::SIGNATURE_FILE_NAME)
+        .exists();
     match crate::bundle::BundleVerifier::new().verify(&verify_args.path)? {
         true => {
             println!("PASS Every file matches the manifest.");
             println!("{CHECKSUM_SCOPE_NOTE}");
+            if has_sig {
+                println!(
+                    "Tip: {} is present; pass `--public-key <hex>` or `--public-key-file <path>` \
+                     to verify its post-quantum ML-DSA-87 signature.",
+                    crate::bundle::SIGNATURE_FILE_NAME
+                );
+            }
             Ok(())
         }
         false => {
             println!("{CHECKSUM_SCOPE_NOTE}");
+            if has_sig {
+                println!(
+                    "Tip: {} is present; pass `--public-key <hex>` or `--public-key-file <path>` \
+                     to verify its post-quantum ML-DSA-87 signature.",
+                    crate::bundle::SIGNATURE_FILE_NAME
+                );
+            }
             anyhow::bail!("FAIL Bundle does not match its manifest.")
         }
     }
+}
+
+fn keygen_bundle_command(args: BundleKeygenArgs) -> Result<()> {
+    let seed = crate::bundle::generate_seed()?;
+    crate::bundle::write_seed_file(&args.seed_out, seed.as_ref())?;
+    let pubkey = crate::bundle::public_key_hex(seed.as_ref())?;
+    let fp = crate::bundle::key_fingerprint(&pubkey)?;
+    if let Some(pub_out) = &args.public_key_out {
+        std::fs::write(pub_out, format!("{pubkey}\n"))
+            .with_context(|| format!("Failed to write public key to {}", pub_out.display()))?;
+    }
+    println!(
+        "ML-DSA-87 bundle signing seed written to {} (mode 0600; keep private, never commit).",
+        args.seed_out.display()
+    );
+    println!("Key fingerprint: {fp}");
+    println!("Public key (hex, for --public-key or tools.trusted_bundle_keys):");
+    println!("{pubkey}");
+    Ok(())
+}
+
+fn public_key_bundle_command() -> Result<()> {
+    let seed = crate::bundle::read_seed_from_reader(std::io::stdin())?;
+    println!("{}", crate::bundle::public_key_hex(seed.as_slice())?);
+    Ok(())
+}
+
+fn sign_bundle_command(args: BundleSignArgs) -> Result<()> {
+    let seed = crate::bundle::read_seed_from_reader(std::io::stdin())?;
+    let summary = crate::bundle::sign_bundle(&args.path, seed.as_slice(), args.key_id.as_deref())?;
+    println!(
+        "Signed {} with ML-DSA-87 (key `{}`): {} tool file(s) recorded in {} and {}.",
+        args.path.display(),
+        summary.key_id,
+        summary.files_signed,
+        crate::bundle::SIGNED_MANIFEST_NAME,
+        crate::bundle::SIGNATURE_FILE_NAME
+    );
+    Ok(())
 }
 
 fn checksum_bundle_command(args: BundleChecksumArgs) -> Result<()> {
@@ -2637,6 +2713,9 @@ pub(crate) fn dispatch_bundle_command(args: BundleArgs) -> Result<()> {
     match args.command {
         BundleCommand::Audit(audit_args) => audit_bundle_command(audit_args),
         BundleCommand::Checksum(args) => checksum_bundle_command(args),
+        BundleCommand::Keygen(args) => keygen_bundle_command(args),
+        BundleCommand::PublicKey => public_key_bundle_command(),
+        BundleCommand::Sign(args) => sign_bundle_command(args),
         BundleCommand::Verify(verify_args) => verify_bundle_command(verify_args),
     }
 }
@@ -3841,9 +3920,73 @@ mod tests {
         dispatch_bundle_command(BundleArgs {
             command: BundleCommand::Verify(BundleChecksumVerifyArgs {
                 path: tmp.path().to_path_buf(),
+                public_key: None,
+                public_key_file: None,
             }),
         })
         .unwrap();
+    }
+
+    #[test]
+    fn bundle_keygen_sign_and_verify_ml_dsa_87_roundtrip() {
+        let bundle_dir = TempDir::new().unwrap();
+        let key_dir = TempDir::new().unwrap();
+        std::fs::write(
+            bundle_dir.path().join("tool.json"),
+            r#"{"name":"t","description":"d","command":"echo"}"#,
+        )
+        .unwrap();
+
+        let seed_path = key_dir.path().join("bundle.seed");
+        let pub_path = key_dir.path().join("bundle.pub");
+        dispatch_bundle_command(BundleArgs {
+            command: BundleCommand::Keygen(BundleKeygenArgs {
+                seed_out: seed_path.clone(),
+                public_key_out: Some(pub_path.clone()),
+            }),
+        })
+        .unwrap();
+
+        let seed =
+            crate::bundle::read_seed_from_reader(std::fs::File::open(&seed_path).unwrap()).unwrap();
+        crate::bundle::sign_bundle(bundle_dir.path(), seed.as_slice(), Some("team-a")).unwrap();
+
+        // Verify via external --public-key-file passes.
+        dispatch_bundle_command(BundleArgs {
+            command: BundleCommand::Verify(BundleChecksumVerifyArgs {
+                path: bundle_dir.path().to_path_buf(),
+                public_key: None,
+                public_key_file: Some(pub_path.clone()),
+            }),
+        })
+        .unwrap();
+
+        // Verify via --public-key hex passes.
+        let pub_hex = std::fs::read_to_string(&pub_path).unwrap();
+        dispatch_bundle_command(BundleArgs {
+            command: BundleCommand::Verify(BundleChecksumVerifyArgs {
+                path: bundle_dir.path().to_path_buf(),
+                public_key: Some(pub_hex.trim().to_string()),
+                public_key_file: None,
+            }),
+        })
+        .unwrap();
+
+        // A public key file stored inside the bundle directory itself is refused.
+        let inside_pub = bundle_dir.path().join("inside.pub");
+        std::fs::write(&inside_pub, &pub_hex).unwrap();
+        let err = dispatch_bundle_command(BundleArgs {
+            command: BundleCommand::Verify(BundleChecksumVerifyArgs {
+                path: bundle_dir.path().to_path_buf(),
+                public_key: None,
+                public_key_file: Some(inside_pub),
+            }),
+        })
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("inside the bundle directory"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -3867,6 +4010,8 @@ mod tests {
         let err = dispatch_bundle_command(BundleArgs {
             command: BundleCommand::Verify(BundleChecksumVerifyArgs {
                 path: tmp.path().to_path_buf(),
+                public_key: None,
+                public_key_file: None,
             }),
         })
         .unwrap_err();
@@ -3896,6 +4041,8 @@ mod tests {
         let err = dispatch_bundle_command(BundleArgs {
             command: BundleCommand::Verify(BundleChecksumVerifyArgs {
                 path: tmp.path().to_path_buf(),
+                public_key: None,
+                public_key_file: None,
             }),
         })
         .unwrap_err();

@@ -82,12 +82,16 @@ version = "0.23.8"
 dependencies = [
  "ahma_common",
  "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -459,6 +463,7 @@ dependencies = [
  "tracing-subscriber",
  "wiremock",
  "x509-cert",
+ "zeroize",
  "zip",
 ]
 

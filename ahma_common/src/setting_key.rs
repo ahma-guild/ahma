@@ -183,6 +183,10 @@ setting_keys! {
     // lease, beside every other writer; a cloned repository must not be able
     // to declare its own.
     ToolsLongRunning = tools.long_running => SECURITY,
+    // ahma_bundle/SPEC.md: ML-DSA-87 public keys that must sign external/workspace
+    // MTDF tool directories before ahma loads them. Security tier: a cloned
+    // repository must never weaken or replace the operator's trusted signers.
+    ToolsTrustedBundleKeys = tools.trusted_bundle_keys => SECURITY,
     SandboxDisable = sandbox.disable => SECURITY.cli_only(),
     SandboxTmpAccess = sandbox.tmp_access => SECURITY,
     // R5.2.5: temp is on by default; the key is the expert opt-out, so the
