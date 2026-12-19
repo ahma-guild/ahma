@@ -194,6 +194,7 @@ command as an operation too, and wait for it with no budget: they have nothing t
 | `edit_guard` | `true` | ahma's own `write_file`/`replace_in_file`/`multi_edit`/`apply_patch` refuse an edit while a command that may rewrite sources runs in that workspace (SPEC R2.7.8). Builds and tests never block an edit. |
 | `source_readers` | `[]` | This project's own commands that only read sources, matched as a prefix of the command line in whole words (`["scripts/heavy", "make test"]`). Edits proceed while one runs. |
 | `long_running` | `[]` | Commands that wait for a person or run for hours (`[{ command = "scripts/audition ask", timeout_secs = 14400 }]`). A line that is exactly one of them runs without the write-queue lease, with its own timeout; leading `cd <dir> &&` steps and a longer path to the same program still match. Security tier: your own settings file only, never a repository's (SPEC R2.7.10). |
+| `trusted_bundle_keys` | `[]` | Hex-encoded ML-DSA-87 public keys (`ahma bundle keygen`) required to sign any external (`--tools-dir`) or workspace (`.ahma/`) MTDF tool directory before ahma loads it (`docs/bundle-audit.md`). Empty allows unsigned directories. Security tier: your own settings file only, never a repository's. |
 
 Details: SPEC R2.1, R2.4, R2.7.
 
