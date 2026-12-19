@@ -87,6 +87,7 @@ allows a key for a server says where the key's type stands:
 | ECDSA P-384 | Nothing. |
 | RSA, 3072 bits or more | Nothing. |
 | Security key (`sk-*`) | Nothing: replacing one means buying hardware. |
+| ML-DSA-44 with Ed25519 (`ssh-mldsa44-ed25519`) | Nothing. |
 | ECDSA P-256 | One line, every time: the NSA lists it, and `ssh-keygen -t ecdsa -b 384` makes a stronger key. |
 | RSA under 3072 bits | One line, every time, with the same command. |
 | Ed25519 | One line, only while no grant names the key: the NSA lists it, no break is public, it stays supported, and ahma keeps watching. |
@@ -94,8 +95,14 @@ allows a key for a server says where the key's type stands:
 `ssh-keygen -t ecdsa -b 384` is the key ahma advises because every OpenSSH since 5.7 has
 it, GitHub, GitLab and Bitbucket accept it, the broker signs with it from a key file with
 no agent, and it is not on the NSA's list. Check your own git host before replacing a key:
-a few accept RSA only. OpenSSH has no post-quantum key type for signing yet;
-when it does, this page and the advice change.
+a few accept RSA only.
+
+OpenSSH 10.6 added a post-quantum key type, `ssh-keygen -t mldsa44-ed25519` (ML-DSA-44
+combined with Ed25519). It is not the key ahma advises yet: measured 2026-12-19, GitLab
+accepts it and GitHub and Bitbucket do not. The broker does not sign with it from a key
+file, so like an RSA key it goes through your own agent, and ahma has not been tested
+with one there. The advice changes when GitHub accepts it
+([watch list](crypto-posture.md#watch-list)).
 
 ## Your own agent is not reachable around the broker
 

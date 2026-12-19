@@ -59,8 +59,8 @@ cannot be pointed anywhere you did not already configure. See
 | Key exchange with GitHub (`ahma update`, release downloads) | GitHub's servers offer no hybrid group; measured 2026-12-18 they accept only `X25519` and `secp256r1` from ahma's list. | GitHub turning one on. ahma already offers the hybrid first, so nothing changes on your side. |
 | Release verification (Sigstore) | Sigstore's keys are ECDSA P-256 and its digests SHA-256. | A second release signature of another family, ML-DSA-87 over a SHA-512 manifest, that `ahma update` requires as well. It is built and switches on when the maintainer pins the first key: [release-signing.md](release-signing.md#a-second-signature-ml-dsa-87). |
 | Certificates ahma makes | No certificate authority or client can use a post-quantum certificate today. P-384 is the classical strength the NSA keeps in the meantime, and a certificate signature cannot be attacked from a recording. | Post-quantum certificates in `rustls` and its clients. |
-| Ed25519 SSH keys | Supported: no break is public, and it is what most people have. | A public weakness, or OpenSSH shipping a post-quantum signature. |
-| Cargo's and rustup's own downloads | Not ahma's code. On macOS and Windows no Cargo has post-quantum key exchange yet. | A Cargo or rustup release; `ahma doctor` says when yours is behind. |
+| Ed25519 SSH keys | Supported: no break is public, and it is what most people have. OpenSSH 10.6 has a post-quantum key type, `ssh-mldsa44-ed25519`, but GitHub does not accept it. | A public weakness, or GitHub accepting the post-quantum key type. |
+| Cargo's and rustup's own downloads | Not ahma's code. On macOS and Windows no Cargo has post-quantum key exchange yet; rustup has it from 1.29.4. | A Cargo release for those two platforms; `ahma doctor` says when your Cargo or rustup is behind. |
 
 Not affected, and left alone: session tokens and tab secrets (random bits, no public-key
 mathematics), the browser pairing code (its strength is the miss limit), and SHA-256 file
@@ -70,7 +70,7 @@ digests.
 
 These are the decisions on this page that a piece of news could change. At every release
 the list is re-read, and each line is either confirmed or becomes a change (SPEC
-R-CRYPTO.7). Last re-read: 2026-12-18.
+R-CRYPTO.7). Last re-read: 2026-12-19.
 
 | Watching | Change ahma when |
 | --- | --- |
@@ -80,8 +80,8 @@ R-CRYPTO.7). Last re-read: 2026-12-18.
 | Sigstore's keys and digests | Sigstore publishes a post-quantum plan: update the table above and [release-signing.md](release-signing.md). |
 | The second release signature's key | It is pinned: change "wired" to "required" here and in SPEC R-SIGN.6. After that, at each re-read: the offline copy of the seed still matches the pin (`ahma release-manifest public-key`), and no rotation is due. |
 | TLS 1.2 on the hosts ahma reaches by default | Any of them stops offering TLS 1.3 (CI's handshake tests would not catch a remote change; `ahma doctor --tls-probe` does). |
-| Cargo on macOS and Windows; rustup before 1.29.4 | The fixes ship: change the doctor's toolchain finding from "nothing to do" to the update command. |
-| OpenSSH post-quantum signatures | OpenSSH ships one: the broker learns the key type, and it becomes the key ahma advises. |
+| Cargo on macOS and Windows | The fixes ship (cargo issues #17864 and #17857): change the doctor's toolchain finding from "nothing to do" to the update command, as it was for rustup when 1.29.4 came out. |
+| OpenSSH's post-quantum key type, `ssh-mldsa44-ed25519` (on by default since OpenSSH 10.6) | GitHub accepts it: it becomes the key ahma advises. Measured 2026-12-19, GitLab accepts it and GitHub and Bitbucket do not. Before then, on its own schedule: the broker learns to sign with it from a key file. |
 | `aws-lc-rs` and `rustls` advisories | Any RustSec advisory: `cargo deny check` runs on every PR. |
 
 ## See also
