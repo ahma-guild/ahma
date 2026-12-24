@@ -425,7 +425,10 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
-            commands: crate::state::CommandPolicy::Only(&[]),
+            commands: crate::state::CommandPolicy::Only {
+                allow: &[],
+                refused: &[],
+            },
         }
     }
 

@@ -11,7 +11,7 @@
 //! And it is an allow-list, so a command the TUI gains later is closed to the
 //! browser until someone decides it is not dangerous here.
 
-use ahma_tui::state::{Capabilities, CommandPolicy, CommandRule};
+use ahma_tui::state::{Capabilities, CommandPolicy, CommandRefusal, CommandRule};
 
 const fn rule(head: &'static str) -> CommandRule {
     CommandRule {
@@ -57,13 +57,113 @@ pub const COMMANDS: &[CommandRule] = &[
     rule("/run"),
 ];
 
+const fn refusal(head: &'static str, why: &'static str) -> CommandRefusal {
+    CommandRefusal {
+        head,
+        first_args: &[],
+        why,
+    }
+}
+
+/// What to do instead, said once so every refusal names the same place.
+macro_rules! in_the_terminal {
+    ($why:literal) => {
+        concat!($why, " Run it in `ahma tui`.")
+    };
+}
+
+/// Why each command a browser session may not run is refused, in the words the
+/// human reads after "is not available here: " (SPEC R-GUI.9). Every command
+/// the TUI advertises is in `COMMANDS` or here, and so is every form `COMMANDS`
+/// refuses; the tests below hold both. A command in neither is one ahma does
+/// not know, and is answered as unknown, not as forbidden.
+pub const REFUSED: &[CommandRefusal] = &[
+    refusal(
+        "/setup",
+        in_the_terminal!("it changes ahma's settings and applies what it proposes."),
+    ),
+    refusal(
+        "/connect",
+        in_the_terminal!("it saves an LLM provider to your configuration."),
+    ),
+    refusal(
+        "/sync",
+        in_the_terminal!("it saves the execution mode to your settings."),
+    ),
+    refusal(
+        "/async",
+        in_the_terminal!("it saves the execution mode to your settings."),
+    ),
+    refusal(
+        "/minimize",
+        in_the_terminal!("it saves a reply-length setting."),
+    ),
+    CommandRefusal {
+        head: "/mcp",
+        first_args: &["list"],
+        why: in_the_terminal!(
+            "it only reads your MCP servers, but this surface does not show them yet."
+        ),
+    },
+    refusal(
+        "/mcp",
+        in_the_terminal!(
+            "it changes which MCP servers ahma uses, and can store a command ahma runs later."
+        ),
+    ),
+    CommandRefusal {
+        head: "/agent",
+        first_args: &["list"],
+        why: in_the_terminal!(
+            "it only reads your agent profiles, but this surface does not show them yet."
+        ),
+    },
+    refusal(
+        "/agent",
+        in_the_terminal!("it saves, loads or deletes an agent profile."),
+    ),
+    refusal(
+        "/settings",
+        in_the_terminal!("it opens the settings editor, which this surface does not have."),
+    ),
+    refusal(
+        "/approve",
+        "a question is answered with its own buttons, at the top of this page.",
+    ),
+    refusal(
+        "/reject",
+        "a question is answered with its own buttons, at the top of this page.",
+    ),
+    refusal("/quit", "closing this tab or window ends the session."),
+    refusal("/exit", "closing this tab or window ends the session."),
+    refusal("/q", "closing this tab or window ends the session."),
+    CommandRefusal {
+        head: "/log",
+        first_args: &["file"],
+        why: in_the_terminal!("it starts a log monitor on a path you name."),
+    },
+    CommandRefusal {
+        head: "/provider",
+        first_args: &["add", "numctx"],
+        why: in_the_terminal!("it writes your provider configuration."),
+    },
+    CommandRefusal {
+        head: "/doctor",
+        first_args: &["fix"],
+        why: in_the_terminal!("it applies a change to your files."),
+    },
+];
+
 /// What a browser session may do.
 pub const fn capabilities() -> Capabilities {
     Capabilities {
         host_commands: false,
         persistent_answers: false,
         wait_for_presentation: true,
-        commands: CommandPolicy::Only(COMMANDS),
+        commands: CommandPolicy::Only {
+            allow: COMMANDS,
+            refused: REFUSED,
+        },
     }
 }
 
@@ -76,20 +176,6 @@ mod tests {
     /// until someone puts it in one list or the other, which is the point.
     #[test]
     fn every_advertised_command_is_decided_for_the_browser() {
-        const REFUSED: &[(&str, &str)] = &[
-            ("/setup", "writes settings and applies proposals"),
-            ("/connect", "stores a provider and its key"),
-            ("/sync", "persists the execution mode"),
-            ("/async", "persists the execution mode"),
-            ("/minimize", "persists a token setting"),
-            ("/mcp", "stores servers, including commands ahma will spawn"),
-            ("/agent", "loads and saves profiles"),
-            ("/approve", "answered by intent, so there is one path"),
-            ("/reject", "answered by intent, so there is one path"),
-            ("/quit", "ends the session; a tab closing does that"),
-            ("/exit", "ends the session"),
-            ("/settings", "an editor the page does not have"),
-        ];
         let caps = capabilities();
         let mut heads: Vec<&str> = ahma_tui::state::SLASH_COMMANDS
             .iter()
@@ -99,14 +185,68 @@ mod tests {
         heads.dedup();
         for head in heads {
             let allowed = COMMANDS.iter().any(|r| r.head == head);
-            let refused = REFUSED.iter().any(|(h, _)| *h == head);
+            let refused = REFUSED
+                .iter()
+                .any(|r| r.head == head && r.first_args.is_empty());
             assert!(
                 allowed ^ refused,
                 "{head} is advertised by the TUI but not decided for the browser (or decided \
                  twice): add it to COMMANDS or to REFUSED here, with why"
             );
             assert_eq!(caps.allows_command(head), allowed, "{head}");
+            assert_eq!(caps.refusal(head).is_some(), refused, "{head}");
         }
+    }
+
+    /// A form `COMMANDS` refuses of a command it otherwise runs has words of its
+    /// own, so `/doctor fix` is told what it would change and is not left to a
+    /// generic line.
+    #[test]
+    fn every_refused_form_of_an_allowed_command_says_why() {
+        let caps = capabilities();
+        for rule in COMMANDS {
+            for arg in rule.refuse_first_arg {
+                let cmd = format!("{} {arg} x", rule.head);
+                let said = caps
+                    .refusal(&cmd)
+                    .unwrap_or_else(|| panic!("{cmd} is refused with no reason in REFUSED"));
+                assert!(said.first_args.contains(arg), "{cmd} got the general line");
+            }
+        }
+    }
+
+    /// A refusal is a sentence a human reads: it ends, it says where the thing
+    /// is done or what to do instead (SPEC R-GUI.9), and a form that only reads
+    /// is not told it writes.
+    #[test]
+    fn a_refusal_says_why_and_where() {
+        let caps = capabilities();
+        for r in REFUSED {
+            assert!(r.why.ends_with('.'), "{}: {}", r.head, r.why);
+            assert!(
+                r.why.contains("`ahma tui`")
+                    || r.why.contains("buttons")
+                    || r.why.contains("closing this"),
+                "{} does not say where: {}",
+                r.head,
+                r.why
+            );
+        }
+        for (cmd, reads) in [
+            ("/mcp list", true),
+            ("/agent list", true),
+            ("/mcp add stdio rm -rf /", false),
+            ("/mcp", false),
+            ("/agent save a", false),
+        ] {
+            let why = caps.refusal(cmd).expect(cmd).why;
+            assert_eq!(why.contains("only reads"), reads, "{cmd}: {why}");
+        }
+        // Nothing is said about a command that runs, or one ahma does not know.
+        assert!(caps.refusal("/help").is_none());
+        assert!(caps.refusal("/doctor why").is_none());
+        assert!(caps.refusal("/unknown-skill do something").is_none());
+        assert!(Capabilities::terminal().refusal("/setup").is_none());
     }
 
     /// The commands that take a dangerous first argument are refused in that

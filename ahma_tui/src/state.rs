@@ -2042,14 +2042,32 @@ pub struct CommandRule {
     pub refuse_first_arg: &'static [&'static str],
 }
 
+/// Why a restricted session does not run a command, in words for the human
+/// (SPEC R-GUI.9). It explains a refusal; it never decides one: what may run is
+/// `CommandPolicy::Only::allow` and nothing else.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandRefusal {
+    pub head: &'static str,
+    /// The first arguments this entry is about (`/doctor fix`, `/mcp list`).
+    /// Empty: every form of the command that no other entry names.
+    pub first_args: &'static [&'static str],
+    /// What follows "is not available here: ": why, and where it is done.
+    pub why: &'static str,
+}
+
 /// Which slash commands a session may run.
 #[derive(Debug, Clone, Copy)]
 pub enum CommandPolicy {
     /// Every command the TUI has.
     All,
-    /// Only these. Anything not named is refused, so a command added later is
-    /// closed to a restricted session until someone opens it.
-    Only(&'static [CommandRule]),
+    /// Only the ones in `allow`. Anything not named is refused, so a command
+    /// added later is closed to a restricted session until someone opens it.
+    Only {
+        allow: &'static [CommandRule],
+        /// What to say about a known command that is not in `allow`. A command
+        /// in neither list is one ahma does not know, and is called that.
+        refused: &'static [CommandRefusal],
+    },
 }
 
 /// What a session's human may make ahma do from this surface (SPEC R-GUI.9).
@@ -2088,7 +2106,7 @@ impl Capabilities {
 
     /// Whether `cmd` (a slash command as typed, with its arguments) may run.
     pub fn allows_command(&self, cmd: &str) -> bool {
-        let CommandPolicy::Only(rules) = self.commands else {
+        let CommandPolicy::Only { allow, .. } = self.commands else {
             return true;
         };
         let mut words = cmd.split_whitespace();
@@ -2096,9 +2114,35 @@ impl Capabilities {
             return false;
         };
         let first_arg = words.next();
-        rules.iter().any(|rule| {
+        allow.iter().any(|rule| {
             rule.head == head && first_arg.is_none_or(|arg| !rule.refuse_first_arg.contains(&arg))
         })
+    }
+
+    /// Why `cmd` is not run here, when it is a command this session knows and
+    /// refuses. `None` for a command it would run, and for one it has no entry
+    /// for. An entry naming the first argument wins over the command's general
+    /// one, so `/mcp list` can say it only reads while `/mcp add` says it writes.
+    pub fn refusal(&self, cmd: &str) -> Option<&'static CommandRefusal> {
+        let CommandPolicy::Only { refused, .. } = self.commands else {
+            return None;
+        };
+        if self.allows_command(cmd) {
+            return None;
+        }
+        let mut words = cmd.split_whitespace();
+        let head = words.next()?;
+        let first_arg = words.next();
+        let of_head = || refused.iter().filter(|r| r.head == head);
+        first_arg
+            .and_then(|arg| of_head().find(|r| r.first_args.contains(&arg)))
+            .or_else(|| of_head().find(|r| r.first_args.is_empty()))
+    }
+
+    /// Whether a skill runs when typed as `/<name>`. A restricted session runs
+    /// only the heads it names, so there a skill is `/skill <name>`.
+    pub fn runs_bare_skill_names(&self) -> bool {
+        matches!(self.commands, CommandPolicy::All)
     }
 }
 
