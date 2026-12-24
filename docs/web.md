@@ -103,7 +103,9 @@ trusted with less. A browser session cannot:
   changed, so the terminal UI and your editors keep the model you set there.
 
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
-refusal says why that command is not run here and to use `ahma tui`. A command that only reads
+refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `/chat` and
+`/log` only move the terminal's panes; the page shows the work list, the conversation and the
+log at once, so they answer with where each is. A command that only reads
 (`/mcp list`) is told that, not that it would change something, and a command ahma does not
 know is called unknown. An Agent Skill runs here as `/skill <name>`; typing `/<name>` answers
 with that line.
