@@ -5080,7 +5080,7 @@ fn format_help_rows<'a>(
 /// Key rows come from [`crate::keymap::KEY_REFERENCE`], the one table the
 /// bindings are tested against, so help cannot describe a key that does
 /// something else. The rest — prefixes, commands, mouse — are listed here and
-/// the commands are checked against `state::SLASH_COMMANDS`
+/// the commands are checked against `commands::COMMANDS`
 /// (`help_rows_reference_only_known_commands`).
 type HelpRow = (&'static str, &'static str);
 
@@ -7655,7 +7655,7 @@ mod tests {
 #[cfg(test)]
 mod help_reference_tests {
     use super::{help_left_rows, help_right_rows, help_single_rows};
-    use crate::state::SLASH_COMMANDS;
+    use crate::commands::COMMANDS;
 
     /// Help rows whose left cell starts with "/" but is not a command name:
     /// input prefixes and positional placeholders. Documented rather than
@@ -7690,17 +7690,7 @@ mod help_reference_tests {
     /// help against the one list.
     #[test]
     fn help_rows_reference_only_known_commands() {
-        let known: Vec<String> = SLASH_COMMANDS
-            .iter()
-            .map(|(c, _)| {
-                c.split_whitespace()
-                    .take_while(|t| {
-                        !t.starts_with('<') && !t.starts_with('[') && !t.starts_with('{')
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect();
+        let known: Vec<&str> = COMMANDS.iter().map(|c| c.name()).collect();
 
         for rows in [help_left_rows(), help_right_rows(), help_single_rows()] {
             for (left, _) in rows {
@@ -7708,8 +7698,8 @@ mod help_reference_tests {
                     continue;
                 };
                 assert!(
-                    known.iter().any(|k| k == &cmd),
-                    "help advertises `{left}` but `{cmd}` is not in state::SLASH_COMMANDS"
+                    known.iter().any(|k| *k == cmd),
+                    "help advertises `{left}` but `{cmd}` is not in commands::COMMANDS"
                 );
             }
         }

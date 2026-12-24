@@ -654,21 +654,21 @@ fn truncate(s: &str, max: usize) -> String {
 /// The `/` menu: every command the TUI advertises, and for each one this
 /// session does not run, why (SPEC R-GUI.9).
 ///
-/// It is the TUI's one list (`SLASH_COMMANDS`), so the page cannot advertise a
+/// It is the one command table (`ahma_tui/SPEC.md` R-UI.7), so the page cannot advertise a
 /// command the parser does not have. A refused command is listed with its
 /// reason, never left out: a menu that hides `/settings` teaches nobody that
 /// settings exist or where they are changed. What the menu shows decides
 /// nothing; the controller refuses the text wherever it came from.
 pub fn commands(state: &AppState) -> Commands {
-    let items = ahma_tui::state::SLASH_COMMANDS
+    let items = ahma_tui::commands::COMMANDS
         .iter()
-        .map(|(command, about)| Command {
-            command: (*command).to_string(),
-            about: (*about).to_string(),
-            refused: (!state.caps.allows_command(command)).then(|| {
+        .map(|c| Command {
+            command: c.usage.to_string(),
+            about: c.about.to_string(),
+            refused: (!state.caps.allows_command(c.usage)).then(|| {
                 let why = state
                     .caps
-                    .refusal(command)
+                    .refusal(c.usage)
                     .map_or("Run it in `ahma tui`.", |r| r.why);
                 // The reason is Markdown for the chat; here it is a line of text.
                 clean(&why.replace('`', ""))
@@ -1038,9 +1038,9 @@ mod tests {
         browser.caps = crate::policy::capabilities();
         let menu = commands(&browser);
 
-        let advertised: Vec<&str> = ahma_tui::state::SLASH_COMMANDS
+        let advertised: Vec<&str> = ahma_tui::commands::COMMANDS
             .iter()
-            .map(|(command, _)| *command)
+            .map(|c| c.usage)
             .collect();
         let listed: Vec<&str> = menu.items.iter().map(|c| c.command.as_str()).collect();
         assert_eq!(

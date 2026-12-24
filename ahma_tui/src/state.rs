@@ -606,110 +606,12 @@ pub struct SandboxScopeInfo {
     pub platform_note: Option<String>,
 }
 
-/// Every slash command the TUI advertises, as `(command, description)`.
-///
-/// The single list. `builtin_commands()` (the `/` palette) maps it, and
-/// `ui::help_rows_reference_only_known_commands` checks the help overlay against
-/// it, so a command cannot be dispatched, listed and documented from three
-/// hand-kept copies that drift — which is exactly what had happened: `/analyze`
-/// and `/compact` were dispatched and in the help but missing from the palette,
-/// and `/provider add` / `/provider numctx` were in neither, reachable only by
-/// typing them exactly.
-///
-/// `/exit` is deliberately absent: it is handled but not advertised.
-pub const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/help", "show keyboard reference"),
-    ("/?", "show keyboard reference (alias)"),
-    (
-        "/setup",
-        "see what is set and allowed, and say what to change [what you want]",
-    ),
-    ("/connect", "connect an LLM, step by step (also /setup llm)"),
-    ("/provider", "select LLM provider"),
-    ("/model", "select model for current provider"),
-    ("/minimize on", "ask the model for concise replies"),
-    ("/minimize off", "stop asking for concise replies (default)"),
-    ("/mcp on", "enable ahma as MCP tool server"),
-    ("/mcp off", "disable ahma MCP tool server"),
-    ("/mcp list", "list configured MCP client servers"),
-    ("/mcp refresh", "refresh tools from configured MCP servers"),
-    ("/mcp add http <url> [name]", "add an HTTP MCP server"),
-    (
-        "/mcp add stdio <cmd> [args] [--name <n>]",
-        "add a stdio MCP server",
-    ),
-    ("/mcp remove <name>", "remove a configured MCP server"),
-    (
-        "/run <tool> {json}",
-        "invoke an ahma tool directly with optional JSON args",
-    ),
-    ("/tools", "list available ahma tools"),
-    ("/skills", "list Agent Skills invocable with /<name>"),
-    ("/tasks", "focus the work view"),
-    ("/chat", "open or close the chat pane"),
-    ("/log", "open log view window"),
-    ("/scope", "show the locked sandbox scope and its provenance"),
-    (
-        "/log file <path> [prompt]",
-        "start background log monitor on file",
-    ),
-    ("/approve", "approve pending gate"),
-    ("/reject", "reject pending gate"),
-    ("/clear", "clear chat & finished windows (logs kept)"),
-    (
-        "/resume",
-        "bring back this window's saved conversation (~/.ahma/transcripts)",
-    ),
-    ("/agent list", "list saved agent profiles"),
-    (
-        "/agent save <name>",
-        "save current setup as an agent profile",
-    ),
-    ("/agent load <name>", "load an agent profile"),
-    ("/agent delete <name>", "delete an agent profile"),
-    ("/export markdown", "export chat transcript to markdown"),
-    ("/intro", "ahma in one screen — Enter on a line for more"),
-    (
-        "/doctor",
-        "check ahma's health, or ask it anything about ahma; fixes only with your OK",
-    ),
-    (
-        "/doctor fix <n>",
-        "apply fix n from the last /doctor report (asks first)",
-    ),
-    ("/getting-started", "same as /intro"),
-    (
-        "/settings [search]",
-        "every setting: model, trust & access, tools, sandbox — [search] jumps to a row",
-    ),
-    (
-        "/sync",
-        "tool calls wait for their result (default; saved to settings)",
-    ),
-    (
-        "/async",
-        "tool calls return an id, collect with await (saved to settings)",
-    ),
-    ("/analyze [op_id]", "ask the LLM to analyze an operation"),
-    (
-        "/compact",
-        "keep only the last 4 turns (the model sees less)",
-    ),
-    ("/provider add", "add a provider to the registry"),
-    (
-        "/provider numctx",
-        "set the context length for the current provider",
-    ),
-    ("/quit", "quit the application"),
-    // /exit intentionally omitted — still handled, just not advertised
-];
-
 pub fn builtin_commands() -> Vec<NavCommand> {
-    SLASH_COMMANDS
+    crate::commands::COMMANDS
         .iter()
-        .map(|(command, description)| NavCommand {
-            command: (*command).into(),
-            description: (*description).into(),
+        .map(|c| NavCommand {
+            command: c.usage.into(),
+            description: c.about.into(),
         })
         .collect()
 }

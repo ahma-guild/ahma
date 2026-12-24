@@ -180,9 +180,9 @@ mod tests {
     #[test]
     fn every_advertised_command_is_decided_for_the_browser() {
         let caps = capabilities();
-        let mut heads: Vec<&str> = ahma_tui::state::SLASH_COMMANDS
+        let mut heads: Vec<&str> = ahma_tui::commands::COMMANDS
             .iter()
-            .filter_map(|(cmd, _)| cmd.split_whitespace().next())
+            .filter_map(|c| c.usage.split_whitespace().next())
             .collect();
         heads.sort_unstable();
         heads.dedup();
@@ -251,6 +251,62 @@ mod tests {
         assert!(caps.refusal("/doctor why").is_none());
         assert!(caps.refusal("/unknown-skill do something").is_none());
         assert!(Capabilities::terminal().refusal("/setup").is_none());
+    }
+
+    /// The allow-list is what is enforced; the command table says the most each
+    /// command can do (`ahma_tui/SPEC.md` R-UI.7). A browser session goes no
+    /// higher than the workspace: nothing that writes the human's settings or
+    /// starts a program outside the sandbox. What it is refused below that
+    /// line is refused for a reason about the page, and is named here, so a
+    /// new refusal of something harmless is a decision and not an accident.
+    #[test]
+    fn nothing_above_the_workspace_runs_here_and_what_is_refused_below_it_is_named() {
+        use ahma_tui::commands::{Authority, COMMANDS as TABLE, get};
+        let caps = capabilities();
+        let mut refused_below = Vec::new();
+        for row in TABLE {
+            let command = get(row.usage).expect(row.usage);
+            let allowed = caps.allows_command(command.name());
+            if command.authority > Authority::Workspace {
+                assert!(
+                    !allowed,
+                    "{} can do {:?} and runs in a browser session",
+                    command.usage, command.authority
+                );
+            }
+            if !allowed {
+                assert!(
+                    caps.refusal(command.name()).is_some(),
+                    "{} is refused without a reason",
+                    command.usage
+                );
+                if command.authority <= Authority::Workspace {
+                    refused_below.push(command.name());
+                }
+            }
+        }
+        assert_eq!(
+            refused_below,
+            [
+                // Read, and not shown on the page yet.
+                "/mcp list",
+                // The page shows these all the time.
+                "/tasks",
+                "/chat",
+                "/log",
+                // A tool call, but on any path the human names.
+                "/log file",
+                // Read, and not shown on the page yet.
+                "/agent list",
+                // Closing the tab is how a page is left.
+                "/quit",
+            ]
+        );
+        // The questions are answered on the page, with their own buttons.
+        for answer in ["/approve", "/reject"] {
+            assert_eq!(get(answer).unwrap().authority, Authority::Answers);
+            assert!(!caps.allows_command(answer));
+        }
     }
 
     /// `/tasks`, `/chat` and `/log` move the terminal's panes and focus. The page
