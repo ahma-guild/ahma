@@ -56,12 +56,20 @@ export interface DialogChoice {
 /** The slash commands, for the `/` menu. Sent once: it does not change with the chat. */
 export interface Commands {
   items: Command[];
+  /** The headings a menu groups them under, in the order it shows them. */
+  categories: string[];
 }
 
 export interface Command {
   /** As advertised, with its argument placeholders: `/mcp add http <url> [name]`. */
   command: string;
+  /** What a menu calls it: `Add an HTTP MCP server`. */
+  title: string;
   about: string;
+  /** One of `Commands.categories`. */
+  category: string;
+  /** Another spelling of a command also listed. A menu shows a command once. */
+  alias: boolean;
   /** Why this session does not run it, and where it is done; null when it runs here. */
   refused: string | null;
 }

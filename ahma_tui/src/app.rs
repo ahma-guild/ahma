@@ -5092,11 +5092,16 @@ fn open_model_picker(state: &mut crate::state::AppState) {
 }
 
 fn handle_run_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
-    if !cmd.starts_with("/run ") {
+    // `/run` alone is the command without its argument, answered with its
+    // usage; `/runner` is some other word.
+    let Some(rest) = cmd.strip_prefix("/run") else {
+        return false;
+    };
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
         return false;
     }
 
-    run_nav_tool(cmd.trim_start_matches("/run ").trim(), state);
+    run_nav_tool(rest.trim(), state);
     true
 }
 
@@ -8441,6 +8446,29 @@ mod tests {
             assert!(said.contains(why), "{typed}: {said}");
             assert!(said.contains("`ahma tui`"), "{typed}: {said}");
         }
+    }
+
+    /// `/run` with nothing after it is a real command missing its argument, not
+    /// one ahma does not know: it is what a menu sends for "Run a tool" when it
+    /// has nowhere to put the name for the human to finish.
+    #[test]
+    fn a_bare_run_is_answered_with_its_usage() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        for typed in ["/run", "/run "] {
+            state.chat.clear();
+            super::dispatch_nav_command(typed, &mut state);
+            let said = last_notice(&state);
+            assert!(
+                said.starts_with("Usage: /run <tool> {json}"),
+                "{typed:?}: {said}"
+            );
+        }
+        // Not a prefix: a longer word is some other command, or a skill of
+        // that name on this machine. Either way it is not `/run`.
+        state.chat.clear();
+        super::dispatch_nav_command("/runner", &mut state);
+        let said = last_notice(&state);
+        assert!(!said.starts_with("Usage: /run"), "{said}");
     }
 
     /// A read-only command is not told it "changes ahma itself", and a typo is

@@ -2,11 +2,12 @@
 // Slash commands are just text; the server answers them (or says it cannot here).
 // Typing `/` lists them above the box, the ones this session does not run
 // included, each with why: the list is the server's, and choosing from it only
-// puts text in the box.
+// puts text in the box. The Commands button opens the same list for someone who
+// would rather choose than type; there, choosing a complete command sends it.
 import { send } from "../act.js";
 import { el, reconcile, setHidden, setText } from "../dom.js";
 import { renderBlocks } from "../md.js";
-import { firstRunnable, matches, onKey, pick } from "../slash.js";
+import { NO_ROW, browse, browseChoice, browseKey, firstRunnable, headingAt, matches, onKey, pick } from "../slash.js";
 const BOTTOM_SLACK_PX = 24;
 const entryKey = (e) => `${e.kind}:${e.id}`;
 function details(cls, summary, ...body) {
@@ -99,7 +100,8 @@ function createEntry(first) {
 }
 const MENU_ID = "slash-menu";
 const optionId = (i) => `${MENU_ID}-${i}`;
-function option(item, i, active) {
+/** A row. Grouped, it leads with the title a menu uses; narrowed by typing, with what is typed. */
+function option(item, i, active, grouped) {
     const refused = item.refused !== null;
     const row = el("div", {
         class: refused ? "slash-item slash-refused" : "slash-item",
@@ -108,10 +110,31 @@ function option(item, i, active) {
         "aria-selected": active,
         "aria-disabled": refused,
         "data-index": i,
-    }, el("span", { class: "slash-cmd mono" }, item.command), el("span", { class: "slash-about" }, item.about));
+    });
+    if (grouped) {
+        row.append(el("span", { class: "slash-title" }, item.title), el("span", { class: "slash-usage mono" }, item.command));
+    }
+    else {
+        row.append(el("span", { class: "slash-cmd mono" }, item.command), el("span", { class: "slash-about" }, item.about));
+    }
     if (item.refused !== null)
         row.appendChild(el("span", { class: "slash-why" }, `Not here: ${item.refused}`));
     return row;
+}
+/** The rows of a grouped menu: one group per category, under its heading. */
+function groups(list, active) {
+    const out = [];
+    let group = null;
+    list.forEach((item, i) => {
+        const heading = headingAt(list, i);
+        if (heading !== null || group === null) {
+            group = el("div", { class: "slash-group", role: "group", "aria-label": heading ?? "" });
+            group.appendChild(el("div", { class: "slash-head", "aria-hidden": true }, heading ?? ""));
+            out.push(group);
+        }
+        group.appendChild(option(item, i, i === active, true));
+    });
+    return out;
 }
 export function mount(root) {
     const target = el("span", { class: "chat-target quiet mono" });
@@ -129,12 +152,18 @@ export function mount(root) {
         "aria-autocomplete": "list",
     });
     const sendButton = el("button", { type: "button", class: "btn btn-primary" }, "Send");
+    const commandsButton = el("button", { type: "button", class: "btn cmd-button", "aria-haspopup": "listbox", "aria-controls": MENU_ID, "aria-expanded": false }, "Commands");
     const menu = el("div", { class: "slash-menu", role: "listbox", id: MENU_ID, "aria-label": "Commands" });
     menu.hidden = true;
     const entries = new Map();
     let stick = true;
     let sending = false;
     let commands = [];
+    let categories = [];
+    /** The Commands button opened the menu: it lists everything, whatever the box holds. */
+    let browsing = false;
+    /** The open menu is the whole list under its categories, not one narrowed by typing. */
+    let grouped = false;
     /** What the menu lists now; empty when it is closed. */
     let offered = [];
     let active = 0;
@@ -144,25 +173,42 @@ export function mount(root) {
         const open = offered.length > 0;
         setHidden(menu, !open);
         input.setAttribute("aria-expanded", String(open));
+        commandsButton.setAttribute("aria-expanded", String(open && browsing));
         if (!open) {
             menu.replaceChildren();
             input.removeAttribute("aria-activedescendant");
             return;
         }
-        menu.replaceChildren(...offered.map((item, i) => option(item, i, i === active)));
+        menu.replaceChildren(...(grouped ? groups(offered, active) : offered.map((item, i) => option(item, i, i === active, false))));
+        if (active === NO_ROW) {
+            input.removeAttribute("aria-activedescendant");
+            return;
+        }
         input.setAttribute("aria-activedescendant", optionId(active));
-        menu.children[active]?.scrollIntoView({ block: "nearest" });
+        menu.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
     }
     /** Re-read the box: what it holds decides whether the menu is open and on what. */
     function refreshMenu() {
         const text = input.value;
-        const next = text === dismissedFor ? [] : matches(commands, text);
         if (text !== dismissedFor)
             dismissedFor = null;
-        const same = next.length === offered.length && next.every((item, i) => item === offered[i]);
+        // Nothing narrows the list yet: the button opened it, or only `/` is typed.
+        const whole = browsing || text === "/";
+        let next = [];
+        if (browsing || text !== dismissedFor)
+            next = whole ? browse(commands, categories) : matches(commands, text);
+        const same = whole === grouped && next.length === offered.length && next.every((item, i) => item === offered[i]);
         offered = next;
+        grouped = whole;
+        // Typed, a choice only fills the box, so the first that runs is ready.
+        // From the button a choice is sent: no row until an arrow moves to one.
         if (!same)
-            active = firstRunnable(offered);
+            active = browsing ? NO_ROW : firstRunnable(offered);
+        drawMenu();
+    }
+    function closeMenu() {
+        browsing = false;
+        offered = [];
         drawMenu();
     }
     /** Put the chosen command in the box. False when choosing changes nothing. */
@@ -170,6 +216,23 @@ export function mount(root) {
         const item = offered[i];
         if (item === undefined)
             return false;
+        if (browsing) {
+            const choice = browseChoice(item, input.value);
+            if (choice.do === "none")
+                return false;
+            browsing = false;
+            if (choice.do === "fill") {
+                input.value = choice.text;
+                input.setSelectionRange(choice.text.length, choice.text.length);
+            }
+            else {
+                // Sent as it is. The box, and a message being written in it, stay as they were.
+                void send({ type: "submit", text: choice.text });
+                dismissedFor = input.value;
+            }
+            refreshMenu();
+            return true;
+        }
         const next = pick(item, input.value);
         if (next === null)
             return false;
@@ -182,6 +245,29 @@ export function mount(root) {
     function menuKey(event) {
         if (event.isComposing)
             return false;
+        if (browsing) {
+            const key = browseKey(event.key, event.shiftKey, offered.length, active);
+            switch (key.do) {
+                case "pass":
+                    return false;
+                case "move":
+                    active = key.active;
+                    drawMenu();
+                    return true;
+                case "dismiss":
+                    browsing = false;
+                    dismissedFor = input.value;
+                    refreshMenu();
+                    return true;
+                case "choose":
+                    // Enter is the menu's even on a row that does nothing: it must
+                    // never send the message in the box instead.
+                    choose(key.active);
+                    return true;
+                case "none":
+                    return true;
+            }
+        }
         const action = onKey(event.key, event.shiftKey, offered, active, input.value);
         switch (action.do) {
             case "pass":
@@ -191,6 +277,7 @@ export function mount(root) {
                 drawMenu();
                 return true;
             case "dismiss":
+                browsing = false;
                 dismissedFor = input.value;
                 refreshMenu();
                 return true;
@@ -198,12 +285,24 @@ export function mount(root) {
                 return choose(active);
         }
     }
-    input.addEventListener("input", refreshMenu);
-    input.addEventListener("blur", () => {
-        offered = [];
-        drawMenu();
+    input.addEventListener("input", () => {
+        browsing = false; // typing takes over: the list follows what is typed
+        refreshMenu();
     });
+    input.addEventListener("blur", closeMenu);
     input.addEventListener("focus", refreshMenu);
+    // The keys of the menu are read from the box, so the box keeps the focus:
+    // mousedown must not take it, and a click from the keyboard gives it back.
+    commandsButton.addEventListener("mousedown", (event) => event.preventDefault());
+    commandsButton.addEventListener("click", () => {
+        const open = browsing && offered.length > 0;
+        browsing = !open;
+        if (open)
+            dismissedFor = input.value;
+        if (document.activeElement !== input)
+            input.focus();
+        refreshMenu();
+    });
     // mousedown, not click: the box must keep focus, or its blur closes the menu first.
     menu.addEventListener("mousedown", (event) => {
         event.preventDefault();
@@ -246,7 +345,7 @@ export function mount(root) {
             void submit();
         }
     });
-    root.appendChild(el("section", { class: "panel chat", "aria-label": "Chat" }, el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Chat"), target), el("div", { class: "transcript-wrap" }, transcript, empty), el("div", { class: "chat-bar" }, status, stop), el("div", { class: "composer-wrap" }, menu, el("div", { class: "composer" }, input, sendButton))));
+    root.appendChild(el("section", { class: "panel chat", "aria-label": "Chat" }, el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Chat"), target), el("div", { class: "transcript-wrap" }, transcript, empty), el("div", { class: "chat-bar" }, status, stop), el("div", { class: "composer-wrap" }, menu, el("div", { class: "composer" }, commandsButton, input, sendButton))));
     const list = el("div", { class: "entries" });
     transcript.appendChild(list);
     return {
@@ -263,8 +362,9 @@ export function mount(root) {
             if (keepBottom)
                 transcript.scrollTop = transcript.scrollHeight;
         },
-        setCommands(items) {
-            commands = items;
+        setCommands(next) {
+            commands = next?.items ?? [];
+            categories = next?.categories ?? [];
             if (document.activeElement === input)
                 refreshMenu();
         },
