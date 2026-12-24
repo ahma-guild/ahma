@@ -36,6 +36,12 @@ Criteria in the root SPEC are cited by id, not restated.
   `no-referrer`, `no-store`.
 - **Nothing untrusted is markup (R-GUI.5)**: Markdown is a Rust-built tree; control and bidi
   characters are escaped in the server; the wire takes an allow-listed intent set.
+- **Dialogs are data (R-GUI.9)**: `project::dialog` sends the dialog a command opened
+  (`/help`, `/intro`, `/scope`, `/model`, `/provider`) as its own region: a title, rows of
+  text, and for a picker its rows to choose from. The page draws it under the pinned question
+  and sends back `close_dialog` or `choose_in_dialog` by name; what either does is the
+  controller's (`ahma_tui::controller`). The help and tour text is the page's own
+  (`guide.rs`), held by tests to commands a browser session runs.
 - **Gate safety (R-GUI.6, R-PERM.3.5)**: a grant waits until the tab reports the question
   visible and focused and the arming delay has passed; a saving answer is not offered.
 - **A hooked command's refused link (root R-LINK.6)**: the session reads it as the terminal
@@ -98,7 +104,8 @@ attached too (root SPEC R-HUB.6).
   without a socket and again over a real loopback socket (`listen.rs`); a route inventory test
   asserts every `/api` route but `/pair` answers 401 without a token.
 - **Page**: `npm test` (Node's built-in runner, no test dependency) covers the pure modules:
-  the SSE parser, the reducer, the formatters and the intent an answer sends (`answer.ts`).
+  the SSE parser, the reducer, the formatters, the intent an answer sends (`answer.ts`), and
+  the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`).
   The DOM layer has no automated test; no browser driver is a dependency (Out of Scope).
 - **Speed**: the server sends only changed regions; the page updates only regions whose
   revision advanced, batched per animation frame.

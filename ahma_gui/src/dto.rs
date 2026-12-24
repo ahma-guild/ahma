@@ -36,6 +36,52 @@ pub struct View {
     pub gates: Option<Gates>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Commands>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<Dialogs>,
+}
+
+/// The dialog a command opened, or none. A region of its own, so that it is
+/// sent when it opens, changes or closes and not with every streamed token.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Dialogs {
+    pub open: Option<Dialog>,
+}
+
+/// A dialog as data: the page draws what is here and decides nothing. What a
+/// choice does is the controller's, as for a question's answers.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Dialog {
+    /// Names it in `close_dialog` and `choose_in_dialog`, so that an answer
+    /// meant for a dialog that has gone is refused as stale.
+    pub id: String,
+    pub title: String,
+    /// What it says, in order.
+    pub sections: Vec<DialogSection>,
+    /// What can be chosen in it. Empty when it only informs.
+    pub choices: Vec<DialogChoice>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DialogSection {
+    pub heading: Option<String>,
+    pub rows: Vec<DialogRow>,
+}
+
+/// A line of a dialog: a sentence, or a term (a key, a command, a label) and
+/// what it means.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DialogRow {
+    pub term: Option<String>,
+    pub text: String,
+}
+
+/// A row that can be chosen. `value` is both what is shown and what the page
+/// sends back to choose it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DialogChoice {
+    pub value: String,
+    /// The one in use now.
+    pub current: bool,
 }
 
 /// The slash commands, for the page's `/` menu. Its own region because it does
@@ -382,6 +428,15 @@ pub enum WireIntent {
         instance: Option<String>,
     },
     ToggleProjectFilter {},
+    /// Close the dialog a command opened.
+    CloseDialog {
+        id: String,
+    },
+    /// Choose a row of a picker (`/model`, `/provider`) by its text.
+    ChooseInDialog {
+        id: String,
+        value: String,
+    },
 }
 
 /// `always` is not here: a saved answer is not this surface's to give.
@@ -456,7 +511,22 @@ mod tests {
                 answer: WireWebAnswer::Session
             }
         );
+        assert_eq!(
+            ok(json!({"type": "close_dialog", "id": "help"})).unwrap(),
+            WireIntent::CloseDialog { id: "help".into() }
+        );
+        assert_eq!(
+            ok(json!({"type": "choose_in_dialog", "id": "model", "value": "ollama / llama3"}))
+                .unwrap(),
+            WireIntent::ChooseInDialog {
+                id: "model".into(),
+                value: "ollama / llama3".into()
+            }
+        );
         for refused in [
+            json!({"type": "close_dialog"}),
+            json!({"type": "close_dialog", "id": "help", "save": true}),
+            json!({"type": "choose_in_dialog", "id": "model", "index": 0}),
             json!({"type": "answer_web_approval", "decision_id": "d", "answer": "always"}),
             json!({"type": "answer_tool_approval", "op_id": "o", "answer": "always"}),
             json!({"type": "run_host_command", "command": "id"}),

@@ -19,6 +19,7 @@ pub mod desktop;
 pub mod dto;
 pub mod frontend;
 pub mod guard;
+pub mod guide;
 pub mod headers;
 pub mod idle;
 pub mod launch;

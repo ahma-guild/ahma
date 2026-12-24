@@ -99,6 +99,89 @@ pub enum Intent {
     },
     /// This project, or every project.
     ToggleProjectFilter,
+    /// Close the dialog a command opened, named as [`open_dialog`] names it,
+    /// so a close meant for one that has gone does not close the next.
+    CloseDialog {
+        id: String,
+    },
+    /// Choose the row `value` of the picker `id`: a row is named by its text,
+    /// not by a position that a refreshed list would have moved.
+    ChooseInDialog {
+        id: String,
+        value: String,
+    },
+}
+
+/// A dialog a command opens that a surface other than the terminal draws from
+/// data. The terminal draws these, and the rest of
+/// [`ModalState`](crate::state::ModalState), itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    /// `/help`.
+    Help,
+    /// `/intro`.
+    Intro,
+    /// `/scope`: what the sandbox allows.
+    Scope,
+    /// `/provider`: where models come from.
+    Provider,
+    /// `/model`, and what choosing a provider opens next.
+    Model,
+}
+
+impl Dialog {
+    /// The name a surface sends back to close it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Help => "help",
+            Self::Intro => "intro",
+            Self::Scope => "scope",
+            Self::Provider => "provider",
+            Self::Model => "model",
+        }
+    }
+}
+
+/// The dialog to show now, or `None`. One at a time: a dialog that takes the
+/// screen in the terminal is shown before the `/scope` window, which there
+/// sits beside the work.
+pub fn open_dialog(state: &AppState) -> Option<Dialog> {
+    use crate::state::ModalState;
+    match &state.modal {
+        ModalState::Help => Some(Dialog::Help),
+        ModalState::Intro { .. } => Some(Dialog::Intro),
+        ModalState::ProviderPicker(_) => Some(Dialog::Provider),
+        ModalState::ModelPicker(_) => Some(Dialog::Model),
+        // Overlays only the terminal draws; a session that is not one does
+        // not open them, and is not shown one it could not operate.
+        _ => state.scope_window_open.then_some(Dialog::Scope),
+    }
+}
+
+/// The dialog `id` names, if it is the one open.
+fn dialog_named(state: &AppState, id: &str) -> Result<Dialog, Refused> {
+    open_dialog(state)
+        .filter(|dialog| dialog.id() == id)
+        .ok_or(Refused::Stale)
+}
+
+/// One row of a picker: its text, which is also what names it in
+/// [`Intent::ChooseInDialog`], and whether it is the one in use now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerRow {
+    pub value: String,
+    pub current: bool,
+}
+
+/// The picker that is open ([`Dialog::Provider`], [`Dialog::Model`]): its
+/// title and every row, unfiltered. `None` for a dialog that only informs.
+pub fn open_picker(state: &AppState) -> Option<(String, Vec<PickerRow>)> {
+    let (title, rows) = crate::app::picker_rows(state)?;
+    let rows = rows
+        .into_iter()
+        .map(|(value, current)| PickerRow { value, current })
+        .collect();
+    Some((title, rows))
 }
 
 /// What a surface tells the session about what it showed. These are not
@@ -207,6 +290,21 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
         Intent::ToggleProjectFilter => {
             state.show_all_projects = !state.show_all_projects;
             Ok(())
+        }
+        Intent::CloseDialog { id } => {
+            match dialog_named(state, &id)? {
+                Dialog::Scope => state.scope_window_open = false,
+                Dialog::Help => {
+                    state.help_scroll = 0;
+                    state.close_modal();
+                }
+                Dialog::Intro | Dialog::Provider | Dialog::Model => state.close_modal(),
+            }
+            Ok(())
+        }
+        Intent::ChooseInDialog { id, value } => {
+            dialog_named(state, &id)?;
+            crate::app::choose_in_picker(state, &value)
         }
     }
 }
@@ -761,6 +859,205 @@ mod tests {
         assert_eq!(state.open_section, None);
         open(&mut state, None);
         assert_eq!(state.open_section, None, "closing nothing is fine");
+    }
+
+    fn close(state: &mut AppState, id: &str) -> Result<(), Refused> {
+        apply(state, Intent::CloseDialog { id: id.into() })
+    }
+
+    #[test]
+    fn a_dialog_is_closed_by_its_name_and_only_while_it_is_the_one_open() {
+        use crate::state::ModalState;
+        let mut state = state(Capabilities::terminal());
+        assert_eq!(open_dialog(&state), None);
+        assert_eq!(
+            close(&mut state, "help"),
+            Err(Refused::Stale),
+            "nothing is open"
+        );
+
+        state.modal = ModalState::Help;
+        state.help_scroll = 7;
+        assert_eq!(open_dialog(&state), Some(Dialog::Help));
+        assert_eq!(
+            close(&mut state, "intro"),
+            Err(Refused::Stale),
+            "a close meant for another dialog"
+        );
+        assert!(matches!(state.modal, ModalState::Help), "still open");
+        assert_eq!(close(&mut state, "help"), Ok(()));
+        assert!(matches!(state.modal, ModalState::None));
+        assert_eq!(state.help_scroll, 0, "it opens at the top next time");
+        assert_eq!(
+            close(&mut state, "help"),
+            Err(Refused::Stale),
+            "closed once"
+        );
+
+        state.modal = ModalState::Intro {
+            selected: 2,
+            expanded: true,
+        };
+        assert_eq!(open_dialog(&state), Some(Dialog::Intro));
+        assert_eq!(close(&mut state, "intro"), Ok(()));
+        assert_eq!(open_dialog(&state), None);
+    }
+
+    #[test]
+    fn the_scope_window_is_a_dialog_shown_after_one_that_takes_the_screen() {
+        use crate::state::ModalState;
+        let mut state = state(Capabilities::terminal());
+        state.scope_window_open = true;
+        assert_eq!(open_dialog(&state), Some(Dialog::Scope));
+
+        state.modal = ModalState::Help;
+        assert_eq!(open_dialog(&state), Some(Dialog::Help), "one at a time");
+        assert_eq!(close(&mut state, "scope"), Err(Refused::Stale));
+        assert_eq!(close(&mut state, "help"), Ok(()));
+        assert!(state.scope_window_open, "closing one leaves the other");
+
+        assert_eq!(open_dialog(&state), Some(Dialog::Scope));
+        assert_eq!(close(&mut state, "scope"), Ok(()));
+        assert!(!state.scope_window_open);
+        assert_eq!(open_dialog(&state), None);
+    }
+
+    fn choose(state: &mut AppState, id: &str, value: &str) -> Result<(), Refused> {
+        apply(
+            state,
+            Intent::ChooseInDialog {
+                id: id.into(),
+                value: value.into(),
+            },
+        )
+    }
+
+    fn with_two_providers(mut state: AppState) -> AppState {
+        use ahma_llm_monitor::LocalProvider;
+        state.available_providers = vec![
+            LocalProvider {
+                name: "ollama".into(),
+                base_url: "http://127.0.0.1:11434".into(),
+                models: vec!["llama3".into(), "qwen".into()],
+            },
+            LocalProvider {
+                name: "lmstudio".into(),
+                base_url: "http://127.0.0.1:1234".into(),
+                models: vec!["phi".into()],
+            },
+        ];
+        state.current_provider_url = Some("http://127.0.0.1:11434".into());
+        state.llm_selection = Some(crate::state::LlmSelection::named("ollama", "llama3"));
+        state
+    }
+
+    #[test]
+    fn a_model_is_chosen_by_naming_its_row() {
+        use crate::state::ModalState;
+        let mut state = with_two_providers(state(Capabilities::terminal()));
+        crate::app::submit_text(&mut state, "/model".into());
+        assert_eq!(open_dialog(&state), Some(Dialog::Model));
+        let (title, rows) = open_picker(&state).expect("a picker");
+        assert_eq!(title, "Select model");
+        let shown: Vec<_> = rows.iter().map(|r| (r.value.as_str(), r.current)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("ollama / llama3", true),
+                ("ollama / qwen", false),
+                ("lmstudio / phi", false),
+            ],
+            "every row, and the one in use is marked"
+        );
+
+        assert_eq!(
+            choose(&mut state, "provider", "lmstudio / phi"),
+            Err(Refused::Stale),
+            "meant for another dialog"
+        );
+        assert_eq!(
+            choose(&mut state, "model", "lmstudio / gpt-9"),
+            Err(Refused::NotOffered),
+            "not a row of this list"
+        );
+        assert!(
+            matches!(state.modal, ModalState::ModelPicker(_)),
+            "still open"
+        );
+        assert_eq!(state.selected_model(), "llama3", "and nothing changed");
+
+        assert_eq!(choose(&mut state, "model", "lmstudio / phi"), Ok(()));
+        assert_eq!(state.selected_model(), "phi");
+        assert_eq!(
+            state.current_provider_url.as_deref(),
+            Some("http://127.0.0.1:1234")
+        );
+        assert_eq!(open_dialog(&state), None, "choosing closes it");
+        assert_eq!(
+            choose(&mut state, "model", "ollama / qwen"),
+            Err(Refused::Stale),
+            "chosen once"
+        );
+    }
+
+    #[test]
+    fn a_provider_is_chosen_by_naming_its_row_and_a_picker_can_be_closed_instead() {
+        let mut state = with_two_providers(state(Capabilities::terminal()));
+        crate::app::submit_text(&mut state, "/provider".into());
+        assert_eq!(open_dialog(&state), Some(Dialog::Provider));
+        let (title, rows) = open_picker(&state).expect("a picker");
+        assert_eq!(title, "Select provider");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].value.starts_with("ollama  http://127.0.0.1:11434"));
+        assert_eq!(
+            rows.iter().map(|r| r.current).collect::<Vec<_>>(),
+            [true, false]
+        );
+
+        assert_eq!(close(&mut state, "provider"), Ok(()));
+        assert_eq!(open_dialog(&state), None);
+        assert_eq!(
+            state.current_provider_url.as_deref(),
+            Some("http://127.0.0.1:11434"),
+            "closing chooses nothing"
+        );
+
+        crate::app::submit_text(&mut state, "/provider".into());
+        let (_, rows) = open_picker(&state).unwrap();
+        let lmstudio = rows[1].value.clone();
+        assert_eq!(choose(&mut state, "provider", &lmstudio), Ok(()));
+        assert_eq!(
+            state.current_provider_url.as_deref(),
+            Some("http://127.0.0.1:1234")
+        );
+        assert_eq!(open_dialog(&state), None);
+    }
+
+    #[test]
+    fn a_dialog_that_only_informs_has_nothing_to_choose() {
+        use crate::state::ModalState;
+        let mut state = state(Capabilities::terminal());
+        state.modal = ModalState::Help;
+        assert_eq!(open_picker(&state), None);
+        assert_eq!(
+            choose(&mut state, "help", "/model"),
+            Err(Refused::NotOffered)
+        );
+        assert!(matches!(state.modal, ModalState::Help));
+    }
+
+    /// The terminal has overlays only it draws. A surface that draws dialogs
+    /// from data is told of none, and cannot close one by guessing a name.
+    #[test]
+    fn an_overlay_only_the_terminal_draws_is_not_a_dialog() {
+        use crate::state::ModalState;
+        let mut state = state(Capabilities::terminal());
+        state.modal = ModalState::LogFiles { selected: 0 };
+        assert_eq!(open_dialog(&state), None);
+        for id in ["help", "intro", "scope", "log-files", ""] {
+            assert_eq!(close(&mut state, id), Err(Refused::Stale), "{id:?}");
+        }
+        assert!(matches!(state.modal, ModalState::LogFiles { .. }));
     }
 
     #[test]

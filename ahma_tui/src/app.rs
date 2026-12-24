@@ -618,6 +618,69 @@ fn submit_model_picker(picker: crate::state::PickerState, state: &mut crate::sta
     }
 }
 
+/// The provider or model picker that is open, for a surface that draws it from
+/// data: its title, and each row with whether it is the one in use. Every
+/// row, whatever a terminal's filter narrowed it to.
+pub(crate) fn picker_rows(state: &crate::state::AppState) -> Option<(String, Vec<(String, bool)>)> {
+    use crate::state::ModalState;
+    match &state.modal {
+        ModalState::ProviderPicker(picker) => {
+            let row = current_provider_row(state);
+            Some(rows_of(picker, |item| {
+                row.as_deref().is_some_and(|row| {
+                    item.strip_prefix(row)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                })
+            }))
+        }
+        ModalState::ModelPicker(picker) => {
+            let row = current_model_row(state);
+            let model = state.selected_model();
+            // A bare model name is a row of the provider in use.
+            Some(rows_of(picker, |item| {
+                row.as_deref() == Some(item) || (!model.is_empty() && item == model)
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// A picker's title and its rows, each with whether `current` says it is in use.
+fn rows_of(
+    picker: &crate::state::PickerState,
+    current: impl Fn(&str) -> bool,
+) -> (String, Vec<(String, bool)>) {
+    let rows = picker
+        .items
+        .iter()
+        .map(|item| (item.clone(), current(item)))
+        .collect();
+    (picker.title.clone(), rows)
+}
+
+/// Choose the row `value` of the provider or model picker that is open, for a
+/// surface that names a row instead of moving a highlight to it. A row that is
+/// not in the list is refused, so nothing a surface sends becomes a provider
+/// or a model the picker did not offer.
+pub(crate) fn choose_in_picker(
+    state: &mut crate::state::AppState,
+    value: &str,
+) -> Result<(), crate::controller::Refused> {
+    use crate::controller::Refused;
+    use crate::state::ModalState;
+    let (ModalState::ProviderPicker(picker) | ModalState::ModelPicker(picker)) = &mut state.modal
+    else {
+        return Err(Refused::NotOffered);
+    };
+    let Some(index) = picker.items.iter().position(|item| item == value) else {
+        return Err(Refused::NotOffered);
+    };
+    picker.filter.clear();
+    picker.selected = index;
+    submit_active_picker(state);
+    Ok(())
+}
+
 fn close_active_pickers(state: &mut crate::state::AppState) {
     if matches!(
         state.modal,
@@ -4927,17 +4990,29 @@ fn open_provider_picker(state: &mut crate::state::AppState) {
     }
 
     let mut picker = PickerState::new("Select provider", items);
-    if let Some(current_url) = &state.current_provider_url
-        && let Some(p) = state
-            .available_providers
-            .iter()
-            .find(|p| p.base_url == *current_url)
-    {
-        // Rows carry a trailing ` · num_ctx …` annotation, so match by the
-        // stable `name  base_url` prefix.
-        picker.select_prefix(&format!("{}  {}", p.name, p.base_url));
+    if let Some(row) = current_provider_row(state) {
+        picker.select_prefix(&row);
     }
     state.modal = crate::state::ModalState::ProviderPicker(picker);
+}
+
+/// How the provider picker's row for the provider in use begins. Rows carry a
+/// trailing ` · num_ctx …` annotation, so a row is matched by this stable
+/// `name  base_url` start.
+fn current_provider_row(state: &crate::state::AppState) -> Option<String> {
+    let url = state.current_provider_url.as_ref()?;
+    let provider = state
+        .available_providers
+        .iter()
+        .find(|p| p.base_url == *url)?;
+    Some(format!("{}  {}", provider.name, provider.base_url))
+}
+
+/// The model picker's `provider / model` row for the model in use.
+fn current_model_row(state: &crate::state::AppState) -> Option<String> {
+    let model = state.selected_model();
+    let provider = selected_provider_label(state);
+    (!model.is_empty() && !provider.is_empty()).then(|| format!("{provider} / {model}"))
 }
 
 /// Kick off an async model-list refresh and let the user know it's in
@@ -4996,11 +5071,8 @@ fn open_model_picker(state: &mut crate::state::AppState) {
     }
 
     let mut picker = PickerState::new("Select model", items);
-    let selected_model = state.selected_model();
-    let selected_provider = selected_provider_label(state);
-    if !selected_model.is_empty() && !selected_provider.is_empty() {
-        let exact = format!("{selected_provider} / {selected_model}");
-        picker.select_exact(&exact);
+    if let Some(row) = current_model_row(state) {
+        picker.select_exact(&row);
     }
     state.modal = crate::state::ModalState::ModelPicker(picker);
 }
@@ -5250,7 +5322,17 @@ fn save_session(state: &mut crate::state::AppState) {
 
     // Also record the selection globally so the MCP sub-agent (and the next
     // session, in any directory) can reuse the model the user last chose.
-    persist_selected_model_to_settings(&provider, &model, &state.current_provider_url);
+    if model_choice_is_saved_to_settings(&state.caps) {
+        persist_selected_model_to_settings(&provider, &model, &state.current_provider_url);
+    }
+}
+
+/// Whether choosing a model also writes it to `~/.ahma/settings.toml`. Only
+/// for a session that may give answers which outlive it: a browser session
+/// changes no setting (SPEC R-GUI.9), so a model chosen there is used in this
+/// workspace and the user's settings stay as they were.
+fn model_choice_is_saved_to_settings(caps: &crate::state::Capabilities) -> bool {
+    caps.persistent_answers
 }
 
 /// Persist the most-recently-selected provider/model to `~/.ahma/settings.toml`
@@ -8158,6 +8240,18 @@ mod tests {
         let status = |id| state.windows.iter().find(|w| w.id == id).unwrap().status;
         assert_eq!(status(first), WindowStatus::Error);
         assert_eq!(status(second), WindowStatus::Cancelled);
+    }
+
+    /// SPEC R-GUI.9: a browser session changes no setting, and choosing a
+    /// model is no exception.
+    #[test]
+    fn only_a_session_that_may_save_answers_writes_a_model_choice_to_settings() {
+        assert!(super::model_choice_is_saved_to_settings(
+            &crate::state::Capabilities::terminal()
+        ));
+        assert!(!super::model_choice_is_saved_to_settings(
+            &restricted_state().caps
+        ));
     }
 
     fn restricted_state() -> AppState {
