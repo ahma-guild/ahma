@@ -651,6 +651,33 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// The `/` menu: every command the TUI advertises, and for each one this
+/// session does not run, why (SPEC R-GUI.9).
+///
+/// It is the TUI's one list (`SLASH_COMMANDS`), so the page cannot advertise a
+/// command the parser does not have. A refused command is listed with its
+/// reason, never left out: a menu that hides `/settings` teaches nobody that
+/// settings exist or where they are changed. What the menu shows decides
+/// nothing; the controller refuses the text wherever it came from.
+pub fn commands(state: &AppState) -> Commands {
+    let items = ahma_tui::state::SLASH_COMMANDS
+        .iter()
+        .map(|(command, about)| Command {
+            command: (*command).to_string(),
+            about: (*about).to_string(),
+            refused: (!state.caps.allows_command(command)).then(|| {
+                let why = state
+                    .caps
+                    .refusal(command)
+                    .map_or("Run it in `ahma tui`.", |r| r.why);
+                // The reason is Markdown for the chat; here it is a line of text.
+                clean(&why.replace('`', ""))
+            }),
+        })
+        .collect();
+    Commands { items }
+}
+
 /// Every region.
 pub fn view(state: &AppState, rev: u64) -> View {
     View {
@@ -661,6 +688,7 @@ pub fn view(state: &AppState, rev: u64) -> View {
         chat: Some(chat(state)),
         log: Some(log(state)),
         gates: Some(gates(state)),
+        commands: Some(commands(state)),
     }
 }
 
@@ -672,6 +700,57 @@ mod tests {
 
     fn state() -> AppState {
         AppState::new("http://127.0.0.1:9", "HTTP", true)
+    }
+
+    // ── commands ─────────────────────────────────────────────────────────────
+
+    /// The page's `/` menu is the TUI's own list, each entry saying whether it
+    /// runs in this session and, when it does not, why: nothing is hidden, so
+    /// the human learns a command exists and where it is done (SPEC R-GUI.9).
+    #[test]
+    fn commands_are_the_advertised_list_each_saying_whether_it_runs_here() {
+        let mut browser = state();
+        browser.caps = crate::policy::capabilities();
+        let menu = commands(&browser);
+
+        let advertised: Vec<&str> = ahma_tui::state::SLASH_COMMANDS
+            .iter()
+            .map(|(command, _)| *command)
+            .collect();
+        let listed: Vec<&str> = menu.items.iter().map(|c| c.command.as_str()).collect();
+        assert_eq!(
+            listed, advertised,
+            "every command, once, in the TUI's order"
+        );
+
+        let refused = |command: &str| {
+            menu.items
+                .iter()
+                .find(|c| c.command == command)
+                .unwrap_or_else(|| panic!("{command} is not listed"))
+                .refused
+                .clone()
+        };
+        for runs in ["/help", "/doctor", "/run <tool> {json}", "/export markdown"] {
+            assert_eq!(refused(runs), None, "{runs} runs in a browser session");
+        }
+        for (not_here, why) in [
+            ("/setup", "changes ahma's settings"),
+            ("/doctor fix <n>", "applies a change"),
+            ("/log file <path> [prompt]", "log monitor"),
+            ("/mcp list", "only reads"),
+            ("/mcp add http <url> [name]", "changes which MCP servers"),
+            ("/quit", "closing this tab"),
+        ] {
+            let said = refused(not_here).unwrap_or_else(|| panic!("{not_here} must be refused"));
+            assert!(said.contains(why), "{not_here}: {said}");
+            assert!(!said.contains('`'), "plain text, not Markdown: {said}");
+        }
+        assert!(menu.items.iter().all(|c| !c.about.is_empty()));
+
+        // A session that may run everything is told nothing is refused.
+        let everything = commands(&state());
+        assert!(everything.items.iter().all(|c| c.refused.is_none()));
     }
 
     // ── clean ────────────────────────────────────────────────────────────────

@@ -1,11 +1,15 @@
 // The conversation: a transcript, a quiet status line, and a box to type in.
 // Slash commands are just text; the server answers them (or says it cannot here).
+// Typing `/` lists them above the box, the ones this session does not run
+// included, each with why: the list is the server's, and choosing from it only
+// puts text in the box.
 
 import { send } from "../act.ts";
 import { el, reconcile, setHidden, setText } from "../dom.ts";
 import type { Keyed, Mounted } from "../dom.ts";
 import { renderBlocks } from "../md.ts";
-import type { Chat, Entry } from "../wire.ts";
+import { firstRunnable, matches, onKey, pick } from "../slash.ts";
+import type { Chat, Command, Entry } from "../wire.ts";
 
 const BOTTOM_SLACK_PX = 24;
 
@@ -103,17 +107,133 @@ function createEntry(first: Entry): Keyed<Entry> {
   }
 }
 
-export function mount(root: HTMLElement): Mounted<Chat | null> {
+/** The chat view also takes the command list, which arrives apart from the chat. */
+export interface ChatView extends Mounted<Chat | null> {
+  setCommands(items: readonly Command[]): void;
+}
+
+const MENU_ID = "slash-menu";
+const optionId = (i: number): string => `${MENU_ID}-${i}`;
+
+function option(item: Command, i: number, active: boolean): HTMLElement {
+  const refused = item.refused !== null;
+  const row = el(
+    "div",
+    {
+      class: refused ? "slash-item slash-refused" : "slash-item",
+      role: "option",
+      id: optionId(i),
+      "aria-selected": active,
+      "aria-disabled": refused,
+      "data-index": i,
+    },
+    el("span", { class: "slash-cmd mono" }, item.command),
+    el("span", { class: "slash-about" }, item.about),
+  );
+  if (item.refused !== null) row.appendChild(el("span", { class: "slash-why" }, `Not here: ${item.refused}`));
+  return row;
+}
+
+export function mount(root: HTMLElement): ChatView {
   const target = el("span", { class: "chat-target quiet mono" });
   const transcript = el("div", { class: "transcript", role: "log", "aria-live": "off", tabindex: 0, "aria-label": "Conversation" });
   const empty = el("p", { class: "empty" }, "Nothing said yet. Ask something below, or type / for commands.");
   const status = el("div", { class: "chat-status quiet", role: "status" });
   const stop = el("button", { type: "button", class: "btn btn-small" }, "Stop");
-  const input = el("textarea", { class: "input chat-input", rows: 2, placeholder: "Message — Enter sends, Shift+Enter for a new line", "aria-label": "Message" });
+  const input = el("textarea", {
+    class: "input chat-input",
+    rows: 2,
+    placeholder: "Message, or / for commands — Enter sends, Shift+Enter for a new line",
+    "aria-label": "Message",
+    "aria-controls": MENU_ID,
+    "aria-expanded": false,
+    "aria-autocomplete": "list",
+  });
   const sendButton = el("button", { type: "button", class: "btn btn-primary" }, "Send");
+  const menu = el("div", { class: "slash-menu", role: "listbox", id: MENU_ID, "aria-label": "Commands" });
+  menu.hidden = true;
   const entries = new Map<string, Keyed<Entry>>();
   let stick = true;
   let sending = false;
+  let commands: readonly Command[] = [];
+  /** What the menu lists now; empty when it is closed. */
+  let offered: Command[] = [];
+  let active = 0;
+  /** Esc closed the menu for this text; typing opens it again. */
+  let dismissedFor: string | null = null;
+
+  function drawMenu(): void {
+    const open = offered.length > 0;
+    setHidden(menu, !open);
+    input.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      menu.replaceChildren();
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    menu.replaceChildren(...offered.map((item, i) => option(item, i, i === active)));
+    input.setAttribute("aria-activedescendant", optionId(active));
+    menu.children[active]?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Re-read the box: what it holds decides whether the menu is open and on what. */
+  function refreshMenu(): void {
+    const text = input.value;
+    const next = text === dismissedFor ? [] : matches(commands, text);
+    if (text !== dismissedFor) dismissedFor = null;
+    const same = next.length === offered.length && next.every((item, i) => item === offered[i]);
+    offered = next;
+    if (!same) active = firstRunnable(offered);
+    drawMenu();
+  }
+
+  /** Put the chosen command in the box. False when choosing changes nothing. */
+  function choose(i: number): boolean {
+    const item = offered[i];
+    if (item === undefined) return false;
+    const next = pick(item, input.value);
+    if (next === null) return false;
+    input.value = next;
+    input.setSelectionRange(next.length, next.length);
+    refreshMenu();
+    return true;
+  }
+
+  /** A key the open menu takes for itself. False: the box handles it as usual. */
+  function menuKey(event: KeyboardEvent): boolean {
+    if (event.isComposing) return false;
+    const action = onKey(event.key, event.shiftKey, offered, active, input.value);
+    switch (action.do) {
+      case "pass":
+        return false;
+      case "move":
+        active = action.active;
+        drawMenu();
+        return true;
+      case "dismiss":
+        dismissedFor = input.value;
+        refreshMenu();
+        return true;
+      case "complete":
+        return choose(active);
+    }
+  }
+
+  input.addEventListener("input", refreshMenu);
+  input.addEventListener("blur", () => {
+    offered = [];
+    drawMenu();
+  });
+  input.addEventListener("focus", refreshMenu);
+  // mousedown, not click: the box must keep focus, or its blur closes the menu first.
+  menu.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-index]") : null;
+    if (row === null) return;
+    const i = Number(row.dataset["index"]);
+    active = i;
+    if (!choose(i)) drawMenu();
+  });
 
   transcript.addEventListener("scroll", () => {
     stick = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < BOTTOM_SLACK_PX;
@@ -128,6 +248,7 @@ export function mount(root: HTMLElement): Mounted<Chat | null> {
       if (await send({ type: "submit", text })) {
         input.value = "";
         stick = true;
+        refreshMenu();
       }
     } finally {
       sending = false;
@@ -135,6 +256,10 @@ export function mount(root: HTMLElement): Mounted<Chat | null> {
   }
   sendButton.addEventListener("click", () => void submit());
   input.addEventListener("keydown", (event) => {
+    if (menuKey(event)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       void submit();
@@ -148,7 +273,7 @@ export function mount(root: HTMLElement): Mounted<Chat | null> {
       el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Chat"), target),
       el("div", { class: "transcript-wrap" }, transcript, empty),
       el("div", { class: "chat-bar" }, status, stop),
-      el("div", { class: "composer" }, input, sendButton),
+      el("div", { class: "composer-wrap" }, menu, el("div", { class: "composer" }, input, sendButton)),
     ),
   );
   const list = el("div", { class: "entries" });
@@ -165,6 +290,10 @@ export function mount(root: HTMLElement): Mounted<Chat | null> {
       setText(status, turn === null ? "" : `${turn.phase.replaceAll("-", " ")}${turn.tool === null ? "" : ` · ${turn.tool}`}`);
       setHidden(stop, turn === null);
       if (keepBottom) transcript.scrollTop = transcript.scrollHeight;
+    },
+    setCommands(items) {
+      commands = items;
+      if (document.activeElement === input) refreshMenu();
     },
   };
 }

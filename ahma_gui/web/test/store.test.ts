@@ -90,3 +90,13 @@ test("the reducer does not mutate its input", () => {
   assert.equal(JSON.stringify(before), snapshot);
   assert.equal(initialState.header, null);
 });
+
+test("the command list is a region of its own, kept while the chat changes", () => {
+  const items = [{ command: "/help", about: "show keyboard reference", refused: null }];
+  const first = reduce(initialState, { protocol: 1, rev: 1, commands: { items }, chat: chat([1]) });
+  assert.deepEqual(first.commands, { items });
+  assert.ok(changedRegions(initialState, first).includes("commands"));
+  const next = reduce(first, { protocol: 1, rev: 2, chat: chat([1, 2]) });
+  assert.equal(next.commands, first.commands, "a streaming reply does not resend the menu");
+  assert.deepEqual(changedRegions(first, next), ["chat"]);
+});

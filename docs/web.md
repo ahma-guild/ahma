@@ -73,8 +73,11 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   each naming the `ahma permissions grant open-url … --workspace '<repo>'` or `--all-repos` line
   that gives it ([open-links.md](open-links.md)).
 
-Slash commands typed into the chat are the ones the controller allows a browser (see below);
-the terminal UI is where settings, setup and the doctor are used.
+Type `/` in the message box to list the slash commands. Typing narrows the list, ↑ and ↓
+move, Enter or Tab puts the highlighted command in the box, and Esc closes the list. Every
+command the terminal UI has is listed; one a browser session does not run (see below) is shown
+greyed, with why and where to run it instead, so the list also tells you what exists. The
+terminal UI is where settings, setup and the doctor's fixes are used.
 
 ## What it will not do
 
