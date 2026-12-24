@@ -53,6 +53,16 @@ Criteria specified in §3 or in the root SPEC are cited by id, not restated.
   placeholders in a command's label (`[question]`, `<url>`) are never matched: they describe
   arguments, and `/q` once highlighted `/doctor [question]` above `/quit`. The highlight
   returns to the top whenever the query changes.
+- **The command navigator never runs a placeholder.** A row's label shows its arguments as
+  placeholders: `<name>` must be given, `[search]` and `{json}` may be left out. They tell the
+  reader what to type and are never sent as the command. Enter on a row whose arguments are
+  all optional runs it by its name (`/settings [search]` runs `/settings`). Enter on a row
+  that needs an argument runs nothing: the name goes in the input with a space after it, and
+  the row stays first in the list as the reminder of what to type. Enter once ran the label
+  as it stood, so `/agent save <name>` saved a profile called `<name>` and
+  `/mcp add http <url> [name]` stored a server whose URL was `<url>`. Tab does the same
+  completion without running anything, and arguments typed after a command's name are run
+  as typed.
 - **Approval gates (root R-WEB.6, R-WEB.6.3, R-PERM.7.1, R-PERM.3.8, R-PERM.3.10, R-PERM.10(e), R-LINK.6)**: the TUI
   renders and resolves chat tool approval (`y`/`n`), sandbox scope grants and web egress; all
   three deny on Enter/Esc. A denied operation is selectable and `a` re-raises its grant
