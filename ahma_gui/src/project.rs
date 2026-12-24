@@ -688,6 +688,170 @@ pub fn commands(state: &AppState) -> Commands {
     Commands { items, categories }
 }
 
+/// The most of a tool's description a list shows.
+const TOOL_ABOUT_CHARS: usize = 200;
+
+/// The Tools panel (SPEC R-GUI.13): ahma's own tools, then each configured
+/// external MCP server with what was found on it.
+///
+/// Everything here is already in memory. This runs on every flush, so it reads
+/// no file and asks no server: the servers, and what each offers, are what
+/// this session learned when it started. A browser session cannot ask again
+/// (`/mcp refresh` starts programs, SPEC R-GUI.9), and a terminal's refresh is
+/// another session's.
+pub fn tools(state: &AppState) -> Tools {
+    use ahma_tui::mcp_connections::McpServerKind;
+    let servers = &state.mcp_connections.servers;
+    // The session holds one list: ahma's own tools, and each server's under
+    // `server::tool`, the name it is called by.
+    let prefixes: Vec<String> = servers.iter().map(|s| format!("{}::", s.name)).collect();
+    let of_server = |name: &str| prefixes.iter().position(|p| name.starts_with(p.as_str()));
+
+    let mut own = Vec::new();
+    let mut found: Vec<Vec<Tool>> = vec![Vec::new(); servers.len()];
+    for t in &state.tools_list {
+        let tool = Tool {
+            name: clean(&t.name),
+            about: t.description.as_deref().and_then(tool_about),
+        };
+        match of_server(&t.name) {
+            Some(i) => found[i].push(tool),
+            None => own.push(tool),
+        }
+    }
+
+    let on_servers = servers.iter().filter(|s| s.enabled).count();
+    let summary = format!(
+        "ahma's tools {} · {} · {}",
+        if state.mcp_enabled { "on" } else { "off" },
+        counted(own.len()),
+        match servers.len() {
+            0 => "no MCP servers".to_string(),
+            n => format!("{on_servers} of {n} MCP servers on"),
+        }
+    );
+
+    let mut groups = vec![ToolGroup {
+        key: "ahma".to_string(),
+        title: "ahma".to_string(),
+        on: state.mcp_enabled,
+        reached: "built in".to_string(),
+        status: group_status(state.mcp_enabled, own.len()),
+        tools: own,
+    }];
+    for (server, tools) in servers.iter().zip(found) {
+        groups.push(ToolGroup {
+            key: format!("server:{}", clean(&server.name)),
+            title: clean(&server.name),
+            on: server.enabled,
+            reached: match &server.kind {
+                McpServerKind::Http { url } => origin_of(url).unwrap_or_else(|| "HTTP".to_string()),
+                McpServerKind::Stdio { command, .. } => match program_of(command) {
+                    Some(name) => format!("program {name}"),
+                    None => "a program".to_string(),
+                },
+            },
+            status: group_status(server.enabled, tools.len()),
+            tools,
+        });
+    }
+    Tools { summary, groups }
+}
+
+fn counted(tools: usize) -> String {
+    match tools {
+        0 => "no tools found yet".to_string(),
+        1 => "1 tool".to_string(),
+        n => format!("{n} tools"),
+    }
+}
+
+fn group_status(on: bool, tools: usize) -> String {
+    match (on, tools) {
+        (true, n) => counted(n),
+        (false, 0) => "off".to_string(),
+        (false, n) => format!("off · {}", counted(n)),
+    }
+}
+
+/// A description's first line, at a length a list can show; `None` when it
+/// says nothing.
+fn tool_about(description: &str) -> Option<String> {
+    let line = description.trim().lines().next()?.trim();
+    (!line.is_empty()).then(|| truncate(&clean(line), TOOL_ABOUT_CHARS))
+}
+
+/// The scheme and host of an HTTP server's address, and its port if it names
+/// one: the part that cannot hold a credential (SPEC R-GUI.13).
+///
+/// `None` unless the address is plainly `scheme://[user@]host[:port]` and then
+/// a path with no `@` in it. A password with a `/` in it ends the host early,
+/// so that what reads as the host is the user name and the start of the
+/// password; the `@` left behind in the "path" is the only sign of it, and
+/// guessing would show one.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, after) = rest.split_at(end);
+    if after.contains('@') {
+        return None;
+    }
+    // What is before the last `@` is a user name and perhaps a password.
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = match authority.strip_prefix('[') {
+        // An IPv6 literal: `[::1]` or `[::1]:9000`.
+        Some(v6) => {
+            let (inside, after) = v6.split_once(']')?;
+            let ok = !inside.is_empty()
+                && inside.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+                && (after.is_empty() || after.starts_with(':'));
+            (ok.then(|| format!("[{inside}]"))?, after.strip_prefix(':'))
+        }
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            let ok = !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            (ok.then(|| host.to_ascii_lowercase())?, port)
+        }
+    };
+    match port {
+        None => Some(format!("{scheme}://{host}")),
+        Some(p) if !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()) => {
+            Some(format!("{scheme}://{host}:{p}"))
+        }
+        Some(_) => None,
+    }
+}
+
+/// The file name of a stdio server's program. Its command is one path and is
+/// started as one, its arguments kept apart, so the name is what follows the
+/// last separator, whatever spaces the directories before it have (`Application
+/// Support`, a Windows user's name).
+///
+/// A command line written into that field cannot start, and an argument in it
+/// is where a key is put. So a command that reads as a line (an option, an
+/// assignment, or a space left in its last part) is not named at all.
+fn program_of(command: &str) -> Option<String> {
+    let command = command.trim();
+    let name = command.rsplit(['/', '\\']).next()?;
+    let reads_as_a_line = command.contains('=')
+        || command
+            .split_whitespace()
+            .skip(1)
+            .any(|w| w.starts_with('-'))
+        || name.contains(char::is_whitespace);
+    (!name.is_empty() && !reads_as_a_line).then(|| clean(name))
+}
+
 /// The dialog a command opened, as data the page draws (SPEC R-GUI.9): the
 /// page's own help and tour, what the sandbox allows, or a picker's rows.
 pub fn dialog(state: &AppState) -> Dialogs {
@@ -853,6 +1017,7 @@ pub fn view(state: &AppState, rev: u64) -> View {
         gates: Some(gates(state)),
         commands: Some(commands(state)),
         dialog: Some(dialog(state)),
+        tools: Some(tools(state)),
     }
 }
 
@@ -860,6 +1025,7 @@ pub fn view(state: &AppState, rev: u64) -> View {
 mod tests {
     use super::*;
     use ahma_common::scope_grant::{GrantReason, ScopeGrantRequest};
+    use ahma_tui::mcp_connections::{McpServerConfig, McpServerKind};
     use ahma_tui::state::{Capabilities, ScopeGrantGate};
 
     fn state() -> AppState {
@@ -1073,7 +1239,8 @@ mod tests {
             ("/setup", "changes ahma's settings"),
             ("/doctor fix <n>", "applies a change"),
             ("/log file <path> [prompt]", "log monitor"),
-            ("/mcp list", "only reads"),
+            ("/mcp list", "Tools panel"),
+            ("/agent list", "only reads"),
             ("/mcp add http <url> [name]", "changes which MCP servers"),
             ("/quit", "closing this tab"),
         ] {
@@ -1116,6 +1283,282 @@ mod tests {
             (help.title.as_str(), help.category.as_str()),
             ("Keyboard reference", "Help")
         );
+    }
+
+    // ── tools ────────────────────────────────────────────────────────────────
+
+    fn tool(name: &str, about: Option<&str>) -> ahma_tui::mcp_connections::ToolInfo {
+        ahma_tui::mcp_connections::ToolInfo {
+            name: name.to_string(),
+            description: about.map(str::to_string),
+            input_schema: serde_json::json!({}),
+        }
+    }
+
+    fn server(name: &str, enabled: bool, kind: McpServerKind) -> McpServerConfig {
+        McpServerConfig {
+            name: name.to_string(),
+            enabled,
+            kind,
+        }
+    }
+
+    fn http(url: &str) -> McpServerKind {
+        McpServerKind::Http {
+            url: url.to_string(),
+        }
+    }
+
+    /// ahma's own tools, one HTTP server with a tool found on it, one stdio
+    /// server not asked yet, and one server turned off.
+    fn state_with_servers() -> AppState {
+        let mut s = state();
+        s.mcp_connections.servers = vec![
+            server(
+                "search",
+                true,
+                http("https://me:hunter2@mcp.example.com:8443/v1/sse?token=abc123#frag"),
+            ),
+            server(
+                "local",
+                true,
+                McpServerKind::Stdio {
+                    command: "/opt/tools/bin/npx".to_string(),
+                    args: vec![
+                        "-y".to_string(),
+                        "@acme/server".to_string(),
+                        "--api-key=sk-live-999".to_string(),
+                    ],
+                },
+            ),
+            server("idle", false, http("http://127.0.0.1:7000/mcp")),
+        ];
+        s.mcp_connections.tools_by_server.clear();
+        s.mcp_connections.tools_by_server.insert(
+            "search".to_string(),
+            vec![tool("web", Some("Search the web."))],
+        );
+        // As the session holds them: ahma's own, and each server's under its name.
+        s.tools_list = vec![
+            tool("await", Some("Wait for an operation.")),
+            tool("run_terminal_command", Some("Run a command.")),
+            tool("search::web", Some("Search the web.")),
+        ];
+        s
+    }
+
+    fn names(group: &ToolGroup) -> Vec<&str> {
+        group.tools.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// MCP is most of what ahma can do, and the page did not show it. The
+    /// panel lists ahma's own tools first, then each configured server in the
+    /// order ahma holds them, a server with nothing found on it included: a
+    /// server that is configured and silent is exactly what someone looks for.
+    #[test]
+    fn the_tools_panel_lists_ahmas_own_tools_and_then_each_server() {
+        let panel = tools(&state_with_servers());
+        let titles: Vec<&str> = panel.groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["ahma", "search", "local", "idle"]);
+
+        let [ahma, search, local, idle] = &panel.groups[..] else {
+            panic!("four groups")
+        };
+        assert_eq!(names(ahma), ["await", "run_terminal_command"]);
+        assert_eq!(ahma.reached, "built in");
+        // A server's tool is named as it is called: `/run search::web {}`.
+        assert_eq!(names(search), ["search::web"]);
+        assert!(local.tools.is_empty() && idle.tools.is_empty());
+        assert_eq!(
+            [ahma.on, search.on, local.on, idle.on],
+            [true, true, true, false]
+        );
+        // What each group says for itself, and the panel in one line when it
+        // is closed: the page writes neither.
+        let said: Vec<&str> = panel.groups.iter().map(|g| g.status.as_str()).collect();
+        assert_eq!(said, ["2 tools", "1 tool", "no tools found yet", "off"]);
+        // The count is of ahma's own tools, as its group says: not the
+        // servers' with them.
+        assert_eq!(
+            panel.summary,
+            "ahma's tools on · 2 tools · 2 of 3 MCP servers on"
+        );
+
+        // Each group has a key of its own, a server called "ahma" included.
+        let mut keys: Vec<&str> = panel.groups.iter().map(|g| g.key.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 4);
+        let mut named_ahma = state_with_servers();
+        named_ahma.mcp_connections.servers[0].name = "ahma".to_string();
+        let panel = tools(&named_ahma);
+        assert_ne!(panel.groups[0].key, panel.groups[1].key);
+        // A server's name is its owner's text, in its key as in its title.
+        named_ahma.mcp_connections.servers[0].name = "a\u{202E}b".to_string();
+        assert_eq!(tools(&named_ahma).groups[1].key, "server:a\\u{202E}b");
+    }
+
+    /// `/mcp off` stops the model being given ahma's tools. The panel says so
+    /// on ahma's own group; a server's switch is its own.
+    #[test]
+    fn the_tools_panel_says_whether_the_model_is_given_ahmas_tools() {
+        let mut s = state_with_servers();
+        s.mcp_enabled = false;
+        let panel = tools(&s);
+        assert!(!panel.groups[0].on);
+        assert!(panel.groups[1].on, "a server keeps its own switch");
+        assert_eq!(panel.groups[0].status, "off · 2 tools");
+        assert!(
+            panel.summary.starts_with("ahma's tools off · "),
+            "{}",
+            panel.summary
+        );
+
+        // No server configured: the line does not count none of none.
+        let mut alone = state();
+        alone.mcp_connections.servers.clear();
+        alone.tools_list = vec![tool("await", None)];
+        assert_eq!(
+            tools(&alone).summary,
+            "ahma's tools on · 1 tool · no MCP servers"
+        );
+        alone.tools_list.clear();
+        assert_eq!(
+            tools(&alone).summary,
+            "ahma's tools on · no tools found yet · no MCP servers"
+        );
+        assert_eq!(names(&panel.groups[0]), ["await", "run_terminal_command"]);
+    }
+
+    /// A server's configuration is where its credential is: a key among a
+    /// stdio server's arguments, a token in a URL's path, query or user name
+    /// (SPEC R-GUI.13). The page is told the scheme and host, or the program's
+    /// file name, and nothing else of either.
+    #[test]
+    fn a_servers_address_and_command_line_do_not_reach_the_page() {
+        let panel = tools(&state_with_servers());
+        let reached: Vec<&str> = panel.groups.iter().map(|g| g.reached.as_str()).collect();
+        assert_eq!(
+            reached,
+            [
+                "built in",
+                "https://mcp.example.com:8443",
+                "program npx",
+                "http://127.0.0.1:7000"
+            ]
+        );
+        let sent = serde_json::to_string(&panel).unwrap();
+        // Made up for this test: none of these is a credential of anything.
+        for withheld in [
+            "hunter2",
+            "me:",
+            "abc123",
+            "token",
+            "v1/sse",
+            "frag",
+            "sk-live",
+            "api-key",
+            "@acme",
+            "/opt/tools",
+        ] {
+            assert!(!sent.contains(withheld), "{withheld} was sent: {sent}");
+        }
+    }
+
+    /// What cannot be read as scheme, host and port is not guessed at: a part
+    /// of an address shown by mistake is a credential shown by mistake.
+    #[test]
+    fn an_address_that_is_not_plainly_a_host_is_shown_as_its_kind_only() {
+        for (url, shown) in [
+            ("https://[::1]:9000/mcp", "https://[::1]:9000"),
+            ("http://[::1]/mcp", "http://[::1]"),
+            ("http://[::1]x:80/", "HTTP"),
+            ("http://[zz]/", "HTTP"),
+            ("https://host.example:/", "HTTP"),
+            ("https://host.example:123456/", "HTTP"),
+            ("ftp://host.example/", "HTTP"),
+            ("http://localhost/", "http://localhost"),
+            ("HTTPS://Example.COM", "https://example.com"),
+            // A password with a slash in it ends the host early; nothing
+            // before an `@` is trusted to be a host.
+            ("https://user:123/secret@host.example/mcp", "HTTP"),
+            ("https://host.example/a@b", "HTTP"),
+            ("https://u:p@host.example/a@b", "HTTP"),
+            ("https://u:p@ss@host.example/x", "https://host.example"),
+            ("https://key@host.example?x=1", "https://host.example"),
+            ("https://user:pw@", "HTTP"),
+            ("https://host.example:port/", "HTTP"),
+            ("https://ho st.example/", "HTTP"),
+            ("host.example/mcp", "HTTP"),
+            ("javascript:alert(1)", "HTTP"),
+            ("", "HTTP"),
+        ] {
+            let mut s = state();
+            s.mcp_connections.servers = vec![server("x", true, http(url))];
+            assert_eq!(tools(&s).groups[1].reached, shown, "{url:?}");
+        }
+        // A command is one path, started as one, so the program is what
+        // follows its last separator, whichever way the path is written and
+        // whatever spaces its directories have. A command line written there
+        // cannot start, and an argument in it can be a key: none of it is
+        // shown.
+        for (command, shown) in [
+            ("npx", "program npx"),
+            ("C:\\Tools\\uvx.exe", "program uvx.exe"),
+            (
+                "/Users/me/Library/Application Support/x/bin/server",
+                "program server",
+            ),
+            ("C:\\Users\\John Smith\\x.exe", "program x.exe"),
+            ("/usr/bin/env TOKEN=abc node", "a program"),
+            ("API_KEY=sk-1 node s.js", "a program"),
+            ("npx -y @acme/server", "a program"),
+            ("npx --api-key sk/live", "a program"),
+            ("mytool sk-live-999", "a program"),
+            ("  ", "a program"),
+            ("/", "a program"),
+        ] {
+            let mut s = state();
+            s.mcp_connections.servers = vec![server(
+                "x",
+                true,
+                McpServerKind::Stdio {
+                    command: command.to_string(),
+                    args: Vec::new(),
+                },
+            )];
+            assert_eq!(tools(&s).groups[1].reached, shown, "{command:?}");
+        }
+    }
+
+    /// A tool's name and description are written by whoever runs the server.
+    /// They are data (SPEC R-GUI.5): one line, of a length a list can show,
+    /// with nothing in it that reorders or hides text.
+    #[test]
+    fn a_tools_description_is_one_cleaned_line() {
+        let mut s = state();
+        s.mcp_connections.servers.clear();
+        let long = "x".repeat(500);
+        s.tools_list = vec![
+            tool("a", Some("  First line.  \nSecond line.")),
+            tool("b", Some(&long)),
+            tool("c", None),
+            tool("d", Some(" \n ")),
+            tool("e\u{202E}gnp", Some("safe\u{202E}txt")),
+        ];
+        let group = &tools(&s).groups[0];
+        let about: Vec<Option<&str>> = group.tools.iter().map(|t| t.about.as_deref()).collect();
+        assert_eq!(about[0], Some("First line."));
+        assert_eq!(
+            about[1].unwrap().chars().count(),
+            201,
+            "cut, with an ellipsis"
+        );
+        assert!(about[1].unwrap().ends_with('…'));
+        assert_eq!(about[2], None);
+        assert_eq!(about[3], None, "blank is no description");
+        assert_eq!(group.tools[4].name, "e\\u{202E}gnp");
+        assert_eq!(about[4], Some("safe\\u{202E}txt"));
     }
 
     // ── clean ────────────────────────────────────────────────────────────────

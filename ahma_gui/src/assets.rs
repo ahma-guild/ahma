@@ -97,6 +97,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../web/dist/stream.js"),
     },
     Asset {
+        path: "/dist/tools.js",
+        content_type: JS,
+        body: include_str!("../web/dist/tools.js"),
+    },
+    Asset {
         path: "/dist/view/chat.js",
         content_type: JS,
         body: include_str!("../web/dist/view/chat.js"),
@@ -130,6 +135,11 @@ pub const ASSETS: &[Asset] = &[
         path: "/dist/view/toast.js",
         content_type: JS,
         body: include_str!("../web/dist/view/toast.js"),
+    },
+    Asset {
+        path: "/dist/view/tools.js",
+        content_type: JS,
+        body: include_str!("../web/dist/view/tools.js"),
     },
     Asset {
         path: "/dist/view/work.js",

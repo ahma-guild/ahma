@@ -42,6 +42,12 @@ Criteria in the root SPEC are cited by id, not restated.
   and sends back `close_dialog` or `choose_in_dialog` by name; what either does is the
   controller's (`ahma_tui::controller`). The help and tour text is the page's own
   (`guide.rs`), held by tests to commands a browser session runs.
+- **What ahma can call (R-GUI.13)**: `project::tools` sends ahma's own tools and each configured
+  external MCP server as its own region, from what the session already holds (it reads no file
+  and asks no server). `dto::ToolGroup` has no field for an address or a command line:
+  `origin_of` and `program_of` reduce each to a scheme and host or a program's file name, and
+  an address that is not plainly one is shown as `HTTP`. The labels (`summary`, `status`) are
+  the server's; the page's own part is which groups are open and its filter (`tools.ts`).
 - **Gate safety (R-GUI.6, R-PERM.3.5)**: a grant waits until the tab reports the question
   visible and focused and the arming delay has passed; a saving answer is not offered.
 - **A hooked command's refused link (root R-LINK.6)**: the session reads it as the terminal
@@ -105,7 +111,8 @@ attached too (root SPEC R-HUB.6).
   asserts every `/api` route but `/pair` answers 401 without a token.
 - **Page**: `npm test` (Node's built-in runner, no test dependency) covers the pure modules:
   the SSE parser, the reducer, the formatters, the intent an answer sends (`answer.ts`), and
-  the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`).
+  the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`), and the Tools
+  panel's filter (`tools.ts`).
   The DOM layer has no automated test; no browser driver is a dependency (Out of Scope).
 - **Speed**: the server sends only changed regions; the page updates only regions whose
   revision advanced, batched per animation frame.

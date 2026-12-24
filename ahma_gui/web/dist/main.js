@@ -12,6 +12,7 @@ import * as headerView from "./view/header.js";
 import * as logView from "./view/log.js";
 import * as pairView from "./view/pair.js";
 import * as toastView from "./view/toast.js";
+import * as toolsView from "./view/tools.js";
 import * as workView from "./view/work.js";
 import { PROTOCOL } from "./wire.js";
 const rootEl = document.getElementById("root");
@@ -54,10 +55,12 @@ function mountSession() {
     const headerRoot = el("div", {});
     const gateRoot = el("div", {});
     const workRoot = el("div", {});
+    const toolsRoot = el("div", {});
     const chatRoot = el("div", {});
     const logRoot = el("div", {});
     top.append(headerRoot, gateRoot);
-    app.append(top, el("main", { class: "main" }, workRoot, chatRoot), logRoot);
+    // Beside the conversation: what is running, and under it what ahma can call.
+    app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot), chatRoot), logRoot);
     root.replaceChildren(app);
     return {
         app,
@@ -69,6 +72,7 @@ function mountSession() {
             chat: chatView.mount(chatRoot),
             log: logView.mount(logRoot),
             dialog: dialogView.mount(app),
+            tools: toolsView.mount(toolsRoot),
         },
     };
 }
@@ -89,7 +93,7 @@ function draw(s) {
     const next = s.state;
     const changed = new Set(changedRegions(s.shown, next));
     s.shown = next;
-    const { header, gate, work, chat, log, dialog } = s.views;
+    const { header, gate, work, chat, log, dialog, tools } = s.views;
     if (changed.has("header") || s.link !== s.shownLink)
         drawView(header, { header: next.header, link: s.link });
     s.shownLink = s.link;
@@ -105,6 +109,8 @@ function draw(s) {
         drawView(log, next.log);
     if (changed.has("dialog"))
         drawView(dialog, next.dialog);
+    if (changed.has("tools"))
+        drawView(tools, next.tools);
 }
 function schedule(s) {
     if (s.pending || s.stopped)
@@ -170,8 +176,8 @@ function startSession() {
     show({
         destroy() {
             end(s);
-            const { toast, header, gate, work, chat, log, dialog } = views;
-            for (const view of [toast, header, gate, work, chat, log, dialog])
+            const { toast, header, gate, work, chat, log, dialog, tools } = views;
+            for (const view of [toast, header, gate, work, chat, log, dialog, tools])
                 view.destroy?.();
             app.remove();
         },

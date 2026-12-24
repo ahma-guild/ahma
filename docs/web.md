@@ -61,6 +61,14 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
 - **Header**: connection, sync or async mode, sandbox state.
 - **Work**: one section per client session, as in the terminal; open one to see its commands and
   their live output, cancel one, or ask for the question about a denied one again.
+- **Tools**: what ahma can call, under the work list. Closed, it says in one line whether the
+  model is given ahma's tools, how many there are and how many MCP servers are on. Open, it
+  lists ahma's own tools and each external MCP server you have configured, with the tools found
+  on it; type in its filter to find a tool by name or description. It shows a server's host or
+  program name and never its full address or command line, which can hold a key. It is a view
+  of what this session found when it started: adding or removing a server is done in `ahma tui`
+  (`/mcp add`, `/mcp remove`), and the panel shows the change, or a server that was not running
+  then, once `ahma web` is started again.
 - **Chat**: with a window's model; stop a running reply.
 - **Log**: the ahma log.
 - **Permission questions**: sandbox grants, web egress and tool approvals, pinned where they
@@ -111,8 +119,9 @@ trusted with less. A browser session cannot:
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
 refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `/chat` and
 `/log` only move the terminal's panes; the page shows the work list, the conversation and the
-log at once, so they answer with where each is. A command that only reads
-(`/mcp list`) is told that, not that it would change something, and a command ahma does not
+log at once, so they answer with where each is, and so does `/mcp list`, whose servers are in
+the Tools panel. A command that only reads something the page does not show yet
+(`/agent list`) is told that, not that it would change something, and a command ahma does not
 know is called unknown. An Agent Skill runs here as `/skill <name>`; typing `/<name>` answers
 with that line.
 

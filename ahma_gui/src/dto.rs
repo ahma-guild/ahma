@@ -38,6 +38,45 @@ pub struct View {
     pub commands: Option<Commands>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog: Option<Dialogs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Tools>,
+}
+
+/// What ahma can call (SPEC R-GUI.13): its own tools, then each configured
+/// external MCP server. A region of its own because it changes when a server
+/// is added or answers, not while a reply streams.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Tools {
+    /// The panel in one line, for when it is closed.
+    pub summary: String,
+    pub groups: Vec<ToolGroup>,
+}
+
+/// ahma itself, or one external MCP server.
+///
+/// There is no field here for a server's address or command line, on purpose:
+/// either can hold a credential, and `reached` is the only part of them the
+/// page is ever told.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ToolGroup {
+    /// Stable for the page's bookkeeping; a server called `ahma` has its own.
+    pub key: String,
+    pub title: String,
+    /// For ahma: the model is given these tools. For a server: it is enabled.
+    pub on: bool,
+    /// `built in`, a scheme and host, or a program's file name.
+    pub reached: String,
+    /// `12 tools`, `no tools found yet`, `off`.
+    pub status: String,
+    /// What was found on it, named as each is called.
+    pub tools: Vec<Tool>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Tool {
+    pub name: String,
+    /// The first line of its description.
+    pub about: Option<String>,
 }
 
 /// The dialog a command opened, or none. A region of its own, so that it is
@@ -601,6 +640,30 @@ mod tests {
         assert!(
             ok(json!({"type": "gate_save_line", "decision_id": "d", "visible": true, "x": 1}))
                 .is_err()
+        );
+    }
+
+    /// The Tools panel's bytes (SPEC R-GUI.13): a group has no field that
+    /// could carry an address or a command line.
+    #[test]
+    fn a_tool_group_is_a_name_a_switch_how_it_is_reached_and_its_tools() {
+        let tools = Tools {
+            summary: "ahma's tools on".to_string(),
+            groups: vec![ToolGroup {
+                key: "server:search".to_string(),
+                title: "search".to_string(),
+                on: true,
+                reached: "https://mcp.example.com".to_string(),
+                status: "1 tool".to_string(),
+                tools: vec![Tool {
+                    name: "search::web".to_string(),
+                    about: None,
+                }],
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&tools).unwrap(),
+            r#"{"summary":"ahma's tools on","groups":[{"key":"server:search","title":"search","on":true,"reached":"https://mcp.example.com","status":"1 tool","tools":[{"name":"search::web","about":null}]}]}"#
         );
     }
 

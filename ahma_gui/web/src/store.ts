@@ -4,7 +4,7 @@
 // previous object, so "did this region change" is a reference comparison.
 
 import { PROTOCOL } from "./wire.ts";
-import type { Chat, Commands, Dialogs, Gates, Header, Log, View, Work } from "./wire.ts";
+import type { Chat, Commands, Dialogs, Gates, Header, Log, Tools, View, Work } from "./wire.ts";
 
 export interface State {
   rev: number;
@@ -15,12 +15,13 @@ export interface State {
   gates: Gates | null;
   commands: Commands | null;
   dialog: Dialogs | null;
+  tools: Tools | null;
   /** The protocol the server announced when it was not ours; null while fine. */
   protocolError: number | null;
 }
 
-export type Region = "header" | "work" | "chat" | "log" | "gates" | "commands" | "dialog";
-export const REGIONS: readonly Region[] = ["header", "work", "chat", "log", "gates", "commands", "dialog"];
+export type Region = "header" | "work" | "chat" | "log" | "gates" | "commands" | "dialog" | "tools";
+export const REGIONS: readonly Region[] = ["header", "work", "chat", "log", "gates", "commands", "dialog", "tools"];
 
 export const initialState: State = {
   rev: 0,
@@ -31,6 +32,7 @@ export const initialState: State = {
   gates: null,
   commands: null,
   dialog: null,
+  tools: null,
   protocolError: null,
 };
 
