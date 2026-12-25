@@ -582,7 +582,15 @@ pub struct NavCommand {
     pub command: String,
     /// Short description shown in the picker.
     pub description: String,
+    /// The heading the navigator lists it under while nothing is typed: a
+    /// category of the command table, or one of the two groups below.
+    pub group: &'static str,
 }
+
+/// The navigator's heading for Agent Skills, which are not in the command table.
+pub const NAV_GROUP_SKILLS: &str = "Skills";
+/// The navigator's heading for the tools `/run` can call.
+pub const NAV_GROUP_RUN: &str = "Run a tool";
 
 /// The complete sandbox scope as reported by the server in
 /// `notifications/sandbox/configured` (SPEC R5.4: scope is always visible with
@@ -618,6 +626,8 @@ pub fn builtin_commands() -> Vec<NavCommand> {
         .map(|c| NavCommand {
             command: c.usage.into(),
             description: c.about.into(),
+            // An alias sits where the command it names sits.
+            group: crate::commands::get(c.usage).unwrap_or(*c).category.title(),
         })
         .collect()
 }
@@ -779,11 +789,31 @@ impl CommandNavigator {
             cmds.push(NavCommand {
                 command: format!("/run {t}"),
                 description: "run ahma tool".into(),
+                group: NAV_GROUP_RUN,
             });
         }
 
         let query = self.input.to_lowercase();
         if query.is_empty() {
+            // A menu: the table's categories in their order, each command
+            // once, then what is not in the table. The sort is stable, so
+            // within a group the table's own order stands.
+            let place = |group: &str| {
+                crate::commands::Category::ALL
+                    .iter()
+                    .position(|c| c.title() == group)
+                    .unwrap_or(match group {
+                        NAV_GROUP_SKILLS => usize::MAX - 1,
+                        _ => usize::MAX,
+                    })
+            };
+            let aliases: std::collections::HashSet<&str> = crate::commands::COMMANDS
+                .iter()
+                .filter(|c| c.alias_of.is_some())
+                .map(|c| c.usage)
+                .collect();
+            cmds.retain(|c| !aliases.contains(c.command.as_str()));
+            cmds.sort_by_key(|c| place(c.group));
             self.completions = cmds;
         } else {
             let mut ranked: Vec<(u8, NavCommand)> = cmds
@@ -5403,11 +5433,66 @@ mod tests {
 
     /// SPEC R-SK8: discovered Agent Skills appear in the `/` navigator and
     /// survive keystroke-driven refreshes.
+    /// With nothing typed the navigator is a menu (SPEC "The command navigator
+    /// is a menu until something is typed"): the table's categories in the
+    /// table's order, each command once, then skills and tools.
+    #[test]
+    fn an_empty_navigator_lists_the_table_by_category_then_skills_and_tools() {
+        use crate::commands::{COMMANDS, Category};
+        let skills = vec![NavCommand {
+            command: "/review".into(),
+            description: "Agent Skill — review".into(),
+            group: NAV_GROUP_SKILLS,
+        }];
+        let nav = CommandNavigator::opened(&["cargo".to_string()], skills);
+
+        let groups: Vec<&str> = nav.completions.iter().map(|c| c.group).collect();
+        let mut seen = groups.clone();
+        seen.dedup();
+        let mut expected: Vec<&str> = Category::ALL
+            .iter()
+            .filter(|cat| COMMANDS.iter().any(|c| c.category == **cat))
+            .map(|cat| cat.title())
+            .collect();
+        expected.extend([NAV_GROUP_SKILLS, NAV_GROUP_RUN]);
+        assert_eq!(seen, expected, "each group once, in the menu's order");
+
+        let menu: Vec<&str> = COMMANDS
+            .iter()
+            .filter(|c| c.alias_of.is_none())
+            .map(|c| c.usage)
+            .collect();
+        let listed: Vec<&str> = nav
+            .completions
+            .iter()
+            .filter(|c| c.group != NAV_GROUP_SKILLS && c.group != NAV_GROUP_RUN)
+            .map(|c| c.command.as_str())
+            .collect();
+        let mut sorted_menu = menu.clone();
+        sorted_menu.sort_unstable();
+        let mut sorted_listed = listed.clone();
+        sorted_listed.sort_unstable();
+        assert_eq!(sorted_listed, sorted_menu, "every command, once, no alias");
+
+        // A second spelling is still found by typing it.
+        if let Some(alias) = COMMANDS.iter().find(|c| c.alias_of.is_some()) {
+            let mut nav = CommandNavigator::opened(&[], vec![]);
+            nav.input = alias.name().trim_start_matches('/').to_string();
+            nav.refresh_completions(&[]);
+            assert!(
+                nav.completions.iter().any(|c| c.command == alias.usage),
+                "{} is found when typed",
+                alias.usage
+            );
+        }
+    }
+
     #[test]
     fn navigator_includes_skill_commands() {
         let skills = vec![NavCommand {
             command: "/my-skill".into(),
             description: "Agent Skill — does things".into(),
+            group: NAV_GROUP_SKILLS,
         }];
         let mut nav = CommandNavigator::opened(&[], skills);
         assert!(nav.completions.iter().any(|c| c.command == "/my-skill"));

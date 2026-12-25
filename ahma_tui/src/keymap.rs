@@ -431,8 +431,11 @@ fn map_navigator_key(key: KeyEvent) -> Action {
         (Esc, _) => Action::NavEsc,
         (Enter, _) => Action::NavSubmit,
         (Tab, _) => Action::NavComplete,
-        (Up, _) | (Char('k'), KM::NONE) => Action::NavUp,
-        (Down, _) | (Char('j'), KM::NONE) => Action::NavDown,
+        // The arrows only: this is a field that is typed in, and `j` and `k`
+        // are letters of `/skill` and `/tasks` (ahma_tui/SPEC.md, "The command
+        // navigator is a menu until something is typed").
+        (Up, _) => Action::NavUp,
+        (Down, _) => Action::NavDown,
         (Backspace, _) => Action::NavBackspace,
         (Char(c), KM::NONE) | (Char(c), KM::SHIFT) => Action::NavChar(c),
         _ => Action::Unknown,
@@ -820,6 +823,7 @@ mod tests {
             map_key(kn(KeyCode::Up), Focus::Chat, &navigator_modal(), false),
             Action::NavUp
         );
+        // `k` is a letter of `/skill`: it is typed, not a way up the list.
         assert_eq!(
             map_key(
                 kn(KeyCode::Char('k')),
@@ -827,7 +831,7 @@ mod tests {
                 &navigator_modal(),
                 false
             ),
-            Action::NavUp
+            Action::NavChar('k')
         );
     }
 
@@ -844,7 +848,7 @@ mod tests {
                 &navigator_modal(),
                 false
             ),
-            Action::NavDown
+            Action::NavChar('j')
         );
     }
 

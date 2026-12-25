@@ -16,7 +16,7 @@ use ratatui::{
     },
 };
 
-use crate::state::{AppState, ChatEntry, ClickTarget, Focus, NavCommand, SandboxAuthority};
+use crate::state::{AppState, ChatEntry, ClickTarget, Focus, SandboxAuthority};
 use crate::theme::Theme;
 
 pub mod work;
@@ -3033,20 +3033,69 @@ fn render_horizontal_rule(frame: &mut Frame, area: Rect, unicode: bool, theme: &
     );
 }
 
+/// One line of the navigator's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavRow {
+    /// A group's name. Never highlighted.
+    Heading(&'static str),
+    /// `completions[i]`.
+    Command(usize),
+}
+
+/// The navigator's list as it is drawn: with nothing typed, each group under
+/// its heading; once something is typed, the ranked matches alone.
+fn navigator_rows(nav: &crate::state::CommandNavigator) -> Vec<NavRow> {
+    let grouped = nav.input.is_empty();
+    let mut rows = Vec::with_capacity(nav.completions.len() + 10);
+    let mut group = None;
+    for (i, cmd) in nav.completions.iter().enumerate() {
+        if grouped && group != Some(cmd.group) {
+            group = Some(cmd.group);
+            rows.push(NavRow::Heading(cmd.group));
+        }
+        rows.push(NavRow::Command(i));
+    }
+    rows
+}
+
+/// The first row to draw so that row `at` of `total` is among the `visible`
+/// drawn: the top of the list while it fits, then `at` held mid-list so the
+/// rows either side of it can be read.
+fn window_start(at: usize, total: usize, visible: usize) -> usize {
+    if total <= visible {
+        return 0;
+    }
+    at.saturating_sub(visible / 2).min(total - visible)
+}
+
 fn navigator_list_items(
-    completions: &[NavCommand],
-    selected: usize,
+    nav: &crate::state::CommandNavigator,
     desc_col: usize,
     inner_width: usize,
     limit: usize,
     theme: &Theme,
 ) -> Vec<ListItem<'static>> {
-    completions
+    let rows = navigator_rows(nav);
+    let at = rows
         .iter()
+        .position(|row| *row == NavRow::Command(nav.selected))
+        .unwrap_or(0);
+    let start = window_start(at, rows.len(), limit);
+    rows.into_iter()
+        .skip(start)
         .take(limit)
-        .enumerate()
-        .map(|(i, cmd)| {
-            let selected_row = i == selected;
+        .map(|row| {
+            let i = match row {
+                NavRow::Heading(group) => {
+                    return ListItem::new(Line::from(Span::styled(
+                        format!(" {}", group.to_uppercase()),
+                        theme.title(),
+                    )));
+                }
+                NavRow::Command(i) => i,
+            };
+            let cmd = &nav.completions[i];
+            let selected_row = i == nav.selected;
             let style = if selected_row {
                 theme.selected_item()
             } else {
@@ -3068,14 +3117,20 @@ fn draw_navigator(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect
         return;
     };
     let w = 64u16.min(area.width);
-    let max_items = 12u16;
-    let h = (3 + max_items).min(area.height);
+    let max_items = 16u16;
+    let h = (4 + max_items).min(area.height);
     let popup = centered_rect(w, h, area);
 
     frame.render_widget(Clear, popup);
 
+    // The keys that work here, where they work (SPEC R24.15.4).
+    let arrows = if state.unicode { "↑↓" } else { "Up/Down" };
     let block = Block::default()
         .title(Span::styled(" / Commands ", theme.title()))
+        .title_bottom(Span::styled(
+            format!(" {arrows} choose · Enter run · Tab complete · Esc close "),
+            theme.dim(),
+        ))
         .borders(Borders::ALL)
         .border_style(theme.border_focused());
     let inner = block.inner(popup);
@@ -3110,21 +3165,10 @@ fn draw_navigator(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect
     let list_area = Rect::new(inner.x, inner.y + 2, inner.width, list_h);
 
     let desc_col = (inner.width as usize).saturating_sub(32).max(20);
-    let items = navigator_list_items(
-        &nav.completions,
-        nav.selected,
-        desc_col,
-        inner.width as usize,
-        list_h as usize,
-        theme,
-    );
-
-    let mut list_state = ListState::default().with_selected(Some(nav.selected));
-    frame.render_stateful_widget(
-        List::new(items).highlight_style(theme.selected_item()),
-        list_area,
-        &mut list_state,
-    );
+    // Each row carries its own style: the window is cut here, around the
+    // highlighted row, so the list is drawn as given.
+    let items = navigator_list_items(nav, desc_col, inner.width as usize, list_h as usize, theme);
+    frame.render_widget(List::new(items), list_area);
 }
 
 // ─── Inline picker overlay ────────────────────────────────────────────────────
@@ -6174,6 +6218,84 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
+    }
+
+    fn navigator_screen(state: &AppState) -> String {
+        render_full_screen(state, 100, 30).join("\n")
+    }
+
+    /// Opened with nothing typed, the navigator is a menu: commands under the
+    /// table's categories, and the keys that work there on its bottom edge.
+    #[test]
+    fn the_navigator_opens_as_a_menu_under_the_tables_categories() {
+        use crate::commands::{COMMANDS, Category};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.modal = crate::state::ModalState::Navigator(crate::state::CommandNavigator::opened(
+            &[],
+            vec![],
+        ));
+        let screen = navigator_screen(&state);
+
+        let first = Category::ALL
+            .iter()
+            .find(|cat| COMMANDS.iter().any(|c| c.category == **cat))
+            .expect("the table has a category");
+        let first_command = COMMANDS
+            .iter()
+            .find(|c| c.category == *first && c.alias_of.is_none())
+            .expect("and a command in it");
+        let heading = screen
+            .find(&format!(" {} ", first.title().to_uppercase()))
+            .unwrap_or_else(|| panic!("no {} heading: {screen}", first.title()));
+        let command = screen
+            .find(first_command.name())
+            .unwrap_or_else(|| panic!("no {}: {screen}", first_command.name()));
+        assert!(heading < command, "the heading is above its first command");
+
+        // In the navigator's own words: the footer beneath it names Enter,
+        // Tab and Esc too, for the box.
+        for key in ["Enter run", "Tab complete", "Esc close"] {
+            assert!(screen.contains(key), "the bottom edge says {key}: {screen}");
+        }
+    }
+
+    /// What is highlighted is what Enter runs, so it is on screen however far
+    /// down it is. The list drew only its first rows: past them the highlight
+    /// stayed on the last one drawn while Enter ran a command nobody could see.
+    #[test]
+    fn the_navigator_scrolls_to_the_highlighted_command() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        let mut nav = crate::state::CommandNavigator::opened(&[], vec![]);
+        let last = nav.completions.len() - 1;
+        assert!(last > 20, "more commands than the list has rows");
+        for at in [last, last / 2, 17] {
+            while nav.selected != at {
+                nav.select_next();
+            }
+            let chosen = nav.completions[at].command.clone();
+            state.modal = crate::state::ModalState::Navigator(nav.clone());
+            let screen = render_full_screen(&state, 100, 30);
+            let shown = chosen.split(['<', '[', '{']).next().unwrap().trim_end();
+            assert!(
+                screen.iter().any(|row| row.contains(&format!(" {shown} "))),
+                "{chosen} (row {at}) is highlighted and not on screen: {}",
+                screen.join("\n")
+            );
+        }
+
+        // Typing drops the headings: the list is the ranked matches.
+        nav.input = "help".into();
+        nav.refresh_completions(&[]);
+        state.modal = crate::state::ModalState::Navigator(nav);
+        let crate::state::ModalState::Navigator(nav) = &state.modal else {
+            panic!("the navigator is open")
+        };
+        let rows = navigator_rows(nav);
+        assert!(!rows.is_empty(), "something matches");
+        assert!(
+            rows.iter().all(|row| matches!(row, NavRow::Command(_))),
+            "{rows:?}"
+        );
     }
 
     /// The box says who the next message goes to by the name the work list

@@ -3822,6 +3822,7 @@ fn skill_nav_commands(state: &crate::state::AppState) -> Vec<crate::state::NavCo
         .map(|s| crate::state::NavCommand {
             command: format!("/{}", s.name),
             description: format!("Agent Skill — {}", s.description),
+            group: crate::state::NAV_GROUP_SKILLS,
         })
         .collect()
 }
