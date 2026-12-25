@@ -166,6 +166,8 @@ impl WebFrontend {
             )
             .chain(state.link_ask.iter().map(|g| g.decision_id.as_str()))
             .chain(state.link_ask_queue.iter().map(|g| g.decision_id.as_str()))
+            // A tool approval is known by its operation's id.
+            .chain(state.approval.iter().map(|g| g.op_id.as_str()))
             .collect();
         for tab in self.tabs.values_mut() {
             tab.visible_since
@@ -243,6 +245,11 @@ impl WebFrontend {
                 decision_id,
                 answer,
             } if *answer != WireLinkAnswer::Deny => self.require_read(tab, decision_id)?,
+            WireIntent::AnswerToolApproval { op_id, answer }
+                if *answer != WireToolAnswer::Reject =>
+            {
+                self.require_read(tab, op_id)?
+            }
             _ => {}
         }
         controller::apply(&mut session.state, to_intent(intent)).map_err(IntentError::from)
@@ -693,6 +700,82 @@ mod tests {
         })
         .await;
         assert!(session.state.scope_grant.is_none(), "the answer was taken");
+    }
+
+    /// A tool approval is held to the same rule (R-GUI.6): a tab that has not
+    /// reported it on screen cannot approve the call, and rejecting never
+    /// waits.
+    #[tokio::test]
+    async fn a_tool_approval_is_granted_only_from_a_tab_that_showed_it() {
+        fn asked() -> Session {
+            let mut session = session_with_a_question();
+            session.state.scope_grant = None;
+            session.state.request_approval(
+                ahma_tui::state::ApprovalGate::new("op1", "list_dir", "list the folder"),
+                None,
+            );
+            session
+        }
+        let answer = |answer| WireIntent::AnswerToolApproval {
+            op_id: "op1".into(),
+            answer,
+        };
+        let shown = || WireReport::GateVisible {
+            decision_id: "op1".into(),
+        };
+
+        let mut session = asked();
+        // However long ago the session raised it.
+        session.state.approval.as_mut().unwrap().shown_at = Instant::now() - GRANT_ARMING_DELAY * 2;
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            assert_eq!(
+                d.intent(TAB_A, answer(WireToolAnswer::Once)).await,
+                Err(IntentError::NotArmed),
+                "never shown to this tab"
+            );
+            d.report(TAB_A, shown()).await;
+            assert_eq!(
+                d.intent(TAB_A, answer(WireToolAnswer::Once)).await,
+                Err(IntentError::NotArmed),
+                "shown a moment ago"
+            );
+        })
+        .await;
+        assert!(session.state.approval.is_some(), "nothing was approved");
+
+        // Time passes: the session's own delay is the real one.
+        session.state.approval.as_mut().unwrap().shown_at = Instant::now() - GRANT_ARMING_DELAY * 2;
+        run(&mut session, |d, _| async move {
+            use ahma_common::timeouts::{TestTimeouts, TimeoutCategory};
+            d.open(TAB_A).await;
+            d.report(TAB_A, shown()).await;
+            let deadline = Instant::now() + TestTimeouts::get(TimeoutCategory::Quick);
+            loop {
+                match d.intent(TAB_A, answer(WireToolAnswer::Once)).await {
+                    Err(IntentError::NotArmed) if Instant::now() < deadline => {
+                        tokio::time::sleep(TestTimeouts::poll_interval() / 10).await;
+                    }
+                    other => break assert_eq!(other, Ok(())),
+                }
+            }
+        })
+        .await;
+        assert!(session.state.approval.is_none(), "read, so it was approved");
+
+        let mut session = asked();
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            assert_eq!(
+                d.intent(TAB_A, answer(WireToolAnswer::Reject)).await,
+                Ok(())
+            );
+        })
+        .await;
+        assert!(
+            session.state.approval.is_none(),
+            "rejecting is taken at once"
+        );
     }
 
     /// A saved answer is not this surface's to give, whoever asks and however

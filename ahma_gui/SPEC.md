@@ -49,7 +49,8 @@ Criteria in the root SPEC are cited by id, not restated.
   an address that is not plainly one is shown as `HTTP`. The labels (`summary`, `status`) are
   the server's; the page's own part is which groups are open and its filter (`tools.ts`).
 - **Gate safety (R-GUI.6, R-PERM.3.5)**: a grant waits until the tab reports the question
-  visible and focused and the arming delay has passed; a saving answer is not offered.
+  visible and focused and the arming delay has passed; a saving answer is not offered. A tool
+  approval is one of these questions, reported and held to its report by its operation's id.
 - **A hooked command's refused link (root R-LINK.6)**: the session reads it as the terminal
   does, and `project::gates` draws it as `Gate::Link` — behind a scope or web question, as in
   the terminal — with the question and guidance every surface shows, the line that nothing

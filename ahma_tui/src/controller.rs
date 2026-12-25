@@ -345,6 +345,10 @@ pub fn report(state: &mut AppState, report: Report) {
             {
                 gate.presented();
             }
+            // A tool approval is known by its operation's id.
+            if let Some(gate) = state.approval.as_mut().filter(|g| g.op_id == decision_id) {
+                gate.presented();
+            }
         }
         Report::GateSaveLine {
             decision_id,
@@ -504,19 +508,41 @@ pub fn answer_link_ask(
 }
 
 /// Answer the chat's tool-approval gate for `op_id`.
+///
+/// The rules every question keeps (SPEC R24.10.4, root R-PERM.3.5): rejecting
+/// is taken at once; what this session may do is answered before anything
+/// about timing; a granting answer waits until the question could be read;
+/// and "always", which is saved to settings, is taken on a second press after
+/// the question has said what it saves.
 pub fn answer_tool_approval(
     state: &mut AppState,
     op_id: &str,
     answer: ToolAnswer,
 ) -> Result<(), Refused> {
-    if state.approval.as_ref().is_none_or(|g| g.op_id != op_id) {
+    let Some(gate) = state.approval.as_ref().filter(|g| g.op_id == op_id) else {
         return Err(Refused::Stale);
+    };
+    if answer == ToolAnswer::Reject {
+        crate::app::resolve_approval(state, false);
+        return Ok(());
+    }
+    if answer == ToolAnswer::Always && !state.caps.persistent_answers {
+        return Err(Refused::NotAllowed);
+    }
+    // Typed ahead, not read: it answers nothing.
+    if !gate.armed() {
+        return Err(Refused::NotArmed);
     }
     match answer {
-        ToolAnswer::Reject => crate::app::resolve_approval(state, false),
         ToolAnswer::Once => crate::app::resolve_approval(state, true),
-        ToolAnswer::Always if !state.caps.persistent_answers => return Err(Refused::NotAllowed),
-        ToolAnswer::Always => crate::app::resolve_approval_always(state),
+        ToolAnswer::Always if gate.confirm_always => crate::app::resolve_approval_always(state),
+        ToolAnswer::Always => {
+            if let Some(gate) = state.approval.as_mut() {
+                gate.confirm_always = true;
+            }
+            return Err(Refused::NeedsConfirmation);
+        }
+        ToolAnswer::Reject => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -1374,23 +1400,125 @@ mod tests {
         assert!(gui.web_approval.is_none());
     }
 
+    fn tool_gate(state: &mut AppState, read: bool) {
+        let mut gate = crate::state::ApprovalGate::new("op1", "list_dir", "list the folder");
+        if read {
+            gate.shown_at = std::time::Instant::now() - GRANT_ARMING_DELAY * 2;
+        }
+        state.approval = Some(gate);
+    }
+
+    /// A granting key typed in the moment a tool approval appears was typed
+    /// for something else (SPEC R24.10.4): it answers nothing. Rejecting
+    /// grants nothing and is taken at once.
+    #[test]
+    fn a_tool_approval_is_not_granted_before_it_could_be_read() {
+        let mut state = state(Capabilities::terminal());
+        tool_gate(&mut state, false);
+        for answer in [ToolAnswer::Once, ToolAnswer::Always] {
+            assert_eq!(
+                answer_tool_approval(&mut state, "op1", answer),
+                Err(Refused::NotArmed),
+                "{answer:?}"
+            );
+            assert!(state.approval.is_some(), "{answer:?}: still asked");
+        }
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Reject),
+            Ok(())
+        );
+        assert!(state.approval.is_none());
+
+        tool_gate(&mut state, true);
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Once),
+            Ok(())
+        );
+        assert!(state.approval.is_none(), "read, so once is taken");
+    }
+
+    /// A surface that reports what it shows holds a tool approval to the
+    /// report, as it does every other question (root R-GUI.6): one no surface
+    /// has shown cannot be approved however long it waited, and its delay
+    /// starts when one says it is on screen.
+    #[test]
+    fn a_tool_approval_waits_for_a_surface_that_reports_showing_it() {
+        let mut caps = Capabilities::terminal();
+        caps.wait_for_presentation = true;
+        let mut state = state(caps);
+        let long_ago = || std::time::Instant::now() - GRANT_ARMING_DELAY * 2;
+        state.request_approval(
+            crate::state::ApprovalGate::new("op1", "list_dir", "list the folder"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at = long_ago();
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Once),
+            Err(Refused::NotArmed),
+            "raised long ago, shown to nobody"
+        );
+
+        report(
+            &mut state,
+            Report::GatePresented {
+                decision_id: "op1".into(),
+            },
+        );
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Once),
+            Err(Refused::NotArmed),
+            "shown this moment"
+        );
+        state.approval.as_mut().unwrap().shown_at = long_ago();
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Once),
+            Ok(())
+        );
+        assert!(state.approval.is_none());
+    }
+
+    /// "Always allow" is saved to settings, so one press never saves it: the
+    /// first says what it would save, and the second saves.
+    #[test]
+    fn always_allow_for_a_tool_is_saved_on_the_second_press() {
+        let workspace = tempfile::tempdir().expect("a workspace");
+        let mut state = state(Capabilities::terminal());
+        state.workspace = workspace.path().display().to_string();
+        let saved = |ws: &std::path::Path| {
+            ahma_core::approvals::grant_status(ws, "list_dir")
+                == ahma_core::approvals::GrantStatus::ApprovedHere
+        };
+        tool_gate(&mut state, true);
+
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Always),
+            Err(Refused::NeedsConfirmation)
+        );
+        let gate = state.approval.as_ref().expect("still asked");
+        assert!(gate.confirm_always, "and it says what a second press saves");
+        assert!(!saved(workspace.path()), "nothing was saved");
+
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Always),
+            Ok(())
+        );
+        assert!(state.approval.is_none());
+        assert!(saved(workspace.path()), "the second press saved it");
+    }
+
     /// Always-allow for a tool persists, so a session that may not save
     /// cannot give it; once and reject are its to give.
     #[test]
     fn always_allow_for_a_tool_needs_a_session_that_may_save() {
-        let gate = |state: &mut AppState| {
-            state.approval = Some(crate::state::ApprovalGate {
-                op_id: "op1".into(),
-                tool: "cargo".into(),
-                workspace: String::new(),
-                description: String::new(),
-                note: None,
-                deadline: None,
-                diff: None,
-            });
-        };
         let mut gui = state(gui_caps());
-        gate(&mut gui);
+        // Not yet readable: what the session may do is answered first, so it
+        // learns nothing about timing from an answer it could not give.
+        tool_gate(&mut gui, false);
+        assert_eq!(
+            answer_tool_approval(&mut gui, "op1", ToolAnswer::Always),
+            Err(Refused::NotAllowed)
+        );
+        tool_gate(&mut gui, true);
         assert_eq!(
             answer_tool_approval(&mut gui, "op1", ToolAnswer::Always),
             Err(Refused::NotAllowed)
