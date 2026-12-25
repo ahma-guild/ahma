@@ -391,6 +391,13 @@ tree. The view must be correct **at startup**, not only for events that happen a
       it is held, is a key: a release types nothing and answers nothing. Read as a second
       press, the release of one `a` would be the second `a` that saves "always allow"
       (R24.10.4).
+    - **R24.15.7 — What a work-list key does, a command does.** The work list's letters need
+      the keyboard in the list (R24.15.4), and the box is where it starts. Each has a command
+      that works from the box: `/projects [all|here]` (`f`), `/cancel [op_id]` (`c`),
+      `/pin [op_id]` (`p`) and `/access [op_id]` (`a`). With an id they act on the operation
+      named, wherever it runs; without one, on the selected operation, as the key does. One
+      that did something says so in a line under the box; one that could not says why in the
+      conversation (no such operation, not running, not denied), and never does nothing.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run

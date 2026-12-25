@@ -113,6 +113,10 @@ permission question stays above it, answerable.
 | `/model` | The models to choose from, the one in use marked. Click one, or move with ↑ ↓ and press Enter. |
 | `/provider` | Where models come from; choosing one lists its models next. |
 
+What the work list's buttons do can also be typed: `/projects [all|here]` is the project filter,
+`/cancel <op_id>` is a running command's Cancel, and `/access <op_id>` is **Ask again** on a
+command that was denied access.
+
 ## What it will not do
 
 The terminal runs as you, outside the sandbox. A browser tab is reached over a socket, so it is

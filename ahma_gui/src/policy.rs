@@ -43,6 +43,11 @@ pub const COMMANDS: &[CommandRule] = &[
     rule("/skills"),
     rule("/skill"),
     rule("/analyze"),
+    // What the work list's own buttons do, by name: the filter, Cancel, and
+    // "Ask again" on a command that was denied access.
+    rule("/projects"),
+    rule("/cancel"),
+    rule("/access"),
     // `/doctor fix` applies a change to the user's files.
     CommandRule {
         head: "/doctor",
@@ -145,6 +150,7 @@ pub const REFUSED: &[CommandRefusal] = &[
     ),
     refusal("/tasks", "the work list is always on this page."),
     refusal("/chat", "the conversation is always on this page."),
+    refusal("/pin", "pins are not shown on this page."),
     CommandRefusal {
         head: "/provider",
         first_args: &["add", "numctx"],
@@ -299,6 +305,8 @@ mod tests {
                 "/log file",
                 // Read, and not shown on the page yet.
                 "/agent list",
+                // The page's work list has no pins to show.
+                "/pin",
                 // Closing the tab is how a page is left.
                 "/quit",
             ]

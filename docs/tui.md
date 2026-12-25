@@ -145,10 +145,10 @@ useful ones:
 | `Enter` on a task | Full-screen operation detail |
 | Wheel | Scroll the view |
 | `i` (in a pane) or `/chat` | Show or hide the conversation. The message box stays |
-| `f` | This project / all projects |
-| `c` | Cancel the selected operation |
-| `p` | Pin the selected operation |
-| `a` | Ask for access again (on a denied operation) |
+| `f` or `/projects [all\|here]` | This project / all projects |
+| `c` or `/cancel [op_id]` | Cancel the selected operation, or the one named |
+| `p` or `/pin [op_id]` | Pin the selected operation, or the one named |
+| `a` or `/access [op_id]` | Ask for access again, on a denied operation |
 | `Tab` | Cycle the message box, the work list and the log |
 | `PgUp` / `PgDn` | Page the pane the pointer is over, else the one with the keyboard. From the message box that is the conversation, or the work view when no conversation is open |
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |

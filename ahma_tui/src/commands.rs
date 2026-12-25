@@ -419,6 +419,35 @@ pub const COMMANDS: &[Command] = &[
         Category::Work,
         Authority::Workspace,
     ),
+    // The work list's letter keys, from the box (SPEC R24.15.7).
+    row(
+        "/projects [all|here]",
+        "This project or all projects",
+        "show this project's work, or every project's (f in the work list)",
+        Category::Work,
+        Authority::Session,
+    ),
+    row(
+        "/cancel [op_id]",
+        "Cancel a command",
+        "cancel the selected running command, or the one named (c in the work list)",
+        Category::Work,
+        Authority::Workspace,
+    ),
+    row(
+        "/pin [op_id]",
+        "Pin a command",
+        "pin or unpin the selected command, or the one named (p in the work list)",
+        Category::Work,
+        Authority::Session,
+    ),
+    row(
+        "/access [op_id]",
+        "Ask again for access",
+        "ask again for the access a denied command needed (a in the work list)",
+        Category::Work,
+        Authority::Workspace,
+    ),
     row(
         "/compact",
         "Compact the conversation",

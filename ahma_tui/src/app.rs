@@ -3621,6 +3621,7 @@ fn run_nav_command(cmd: &str, state: &mut crate::state::AppState) {
         || handle_picker_nav_command(cmd, state)
         || handle_run_nav_command(cmd, state)
         || handle_log_file_nav_command(cmd, state)
+        || handle_work_nav_command(cmd, state)
         || handle_analyze_nav_command(cmd, state)
         || handle_skills_nav_command(cmd, state)
     {
@@ -7290,6 +7291,98 @@ fn handle_log_file_nav_command(cmd: &str, state: &mut crate::state::AppState) ->
         state,
         format!("Started log monitor on `{}` in the background.", path),
     );
+    true
+}
+
+/// The operation a work command acts on: the one named, wherever it runs, or
+/// with no name the one the detail view shows, else the one selected in the
+/// work list, as the key it stands for does.
+fn work_command_op(
+    state: &crate::state::AppState,
+    head: &str,
+    op_id: &str,
+) -> Result<crate::state::OpKey, String> {
+    use crate::state::OpKey;
+    if !op_id.is_empty() {
+        return state
+            .find_op(&OpKey::bare(op_id))
+            .map(OpKey::of)
+            .ok_or_else(|| format!("Operation `{op_id}` not found."));
+    }
+    state
+        .detail_op_key()
+        .or_else(|| state.selected_op().map(OpKey::of))
+        .ok_or_else(|| format!("No operation is selected. Usage: {head} [op_id]"))
+}
+
+/// The work list's letter keys as commands (SPEC R24.15.7): `f`, `c`, `p` and
+/// `a` need the keyboard in the list, and these work from the box. One that
+/// did something says so under the box; one that could not says why in the
+/// conversation.
+fn handle_work_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
+    let (head, arg) = match cmd.split_once(char::is_whitespace) {
+        Some((head, arg)) => (head, arg.trim()),
+        None => (cmd, ""),
+    };
+    if head == "/projects" {
+        let all = match arg {
+            "" => !state.show_all_projects,
+            "all" => true,
+            "here" => false,
+            _ => {
+                push_assistant_message(state, "Usage: /projects [all|here]");
+                return true;
+            }
+        };
+        state.show_all_projects = all;
+        set_footer_hint(
+            state,
+            if all {
+                "Showing every project's work · /projects here for this one"
+            } else {
+                "Showing this project's work · /projects all for every project"
+            },
+        );
+        return true;
+    }
+    if !matches!(head, "/cancel" | "/pin" | "/access") {
+        return false;
+    }
+    let key = match work_command_op(state, head, arg) {
+        Ok(key) => key,
+        Err(why) => {
+            push_assistant_message(state, why);
+            return true;
+        }
+    };
+    let id = key.id.clone();
+    match head {
+        "/cancel" => {
+            if state
+                .find_op(&key)
+                .is_some_and(|op| op.status.is_terminal())
+            {
+                push_assistant_message(state, format!("`{id}` is not running."));
+            } else {
+                cancel_op(state, key);
+                set_footer_hint(state, format!("Cancel requested: {id}"));
+            }
+        }
+        "/pin" => {
+            if let Some(op) = key
+                .position_in(&state.operations)
+                .and_then(|at| state.operations.get_mut(at))
+            {
+                op.pinned = !op.pinned;
+                let said = if op.pinned { "Pinned" } else { "Unpinned" };
+                set_footer_hint(state, format!("{said} {id}"));
+            }
+        }
+        _ => match reraise_grant(state, &key) {
+            Ok(()) => set_footer_hint(state, format!("Asking again for the access {id} needed")),
+            Err(_) => push_assistant_message(state, format!("`{id}` was not denied access.")),
+        },
+    }
     true
 }
 
@@ -11883,6 +11976,104 @@ mod tests {
             .as_ref()
             .expect("one tap of `a` saves nothing");
         assert!(gate.confirm_always, "and the offer it made still stands");
+    }
+
+    /// What a work-list key does, a command does (SPEC R24.15.7). The keys
+    /// need the keyboard in the list, the box is where it starts, and from
+    /// the box `f`, `c`, `p` and `a` are letters.
+    #[test]
+    fn the_work_lists_keys_have_commands_that_work_from_the_box() {
+        use crate::state::{ChatEntry, Focus, OpStatus, Operation};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        assert_eq!(state.focus, Focus::Chat);
+        let op = |id: &str, status| Operation::new(id, "run_terminal_command", status);
+        state.operations.push(op("op_1", OpStatus::Running));
+        state.operations.push(op("op_2", OpStatus::Succeeded));
+        let mut denied = op("op_3", OpStatus::Denied);
+        denied.denial = Some((
+            "/opt/cache".to_string(),
+            ahma_common::config::ScopeAccess::Rw,
+        ));
+        state.operations.push(denied);
+
+        let run = |state: &mut AppState, cmd: &str| super::submit_text(state, cmd.to_string());
+        let hint = |state: &AppState| {
+            state
+                .footer_hint
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default()
+        };
+        let said = |state: &AppState| {
+            state
+                .chat
+                .entries()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    ChatEntry::Assistant { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let logged =
+            |state: &AppState, what: &str| state.log.iter().any(|l| l.message.contains(what));
+
+        // f
+        run(&mut state, "/projects");
+        assert!(state.show_all_projects);
+        assert!(hint(&state).contains("every project"), "{}", hint(&state));
+        run(&mut state, "/projects here");
+        assert!(!state.show_all_projects);
+        assert!(hint(&state).contains("this project"), "{}", hint(&state));
+        run(&mut state, "/projects all");
+        run(&mut state, "/projects all");
+        assert!(state.show_all_projects, "naming one is not a toggle");
+        run(&mut state, "/projects everything");
+        assert!(
+            said(&state).contains("/projects [all|here]"),
+            "{}",
+            said(&state)
+        );
+
+        // p
+        run(&mut state, "/pin op_1");
+        assert!(state.operations[0].pinned);
+        assert!(hint(&state).contains("Pinned"), "{}", hint(&state));
+        run(&mut state, "/pin op_1");
+        assert!(!state.operations[0].pinned);
+        run(&mut state, "/pin nope");
+        assert!(
+            said(&state).contains("`nope` not found"),
+            "{}",
+            said(&state)
+        );
+
+        // c
+        run(&mut state, "/cancel op_1");
+        assert!(logged(&state, "Cancel requested: op_1"));
+        run(&mut state, "/cancel op_2");
+        assert!(!logged(&state, "Cancel requested: op_2"));
+        assert!(
+            said(&state).contains("`op_2` is not running"),
+            "{}",
+            said(&state)
+        );
+
+        // a
+        run(&mut state, "/access op_1");
+        assert!(
+            said(&state).contains("`op_1` was not denied"),
+            "{}",
+            said(&state)
+        );
+        run(&mut state, "/access op_3");
+        assert!(logged(&state, "Asking again for"));
+        assert!(logged(&state, "/opt/cache"));
+
+        // None of it moved the keyboard, and nothing was typed as a message.
+        assert_eq!(state.focus, Focus::Chat);
+        assert!(state.chat_input_is_empty());
     }
 
     /// The first screen is somewhere to type (SPEC R24.15.1). It used to be a
