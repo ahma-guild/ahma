@@ -200,6 +200,12 @@ onto it and exits when you are done. See [setup.md](setup.md).
 | `#` | Ask the LLM to decompose a goal into steps, then run them in order. Shell steps run inside the sandbox, like any agent command |
 | `!` | **Run a command completely outside the sandbox**, at your full user privilege |
 
+Opened with nothing typed, the navigator is a menu: every command under a heading
+(Conversation, Model, Tools, Work, Agents, ahma, Help), then your Agent Skills and the tools
+`/run` can call. Type to narrow it to the best matches; every letter you type is part of the
+search, and the arrow keys move the highlight. The list scrolls to keep the highlighted row
+on screen, and its bottom edge names the keys.
+
 In the navigator a row shows a command's arguments as placeholders: `<name>` must be given,
 `[search]` may be left out. Enter on a row that needs an argument does not run it: its name
 goes in the input with a space after it, for you to type the argument and press Enter again.

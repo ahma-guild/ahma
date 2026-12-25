@@ -55,6 +55,15 @@ Criteria specified in §3 or in the root SPEC are cited by id, not restated.
   placeholders in a command's label (`[question]`, `<url>`) are never matched: they describe
   arguments, and `/q` once highlighted `/doctor [question]` above `/quit`. The highlight
   returns to the top whenever the query changes.
+- **The command navigator is a menu until something is typed.** Opened with nothing typed, it
+  lists the command table (R-UI.7) under the table's categories, in the categories' order and
+  within one in the table's, each command once (a second spelling of a command is found by
+  typing it), then the Agent Skills and the tools `/run` can call under headings of their
+  own. A heading is never highlighted. Once something is typed the list is the ranked matches
+  and has no headings. The highlighted row is always on screen, however far down the list it
+  is: the list scrolls to it. Every letter typed there is part of the query (`j` and `k`
+  once moved the highlight, so `/skill` could not be typed); the arrow keys move the
+  highlight. The bottom edge names the keys that work there.
 - **The command navigator never runs a placeholder.** A row's label shows its arguments as
   placeholders: `<name>` must be given, `[search]` and `{json}` may be left out. They tell the
   reader what to type and are never sent as the command. Enter on a row whose arguments are
