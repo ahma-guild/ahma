@@ -123,9 +123,9 @@ mod tests {
     #[test]
     fn every_command_named_is_a_real_one() {
         let known = |head: &str| {
-            ahma_tui::state::SLASH_COMMANDS
+            ahma_tui::commands::COMMANDS
                 .iter()
-                .any(|(command, _)| command.split(' ').next() == Some(head))
+                .any(|c| c.usage.split(' ').next() == Some(head))
                 || crate::policy::COMMANDS.iter().any(|rule| rule.head == head)
         };
         let mut seen = 0;

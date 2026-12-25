@@ -379,6 +379,18 @@ takes is a seam, and these rules keep it.
   it is named for and no more, so a command added later is refused until it is opened.
 - **R-UI.5 — Attendance.** A session subscribes to the hub only while a human is attached and leaves when
   they are not (root R-PERM.3.6, R-GUI.8); `Session::set_attended` is the one place that happens.
+- **R-UI.7 — One command table.** Every slash command a surface advertises is one row of
+  `commands::COMMANDS`: its usage (what is typed, and its arguments as a human reads them), a title for
+  a menu, one line about it, a category, and an authority class. The class is the most that running the
+  command can do, least first: `Shows` (changes nothing), `Session` (changes this session only),
+  `Workspace` (a tool call, a model turn or a file, inside the session's workspace and sandbox),
+  `Answers` (answers an approval question), `Saves` (writes the human's settings, configuration or
+  profiles, which outlive the session), `Host` (starts a program outside the sandbox). The terminal's
+  navigator, the page's `/` menu and each surface's help read this table, so a command cannot be listed,
+  described or classed in two places that drift. The table describes and `Capabilities` enforces
+  (R-UI.4): each restricted surface has a test that holds its allow-list to the classes, so that no
+  command above `Workspace` runs there, and every command at or below it that is refused there is named
+  with its reason.
 - **R-UI.6 — A chat entry keeps its id while it exists**, and an id is never reused, so a surface can tell
   an entry that changed from one that moved.
 

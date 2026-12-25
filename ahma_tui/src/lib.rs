@@ -12,6 +12,7 @@
 pub mod accordion;
 pub mod agent_config;
 pub mod app;
+pub mod commands;
 pub mod connection;
 pub mod controller;
 pub mod harness_asks;
