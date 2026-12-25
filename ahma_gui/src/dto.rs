@@ -77,6 +77,27 @@ pub struct Tool {
     pub name: String,
     /// The first line of its description.
     pub about: Option<String>,
+    /// What the saved answers or team policy say about a call to it in this
+    /// folder, when they say anything (SPEC R-GUI.13).
+    pub mark: Option<ToolMark>,
+}
+
+/// A mark on a tool: which one, for the page's styling, and its words.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ToolMark {
+    pub kind: &'static str,
+    pub label: &'static str,
+}
+
+impl ToolMark {
+    pub const ALWAYS_ALLOWED: Self = Self {
+        kind: "allowed",
+        label: "always allowed here",
+    };
+    pub const FORBIDDEN: Self = Self {
+        kind: "forbidden",
+        label: "not allowed by policy",
+    };
 }
 
 /// The dialog a command opened, or none. A region of its own, so that it is
@@ -686,12 +707,13 @@ mod tests {
                 tools: vec![Tool {
                     name: "search::web".to_string(),
                     about: None,
+                    mark: Some(ToolMark::ALWAYS_ALLOWED),
                 }],
             }],
         };
         assert_eq!(
             serde_json::to_string(&tools).unwrap(),
-            r#"{"summary":"ahma's tools on","groups":[{"key":"server:search","title":"search","on":true,"reached":"https://mcp.example.com","status":"1 tool","tools":[{"name":"search::web","about":null}]}]}"#
+            r#"{"summary":"ahma's tools on","groups":[{"key":"server:search","title":"search","on":true,"reached":"https://mcp.example.com","status":"1 tool","tools":[{"name":"search::web","about":null,"mark":{"kind":"allowed","label":"always allowed here"}}]}]}"#
         );
     }
 

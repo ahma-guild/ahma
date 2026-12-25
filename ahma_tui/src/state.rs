@@ -575,6 +575,17 @@ pub struct ChatRowsCache {
 
 // ─── Command navigator ────────────────────────────────────────────────────────
 
+/// What the saved answers and team policy say about one tool in this folder
+/// (SPEC R-GUI.13). It is shown, and decides nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolMark {
+    /// A call runs without a question: an "always allow" was saved for this
+    /// folder, or the folder is trusted and trust covers the tool.
+    AlwaysAllowed,
+    /// Team policy forbids the call, whatever was saved.
+    Forbidden,
+}
+
 /// One Agent Skill a human can invoke, as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSkill {
@@ -2389,6 +2400,11 @@ pub struct AppState {
     /// answer arrives through it (`ahma doctor <words>`, SPEC R-DOCTOR.12).
     pub pending_command: Option<String>,
     pub tools_list: Vec<crate::mcp_connections::ToolInfo>,
+    /// What the saved answers and team policy say about a tool in this folder,
+    /// by the name it is called by, as last read (`app::refresh_tool_marks`).
+    /// A tool they say nothing about has no entry. A surface that marks tools
+    /// reads this and never the ledger (SPEC R-GUI.13).
+    pub tool_marks: std::collections::HashMap<String, ToolMark>,
     pub mcp_connections: McpConnectionManager,
     /// The Agent Skills a human can invoke, as last read from disk: when the
     /// session started and whenever it listed them. A surface that shows them
@@ -3245,6 +3261,7 @@ impl AppState {
             pending_command: None,
             tools_list: vec![],
             agent_skills: Vec::new(),
+            tool_marks: std::collections::HashMap::new(),
             mcp_connections,
 
             tasks_window_open: false,

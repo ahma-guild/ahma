@@ -71,6 +71,15 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   of what this session found when it started: adding or removing a server is done in `ahma tui`
   (`/mcp add`, `/mcp remove`), and the panel shows the change, or a server that was not running
   then, once `ahma web` is started again.
+  A tool marked *always allowed here* is one ahma no longer asks about in this folder: you
+  answered "always allow" for it, or you trusted the folder and the tool stays inside it. One
+  marked *not allowed by policy* is forbidden by your team's policy, whatever was saved. Type
+  `always allowed` in the filter to list them. The marks are what the session last read (they
+  follow an answer you save, and are read again with each message you send); to take an answer
+  back, use `ahma permissions revoke tool <name>` (see [permissions](permissions.md)). A tool
+  with no mark makes no promise either way. The marks are for the folder this session was
+  started in: a window working in another folder keeps its own saved answers, and an "always
+  allow" you give it is saved for that folder and is not shown here.
   Its last group is your Agent Skills, each shown as the line that runs it (`/skill <name>`)
   with what it is for. Skills are read when the page's session starts; type `/skills` to read
   them again after adding one.

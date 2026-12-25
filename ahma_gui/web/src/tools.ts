@@ -10,8 +10,8 @@ function has(text: string | null, needle: string): boolean {
 
 /**
  * The groups left by what is typed in the filter. A group whose own name has
- * the text keeps every tool; any other keeps the tools whose name or
- * description has it, and is left out when none does. With nothing typed the
+ * the text keeps every tool; any other keeps the tools whose name,
+ * description or mark has it, and is left out when none does. With nothing typed the
  * same array comes back.
  */
 export function matching(groups: ToolGroup[], typed: string): ToolGroup[] {
@@ -23,7 +23,7 @@ export function matching(groups: ToolGroup[], typed: string): ToolGroup[] {
       out.push(group);
       continue;
     }
-    const tools = group.tools.filter((t) => has(t.name, needle) || has(t.about, needle));
+    const tools = group.tools.filter((t) => has(t.name, needle) || has(t.about, needle) || has(t.mark?.label ?? null, needle));
     if (tools.length > 0) out.push({ ...group, tools });
   }
   return out;

@@ -332,6 +332,10 @@ textarea.input { resize: vertical; min-height: 64px; max-height: 240px; field-si
 .tool-group[data-on="false"] .sec-title { color: var(--text-3); }
 .tool-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 320px; overflow: auto; }
 .tool { display: grid; font-size: 13px; }
+.tool-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.tool-mark { font-size: 11px; padding: 0 6px; border: 1px solid var(--warn); border-radius: 999px; background: var(--warn-bg); color: var(--text); white-space: nowrap; }
+.tool-mark[data-kind="forbidden"] { border-color: var(--danger); background: var(--danger-bg); }
+.tool-mark:empty { display: none; }
 .tool-about { font-size: 12px; }
 .tool-about:empty { display: none; }
 

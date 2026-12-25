@@ -1314,6 +1314,7 @@ pub(crate) fn resolve_approval_always(state: &mut crate::state::AppState) {
         }
     }
 
+    refresh_tool_marks(state);
     resolve_approval(state, true);
 }
 
@@ -1763,6 +1764,8 @@ fn send_chat_turn(state: &mut crate::state::AppState, base_url: String, model: S
         origin_session_id,
     } = chat_route(state);
 
+    // Another session may have saved or forgotten an answer since.
+    refresh_tool_marks(state);
     state.turn = Some(crate::state::ChatTurn::new(target_instance_id.clone()));
     send_turn_msg(
         state,
@@ -2502,6 +2505,11 @@ fn handle_settings_key(
         }
         _ => {}
     }
+    // The panel can trust this folder, stop trusting it, and forget its saved
+    // answers; each is confirmed with one of these keys.
+    if matches!(key.code, KeyCode::Char(' ') | KeyCode::Enter) {
+        refresh_tool_marks(state);
+    }
 
     true
 }
@@ -2775,6 +2783,7 @@ fn handle_trust_key(key: crossterm::event::KeyEvent, state: &mut crate::state::A
             Err(e) => (LogLevel::Warn, format!("Could not trust {folder}: {e}")),
         }
     };
+    refresh_tool_marks(state);
     set_footer_hint(state, message.clone());
     state.push_log(LogEntry {
         timestamp: ahma_common::timestamp::local_now(),
@@ -3711,6 +3720,37 @@ fn find_user_skill(
         .get(name)
         .filter(|s| s.user_invocable)
         .cloned()
+}
+
+/// Read what the saved answers and team policy say about each tool the session
+/// has, for this folder: what a surface marks without reading the ledger
+/// itself (SPEC R-GUI.13).
+///
+/// A blocking read of the settings file, like "Trust this folder?". Called
+/// when the session starts, when it learns its tools, when it sends a message
+/// (another session may have saved an answer since), and when an answer is
+/// saved or forgotten here. The marks are a picture: a call is decided when
+/// it is made, by the rule these are read with.
+pub(crate) fn refresh_tool_marks(state: &mut crate::state::AppState) {
+    use crate::state::ToolMark;
+    use ahma_common::policy::Decision;
+    use ahma_core::agent::{SAVED_TOOL_APPROVAL, standing_tool_decision};
+
+    state.tool_marks.clear();
+    if state.workspace.is_empty() {
+        return;
+    }
+    let workspace = std::path::PathBuf::from(&state.workspace);
+    let grants = ahma_core::approvals::WorkspaceGrants::read(&workspace);
+    for tool in &state.tools_list {
+        let permitted = grants.allows(&tool.name).then_some(SAVED_TOOL_APPROVAL);
+        let mark = match standing_tool_decision(&tool.name, &workspace, permitted) {
+            Decision::Allow { .. } => ToolMark::AlwaysAllowed,
+            Decision::Deny { .. } => ToolMark::Forbidden,
+            Decision::Ask => continue,
+        };
+        state.tool_marks.insert(tool.name.clone(), mark);
+    }
 }
 
 /// Read the user-invocable Agent Skills from disk into the session's list:
@@ -5968,6 +6008,7 @@ fn handle_external_tools_refreshed(
     }
     merged.sort_by(|a, b| a.name.cmp(&b.name));
     state.tools_list = merged;
+    refresh_tool_marks(state);
     push_assistant_message(state, "External MCP tools refreshed.");
 }
 
@@ -6443,6 +6484,7 @@ fn handle_event_tools_list_updated(
     }
     merged.sort_by(|a, b| a.name.cmp(&b.name));
     state.tools_list = merged;
+    refresh_tool_marks(state);
 }
 
 fn handle_event_log_files_updated(
@@ -9441,6 +9483,66 @@ mod tests {
         type_keys(&mut state, "a");
         assert!(state.approval.is_none());
         assert!(saved(), "the second press saved it");
+    }
+
+    /// The marks a surface shows on its tools are the session's picture of the
+    /// saved answers (SPEC R-GUI.13): nothing until something is saved, the
+    /// tool as soon as "always allow" is saved here, what a trusted folder
+    /// covers and no more, and never another folder's answers.
+    #[test]
+    fn saving_always_allow_marks_the_tool_in_this_folder_only() {
+        use crate::state::{AppState, ApprovalGate, ToolMark};
+        let home = tempfile::tempdir().expect("a home");
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let folder = |name: &str| {
+            let dir = home.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dunce::canonicalize(&dir).unwrap()
+        };
+        let (project, other) = (folder("proj"), folder("other"));
+        let tool = |name: &str| crate::mcp_connections::ToolInfo {
+            name: name.to_string(),
+            description: None,
+            input_schema: serde_json::json!({}),
+        };
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = project.to_string_lossy().into_owned();
+        state.tools_list = vec![tool("write_file"), tool("cargo"), tool("search::find")];
+        super::refresh_tool_marks(&mut state);
+        assert!(state.tool_marks.is_empty(), "nothing is saved yet");
+
+        // "Always allow", pressed twice, on a question about write_file.
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        type_keys(&mut state, "aa");
+        assert!(state.approval.is_none(), "answered");
+        assert_eq!(
+            state.tool_marks.get("write_file"),
+            Some(&ToolMark::AlwaysAllowed),
+            "the mark follows the answer without a restart"
+        );
+        assert_eq!(state.tool_marks.len(), 1, "and only that tool");
+
+        // A trusted folder covers what runs inside it, not a server's tool.
+        ahma_core::approvals::trust_workspace(&project).expect("trust");
+        super::refresh_tool_marks(&mut state);
+        assert_eq!(
+            state.tool_marks.get("cargo"),
+            Some(&ToolMark::AlwaysAllowed)
+        );
+        assert!(!state.tool_marks.contains_key("search::find"));
+
+        // Another folder has none of this.
+        state.workspace = other.to_string_lossy().into_owned();
+        super::refresh_tool_marks(&mut state);
+        assert!(state.tool_marks.is_empty(), "answers are per folder");
     }
 
     /// "Any other key takes that offer back" (SPEC R24.10.4) is every key and

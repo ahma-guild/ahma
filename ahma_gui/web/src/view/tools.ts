@@ -26,11 +26,15 @@ interface Panel {
 
 function createTool(): Keyed<Tool> {
   const name = el("span", { class: "tool-name mono" });
+  const mark = el("span", { class: "tool-mark" });
   const about = el("span", { class: "tool-about quiet" });
   return {
-    node: el("li", { class: "tool" }, name, about),
+    node: el("li", { class: "tool" }, el("span", { class: "tool-head" }, name, mark), about),
     patch(tool) {
       setText(name, tool.name);
+      // The words are the server's; which mark it is only picks a colour.
+      setText(mark, tool.mark?.label ?? "");
+      mark.dataset["kind"] = tool.mark?.kind ?? "";
       setText(about, tool.about ?? "");
     },
   };

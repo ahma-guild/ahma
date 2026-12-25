@@ -205,9 +205,45 @@ pub fn covered_by_trust(tool: &str) -> bool {
 pub async fn is_tool_allowed(workspace: &Path, tool: &str) -> bool {
     let settings = AhmaSettings::load_async().await;
     let key = workspace_key_async(workspace).await;
-    let perms = &settings.permissions;
-    perms.is_tool_approved(&key, tool)
-        || (covered_by_trust(tool) && perms.is_workspace_trusted(&key))
+    allowed(&settings.permissions, &key, tool)
+}
+
+/// The one rule for "runs here without asking", for the call
+/// ([`is_tool_allowed`]) and for a surface that shows it ([`WorkspaceGrants`]).
+fn allowed(perms: &PermissionSettings, key: &Path, tool: &str) -> bool {
+    perms.is_tool_approved(key, tool) || (covered_by_trust(tool) && perms.is_workspace_trusted(key))
+}
+
+/// The saved answers for one workspace, read once.
+///
+/// For a surface that shows which tools are always allowed (SPEC R-GUI.13): it
+/// reads the ledger at a moment of its choosing and asks this about each tool,
+/// where a file read per tool, or per frame, would not do. It is a picture of
+/// the ledger and decides nothing: a call asks [`is_tool_allowed`] when it is
+/// made. The default holds no answers, so it allows nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceGrants {
+    perms: PermissionSettings,
+    key: std::path::PathBuf,
+}
+
+impl WorkspaceGrants {
+    /// Read the ledger for `workspace` (synchronous, for the TUI's event
+    /// handler). Fails closed like [`is_tool_approved`]: an unreadable ledger
+    /// allows nothing.
+    pub fn read(workspace: &Path) -> Self {
+        migrate_once();
+        Self {
+            perms: load_permissions(),
+            key: workspace_key(workspace),
+        }
+    }
+
+    /// Whether a call to `tool` would run without a question, by the rule
+    /// [`is_tool_allowed`] uses.
+    pub fn allows(&self, tool: &str) -> bool {
+        allowed(&self.perms, &self.key, tool)
+    }
 }
 
 /// Whether `workspace` is a trusted folder (synchronous, for the TUI).
@@ -404,6 +440,39 @@ mod tests {
             "a parent of home"
         );
         assert!(!trust_allowed(Path::new("/"), Some(home.path())), "root");
+    }
+
+    /// What a surface shows as "always allowed" is what a call would be
+    /// allowed: a saved answer for this folder, or a trusted folder for a tool
+    /// that stays inside it, and never another folder's answer.
+    #[test]
+    fn a_picture_of_the_ledger_allows_what_a_call_would_be_allowed() {
+        let here = PathBuf::from("/ws/a");
+        let mut ledger = perms(&[("/ws/a", &["write_file"]), ("/ws/b", &["cargo_build"])]);
+        let grants = |perms: &PermissionSettings| WorkspaceGrants {
+            perms: perms.clone(),
+            key: here.clone(),
+        };
+        let seen = grants(&ledger);
+        assert!(seen.allows("write_file"));
+        assert!(!seen.allows("cargo_build"), "another folder's answer");
+        assert!(!seen.allows("read_file"), "never answered");
+        assert!(!WorkspaceGrants::default().allows("write_file"));
+
+        ledger.approve_tool(&here, TRUSTED_WORKSPACE_TOOL, None, None);
+        let trusted = grants(&ledger);
+        assert!(trusted.allows("cargo_build"), "inside the trusted folder");
+        assert!(
+            !trusted.allows("server::search"),
+            "an external server's tool runs outside the sandbox trust covers"
+        );
+        for tool in ["write_file", "cargo_build", "server::search", "read_file"] {
+            assert_eq!(
+                trusted.allows(tool),
+                allowed(&ledger, &here, tool),
+                "{tool}: the picture and the call share one rule"
+            );
+        }
     }
 
     fn perms(pairs: &[(&str, &[&str])]) -> PermissionSettings {
