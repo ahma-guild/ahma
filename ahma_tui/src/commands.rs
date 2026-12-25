@@ -297,6 +297,28 @@ pub const COMMANDS: &[Command] = &[
         Category::Work,
         Authority::Shows,
     ),
+    // What the log pane's keys do (SPEC R24.15.9).
+    row(
+        "/log wrap",
+        "Wrap the log's lines",
+        "wrap long log lines, or cut them at the edge",
+        Category::Work,
+        Authority::Shows,
+    ),
+    row(
+        "/log files",
+        "Switch log file",
+        "choose which log file the pane shows",
+        Category::Work,
+        Authority::Shows,
+    ),
+    row(
+        "/log filter [text]",
+        "Filter the log",
+        "show only log lines with the text; no text shows every line",
+        Category::Work,
+        Authority::Shows,
+    ),
     // A `log_monitor` tool call in the session's own MCP session.
     row(
         "/log file <path> [prompt]",

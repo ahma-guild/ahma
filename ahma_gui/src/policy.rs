@@ -301,6 +301,10 @@ mod tests {
                 "/tasks",
                 "/chat",
                 "/log",
+                // They change how the terminal's log pane shows it.
+                "/log wrap",
+                "/log files",
+                "/log filter",
                 // A tool call, but on any path the human names.
                 "/log file",
                 // Read, and not shown on the page yet.
