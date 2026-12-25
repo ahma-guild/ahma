@@ -176,6 +176,7 @@ impl WebFrontend {
             ("chat", serde_json::to_string(&project::chat(state))),
             ("log", serde_json::to_string(&project::log(state))),
             ("gates", serde_json::to_string(&project::gates(state))),
+            ("commands", serde_json::to_string(&project::commands(state))),
         ];
         let previous = self.published.borrow().clone();
         let mut regions = Vec::with_capacity(fresh.len());
@@ -931,7 +932,10 @@ mod tests {
             let first = published.borrow().clone();
             assert!(first.rev >= 1);
             let names: Vec<_> = first.regions.iter().map(|r| r.name).collect();
-            assert_eq!(names, ["header", "work", "chat", "log", "gates"]);
+            assert_eq!(
+                names,
+                ["header", "work", "chat", "log", "gates", "commands"]
+            );
             let gates = &first
                 .regions
                 .iter()

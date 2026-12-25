@@ -72,6 +72,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../web/dist/md.js"),
     },
     Asset {
+        path: "/dist/slash.js",
+        content_type: JS,
+        body: include_str!("../web/dist/slash.js"),
+    },
+    Asset {
         path: "/dist/sse.js",
         content_type: JS,
         body: include_str!("../web/dist/sse.js"),

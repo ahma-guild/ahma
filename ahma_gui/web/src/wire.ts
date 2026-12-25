@@ -16,6 +16,20 @@ export interface View {
   chat?: Chat;
   log?: Log;
   gates?: Gates;
+  commands?: Commands;
+}
+
+/** The slash commands, for the `/` menu. Sent once: it does not change with the chat. */
+export interface Commands {
+  items: Command[];
+}
+
+export interface Command {
+  /** As advertised, with its argument placeholders: `/mcp add http <url> [name]`. */
+  command: string;
+  about: string;
+  /** Why this session does not run it, and where it is done; null when it runs here. */
+  refused: string | null;
 }
 
 export interface Header {

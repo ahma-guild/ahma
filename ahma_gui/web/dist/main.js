@@ -97,6 +97,8 @@ function draw(s) {
         drawView(work, next.work);
     if (changed.has("chat"))
         drawView(chat, next.chat);
+    if (changed.has("commands"))
+        chat.setCommands(next.commands?.items ?? []);
     if (changed.has("log"))
         drawView(log, next.log);
 }

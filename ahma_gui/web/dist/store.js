@@ -3,7 +3,7 @@
 // whole regions (never a deep merge), and a region the View leaves out keeps its
 // previous object, so "did this region change" is a reference comparison.
 import { PROTOCOL } from "./wire.js";
-export const REGIONS = ["header", "work", "chat", "log", "gates"];
+export const REGIONS = ["header", "work", "chat", "log", "gates", "commands"];
 export const initialState = {
     rev: 0,
     header: null,
@@ -11,6 +11,7 @@ export const initialState = {
     chat: null,
     log: null,
     gates: null,
+    commands: null,
     protocolError: null,
 };
 function isRecord(x) {

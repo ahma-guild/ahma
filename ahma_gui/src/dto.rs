@@ -34,6 +34,27 @@ pub struct View {
     pub log: Option<Log>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gates: Option<Gates>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Commands>,
+}
+
+/// The slash commands, for the page's `/` menu. Its own region because it does
+/// not change while a reply streams, so it is sent once and not with every
+/// token.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Commands {
+    pub items: Vec<Command>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Command {
+    /// As advertised, with its argument placeholders: `/mcp add http <url> [name]`.
+    pub command: String,
+    pub about: String,
+    /// Why this session does not run it, and where it is done (SPEC R-GUI.9).
+    /// `None`: it runs here. The page shows a refused command, disabled, with
+    /// this beside it; whether it runs is decided where the text is parsed.
+    pub refused: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
