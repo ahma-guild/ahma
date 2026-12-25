@@ -150,6 +150,11 @@ fn intent_error(e: IntentError) -> Response {
             "This is not available here. Use `ahma tui` for it.",
         ),
         IntentError::Nothing => (StatusCode::CONFLICT, "nothing", "There was nothing to do."),
+        IntentError::TurnRunning => (
+            StatusCode::CONFLICT,
+            "turn_running",
+            "A reply is still coming. Stop it, or wait for it, then choose who to talk to.",
+        ),
     };
     error(status, code, message)
 }
@@ -991,6 +996,12 @@ mod tests {
                 "bad_request",
             ),
             (Err(IntentError::Nothing), StatusCode::CONFLICT, "nothing"),
+            // In the words a human acts on: the page shows them as they are.
+            (
+                Err(IntentError::TurnRunning),
+                StatusCode::CONFLICT,
+                "A reply is still coming. Stop it, or wait",
+            ),
             (
                 Err(IntentError::NeedsConfirm),
                 StatusCode::CONFLICT,

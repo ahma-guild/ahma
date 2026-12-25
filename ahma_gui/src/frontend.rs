@@ -56,6 +56,7 @@ pub enum IntentError {
     NotOffered,
     NotAllowed,
     Nothing,
+    TurnRunning,
 }
 
 impl From<Refused> for IntentError {
@@ -67,6 +68,7 @@ impl From<Refused> for IntentError {
             Refused::NotOffered => Self::NotOffered,
             Refused::NotAllowed => Self::NotAllowed,
             Refused::Nothing => Self::Nothing,
+            Refused::TurnRunning => Self::TurnRunning,
         }
     }
 }
@@ -331,6 +333,7 @@ pub fn to_intent(wire: WireIntent) -> Intent {
         },
         WireIntent::OpenSection { key } => Intent::OpenSection { key },
         WireIntent::ChatWith { key } => Intent::ChatWith { key },
+        WireIntent::ChatWithAhma {} => Intent::ChatWithAhma,
         WireIntent::ToggleOpOutput { id, instance } => Intent::ToggleOpOutput {
             op: op(id, instance),
         },

@@ -69,7 +69,11 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   of what this session found when it started: adding or removing a server is done in `ahma tui`
   (`/mcp add`, `/mcp remove`), and the panel shows the change, or a server that was not running
   then, once `ahma web` is started again.
-- **Chat**: with a window's model; stop a running reply.
+- **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
+  the page says who the next message goes to: **To ahma** until you press *Chat with this
+  window* in the work list, then that window by the name the list gives it, with *Talk to ahma
+  instead* beside it. Each keeps its own conversation. Who you are talking to does not change
+  while a reply is coming; the page says so if you ask.
 - **Log**: the ahma log.
 - **Permission questions**: sandbox grants, web egress and tool approvals, pinned where they
   cannot be missed. Deny is always available and acts at once. An answer that grants becomes

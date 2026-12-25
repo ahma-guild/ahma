@@ -25,3 +25,12 @@ export function formatDuration(ms: number): string {
 export function looksLikeFullCode(typed: string): boolean {
   return /^[0-9A-Z]{8}$/.test(typed.replace(/[\s-]/g, "").toUpperCase());
 }
+
+/**
+ * Who the next message goes to: ahma until a window is chosen, then that
+ * window by the name the work list gives it (its key if the server sent none).
+ */
+export function chatTargetName(chat: { target: string | null; target_title?: string | null }): string {
+  if (chat.target === null) return "ahma";
+  return chat.target_title ?? chat.target;
+}

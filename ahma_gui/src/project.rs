@@ -365,10 +365,7 @@ pub fn work(state: &AppState) -> Work {
                         SectionKind::Ended => "ended",
                         SectionKind::Local => "local",
                     },
-                    title: clean(&match h.ordinal {
-                        Some(n) => format!("{} #{n}", h.client),
-                        None => h.client.clone(),
-                    }),
+                    title: section_title(h),
                     scope: clean(&h.scope_short),
                     running: h.running,
                     counts: counts(&h.counts),
@@ -386,6 +383,29 @@ pub fn work(state: &AppState) -> Work {
             })
             .collect(),
     }
+}
+
+/// What a section of the work list is called: its client, and which of that
+/// client's windows it is when there are several.
+fn section_title(header: &ahma_tui::work_view::SectionHeader) -> String {
+    clean(&match header.ordinal {
+        Some(n) => format!("{} #{n}", header.client),
+        None => header.client.clone(),
+    })
+}
+
+/// The name of the window chat is pointed at, as the work list shows it
+/// (`ahma_tui/SPEC.md` R-UI.8); its key when the list does not have it.
+fn target_title(state: &AppState, key: &str) -> String {
+    // Built here and not taken from the last `work`: a region is projected on
+    // its own, and a name read from a stale list is the wrong window's.
+    state.rebuild_work_view(ahma_tui::ui::wall_ms());
+    state
+        .work_sections
+        .borrow()
+        .iter()
+        .find(|section| section.key == key)
+        .map_or_else(|| clean(key), |section| section_title(&section.header))
 }
 
 pub fn chat(state: &AppState) -> Chat {
@@ -452,6 +472,10 @@ pub fn chat(state: &AppState) -> Chat {
             Turn { phase, tool }
         }),
         target: state.active_target_instance.as_deref().map(clean),
+        target_title: state
+            .active_target_instance
+            .as_deref()
+            .map(|key| target_title(state, key)),
     }
 }
 
@@ -1283,6 +1307,61 @@ mod tests {
             (help.title.as_str(), help.category.as_str()),
             ("Keyboard reference", "Help")
         );
+    }
+
+    // ── chat target ──────────────────────────────────────────────────────────
+
+    fn client(id: &str, name: &str) -> ahma_common::hub::InstanceInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "pid": 7,
+            "mode": "stdio",
+            "scope": "/work/proj",
+            "label": "ahma",
+            "client": name,
+            "session_id": format!("sess-{id}"),
+        }))
+        .expect("an instance as the hub sends it")
+    }
+
+    /// The page says who the next message goes to beside where it is typed
+    /// (`ahma_tui/SPEC.md` R-UI.8). An instance key is a UUID: the name is the
+    /// one the work list shows for that window, so the two can be matched by
+    /// eye. With nothing chosen there is no name to give: it is ahma.
+    #[test]
+    fn the_chat_target_is_named_as_the_work_list_names_it() {
+        let mut s = state();
+        s.active_instances = vec![client("a", "claude-code"), client("b", "claude-code")];
+        assert_eq!(chat(&s).target, None);
+        assert_eq!(chat(&s).target_title, None);
+
+        for key in ["a", "b"] {
+            s.active_target_instance = Some(key.to_string());
+            let listed = work(&s)
+                .sections
+                .into_iter()
+                .find(|section| section.key == key)
+                .expect("the window is in the work list")
+                .title;
+            let chat = chat(&s);
+            assert_eq!(chat.target.as_deref(), Some(key));
+            assert_eq!(chat.target_title, Some(listed), "{key}");
+        }
+        let a = {
+            s.active_target_instance = Some("a".to_string());
+            chat(&s).target_title.unwrap()
+        };
+        let b = {
+            s.active_target_instance = Some("b".to_string());
+            chat(&s).target_title.unwrap()
+        };
+        assert_ne!(a, b, "two windows of one client are told apart");
+        assert!(a.contains("claude-code"), "{a}");
+
+        // A window that is not listed (it closed, or belongs to a project the
+        // list is not showing) is still named by something: its key.
+        s.active_target_instance = Some("gone\u{202E}".to_string());
+        assert_eq!(chat(&s).target_title.as_deref(), Some("gone\\u{202E}"));
     }
 
     // ── tools ────────────────────────────────────────────────────────────────

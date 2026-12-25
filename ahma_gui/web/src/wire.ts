@@ -180,7 +180,10 @@ export interface Denial {
 export interface Chat {
   entries: Entry[];
   turn: Turn | null;
+  /** The key of the window the next message goes to; null is ahma. */
   target: string | null;
+  /** What the work list calls that window. */
+  target_title: string | null;
 }
 
 export interface Turn {
@@ -305,6 +308,7 @@ export type WireIntent =
   | { type: "re_raise_grant"; id: string; instance?: string | null }
   | { type: "open_section"; key: string | null }
   | { type: "chat_with"; key: string }
+  | { type: "chat_with_ahma" }
   | { type: "toggle_op_output"; id: string; instance?: string | null }
   | { type: "toggle_project_filter" }
   | { type: "close_dialog"; id: string }

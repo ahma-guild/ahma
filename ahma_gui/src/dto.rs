@@ -247,8 +247,10 @@ pub struct Denial {
 pub struct Chat {
     pub entries: Vec<Entry>,
     pub turn: Option<Turn>,
-    /// Which window the next turn goes to.
+    /// Which window the next turn goes to, by its key; `None` is ahma.
     pub target: Option<String>,
+    /// What the work list calls that window (`ahma_tui/SPEC.md` R-UI.8).
+    pub target_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -472,6 +474,8 @@ pub enum WireIntent {
     ChatWith {
         key: String,
     },
+    /// Back to ahma from a window's chat (`ahma_tui/SPEC.md` R-UI.8).
+    ChatWithAhma {},
     ToggleOpOutput {
         id: String,
         instance: Option<String>,
@@ -538,6 +542,16 @@ mod tests {
     #[test]
     fn the_page_can_say_only_what_the_allow_list_names() {
         let ok = |v: serde_json::Value| serde_json::from_value::<WireIntent>(v);
+        // Who the next message goes to: a window by its key, or ahma.
+        assert_eq!(
+            ok(json!({"type": "chat_with", "key": "w"})).unwrap(),
+            WireIntent::ChatWith { key: "w".into() }
+        );
+        assert_eq!(
+            ok(json!({"type": "chat_with_ahma"})).unwrap(),
+            WireIntent::ChatWithAhma {}
+        );
+        assert!(ok(json!({"type": "chat_with_ahma", "key": "w"})).is_err());
         assert_eq!(
             ok(json!({"type": "submit", "text": "hello"})).unwrap(),
             WireIntent::Submit {

@@ -702,10 +702,13 @@ fn selected_instance_header_key(state: &crate::state::AppState) -> Option<String
     })
 }
 
-/// Send chat turns to the window `key`, for a surface that is not the terminal
-/// (SPEC R-UI): the terminal's [`activate_window_chat`] without the model-setup
-/// wizard, which only the terminal can show. With no model configured it says
-/// where to configure one.
+/// Send chat turns to the window `key` (SPEC R-UI.8): the request a surface
+/// makes through the controller. It names where chat should be, so asking for
+/// where it already is changes nothing; the terminal's own key, which opens
+/// and closes a window's chat, is [`activate_window_chat`].
+///
+/// With no model configured, a session that cannot show the model-setup
+/// wizard says where to configure one.
 pub(crate) fn chat_with(
     state: &mut crate::state::AppState,
     key: &str,
@@ -717,7 +720,30 @@ pub(crate) fn chat_with(
         );
         return Err(crate::controller::Refused::NotAllowed);
     }
-    activate_window_chat(key, state);
+    if state.active_target_instance.as_deref() == Some(key) {
+        return Ok(());
+    }
+    if state.turn.is_some() {
+        return Err(crate::controller::Refused::TurnRunning);
+    }
+    point_chat_at(key, state);
+    Ok(())
+}
+
+/// Send chat turns to ahma, not to a window (SPEC R-UI.8). The window's
+/// conversation is kept for when it is returned to, and its section in the
+/// work list stays as it was: this moves who is spoken to, nothing else.
+pub(crate) fn chat_with_ahma(
+    state: &mut crate::state::AppState,
+) -> Result<(), crate::controller::Refused> {
+    if state.active_target_instance.is_none() {
+        return Ok(());
+    }
+    if state.turn.is_some() {
+        return Err(crate::controller::Refused::TurnRunning);
+    }
+    state.active_target_instance = None;
+    state.switch_transcript("");
     Ok(())
 }
 
@@ -743,7 +769,13 @@ fn activate_window_chat(key: &str, state: &mut crate::state::AppState) {
         return;
     }
 
-    state.open_section(key, now);
+    point_chat_at(key, state);
+}
+
+/// Open the window `key`'s section and conversation and send chat turns to it,
+/// with the model that window last used.
+fn point_chat_at(key: &str, state: &mut crate::state::AppState) {
+    state.open_section(key, crate::ui::wall_ms());
     state.active_target_instance = Some(key.to_string());
     state.switch_transcript(key);
 
