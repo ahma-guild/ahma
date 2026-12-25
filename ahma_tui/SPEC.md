@@ -386,6 +386,11 @@ tree. The view must be correct **at startup**, not only for events that happen a
     - **R24.15.4 — A key shown is a key that works where it is shown.** The work list's letter
       keys act only while the work list has the keyboard; text that names one says how to get
       there when the keyboard is in the box.
+    - **R24.15.6 — A key acts when it goes down.** A terminal that reports a key coming up
+      (Windows always does) reports one tap as two events. Only the press, and a repeat while
+      it is held, is a key: a release types nothing and answers nothing. Read as a second
+      press, the release of one `a` would be the second `a` that saves "always allow"
+      (R24.10.4).
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run

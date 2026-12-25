@@ -276,6 +276,12 @@ fn paste(state: &mut crate::state::AppState, text: &str) {
 fn handle_key(key: crossterm::event::KeyEvent, state: &mut crate::state::AppState) {
     use crossterm::event::{KeyCode, KeyModifiers};
 
+    // A key acts when it goes down (SPEC R24.15.6). A Windows terminal also
+    // reports it coming up, which is not a second press.
+    if key.kind == crossterm::event::KeyEventKind::Release {
+        return;
+    }
+
     // Any keystroke disarms the startup auto-open: the user has taken the
     // wheel.
     state.auto_view_pending = false;
@@ -11841,6 +11847,42 @@ mod tests {
         for c in text.chars() {
             tap(state, crossterm::event::KeyCode::Char(c));
         }
+    }
+
+    /// One tap is one key (SPEC R24.15.6). A Windows terminal reports the key
+    /// coming up as well as going down; taken as a second press, every letter
+    /// was typed twice and one `a` on a tool approval saved always-allow.
+    #[test]
+    fn a_key_coming_up_is_not_a_second_press() {
+        use crate::state::ApprovalGate;
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let event = |c: char, kind| {
+            let mut event = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            event.kind = kind;
+            event
+        };
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::handle_key(event('x', KeyEventKind::Press), &mut state);
+        super::handle_key(event('x', KeyEventKind::Release), &mut state);
+        assert_eq!(state.chat_input_text(), "x", "one tap, one letter");
+        // Held down, it repeats, and each repeat is a key.
+        super::handle_key(event('x', KeyEventKind::Repeat), &mut state);
+        assert_eq!(state.chat_input_text(), "xx");
+
+        state.clear_chat_input();
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        super::handle_key(event('a', KeyEventKind::Press), &mut state);
+        super::handle_key(event('a', KeyEventKind::Release), &mut state);
+        let gate = state
+            .approval
+            .as_ref()
+            .expect("one tap of `a` saves nothing");
+        assert!(gate.confirm_always, "and the offer it made still stands");
     }
 
     /// The first screen is somewhere to type (SPEC R24.15.1). It used to be a
