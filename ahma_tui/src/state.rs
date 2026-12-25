@@ -586,6 +586,16 @@ pub enum ToolMark {
     Forbidden,
 }
 
+impl ToolMark {
+    /// The words for it, the same on every surface.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AlwaysAllowed => "always allowed here",
+            Self::Forbidden => "not allowed by policy",
+        }
+    }
+}
+
 /// One Agent Skill a human can invoke, as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSkill {

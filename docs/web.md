@@ -75,7 +75,8 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   answered "always allow" for it, or you trusted the folder and the tool stays inside it. One
   marked *not allowed by policy* is forbidden by your team's policy, whatever was saved. Type
   `always allowed` in the filter to list them. The marks are what the session last read (they
-  follow an answer you save, and are read again with each message you send); to take an answer
+  follow an answer you save, and are read again with each message you send and by `/tools`,
+  which prints the same list in the conversation); to take an answer
   back, use `ahma permissions revoke tool <name>` (see [permissions](permissions.md)). A tool
   with no mark makes no promise either way. The marks are for the folder this session was
   started in: a window working in another folder keeps its own saved answers, and an "always

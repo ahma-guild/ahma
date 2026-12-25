@@ -4730,7 +4730,11 @@ fn handle_tools_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bo
         return false;
     }
 
-    push_assistant_message(state, format_tools_list_message(&state.tools_list));
+    // Another session, or `ahma permissions`, may have saved or taken back an
+    // answer since the marks were read (SPEC R-GUI.13).
+    refresh_tool_marks(state);
+    let message = format_tools_list_message(&state.tools_list, &state.tool_marks);
+    push_assistant_message(state, message);
     true
 }
 
@@ -4910,16 +4914,25 @@ fn handle_export_nav_command(cmd: &str, state: &mut crate::state::AppState) -> b
     true
 }
 
-fn format_tools_list_message(tools: &[crate::mcp_connections::ToolInfo]) -> String {
+/// The answer to `/tools`: each tool, what the saved answers say about it
+/// when they say anything (SPEC R-GUI.13), and what it does.
+fn format_tools_list_message(
+    tools: &[crate::mcp_connections::ToolInfo],
+    marks: &std::collections::HashMap<String, crate::state::ToolMark>,
+) -> String {
     if tools.is_empty() {
         return "No tools discovered yet.".to_string();
     }
     let mut content = format!("{} tool(s) available:\n", tools.len());
     for tool in tools {
+        let mark = marks
+            .get(&tool.name)
+            .map(|m| format!(" ({})", m.label()))
+            .unwrap_or_default();
         if let Some(desc) = &tool.description {
-            content.push_str(&format!("- **{}**: {}\n", tool.name, desc));
+            content.push_str(&format!("- **{}**{mark}: {}\n", tool.name, desc));
         } else {
-            content.push_str(&format!("- {}\n", tool.name));
+            content.push_str(&format!("- {}{mark}\n", tool.name));
         }
     }
     content.trim_end().to_string()
@@ -9543,6 +9556,68 @@ mod tests {
         state.workspace = other.to_string_lossy().into_owned();
         super::refresh_tool_marks(&mut state);
         assert!(state.tool_marks.is_empty(), "answers are per folder");
+    }
+
+    /// `/tools` says what the page's Tools panel says (SPEC R-GUI.13), on
+    /// every surface: each tool, and the mark the saved answers give it. It
+    /// reads them again first, so an answer saved by another session shows.
+    #[test]
+    fn slash_tools_lists_each_tool_with_what_the_saved_answers_say() {
+        use crate::state::{AppState, ChatEntry, ToolMark};
+        let home = tempfile::tempdir().expect("a home");
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = dunce::canonicalize(&project).unwrap();
+        let tool = |name: &str, about: Option<&str>| crate::mcp_connections::ToolInfo {
+            name: name.to_string(),
+            description: about.map(str::to_string),
+            input_schema: serde_json::json!({}),
+        };
+        let said = |state: &AppState| {
+            state
+                .chat
+                .entries()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    ChatEntry::Assistant { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = project.to_string_lossy().into_owned();
+        state.tools_list = vec![
+            tool("cargo", None),
+            tool("write_file", Some("Write a file.")),
+        ];
+        assert!(super::handle_tools_nav_command("/tools", &mut state));
+        assert_eq!(
+            said(&state),
+            "2 tool(s) available:\n- cargo\n- **write_file**: Write a file.",
+            "nothing is saved, so nothing is marked"
+        );
+
+        // Saved by someone else: another session, or `ahma permissions`.
+        ahma_core::approvals::remember_tool_approval(&project, "write_file").expect("saved");
+        ahma_core::approvals::remember_tool_approval(&project, "cargo").expect("saved");
+        assert!(state.tool_marks.is_empty(), "not read yet");
+        assert!(super::handle_tools_nav_command("/tools", &mut state));
+        assert_eq!(
+            said(&state),
+            "2 tool(s) available:\n\
+             - cargo (always allowed here)\n\
+             - **write_file** (always allowed here): Write a file."
+        );
+        assert_eq!(
+            state.tool_marks.get("cargo"),
+            Some(&ToolMark::AlwaysAllowed),
+            "and the page's panel has the same marks"
+        );
     }
 
     /// "Any other key takes that offer back" (SPEC R24.10.4) is every key and

@@ -82,22 +82,12 @@ pub struct Tool {
     pub mark: Option<ToolMark>,
 }
 
-/// A mark on a tool: which one, for the page's styling, and its words.
+/// A mark on a tool: which one, for the page's styling, and its words (the
+/// session's, so `/tools` says the same).
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct ToolMark {
     pub kind: &'static str,
     pub label: &'static str,
-}
-
-impl ToolMark {
-    pub const ALWAYS_ALLOWED: Self = Self {
-        kind: "allowed",
-        label: "always allowed here",
-    };
-    pub const FORBIDDEN: Self = Self {
-        kind: "forbidden",
-        label: "not allowed by policy",
-    };
 }
 
 /// The dialog a command opened, or none. A region of its own, so that it is
@@ -707,7 +697,10 @@ mod tests {
                 tools: vec![Tool {
                     name: "search::web".to_string(),
                     about: None,
-                    mark: Some(ToolMark::ALWAYS_ALLOWED),
+                    mark: Some(ToolMark {
+                        kind: "allowed",
+                        label: "always allowed here",
+                    }),
                 }],
             }],
         };

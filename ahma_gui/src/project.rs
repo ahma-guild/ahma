@@ -735,9 +735,12 @@ pub fn tools(state: &AppState) -> Tools {
         let tool = Tool {
             name: clean(&t.name),
             about: t.description.as_deref().and_then(tool_about),
-            mark: state.tool_marks.get(&t.name).map(|held| match held {
-                ahma_tui::state::ToolMark::AlwaysAllowed => ToolMark::ALWAYS_ALLOWED,
-                ahma_tui::state::ToolMark::Forbidden => ToolMark::FORBIDDEN,
+            mark: state.tool_marks.get(&t.name).map(|held| ToolMark {
+                kind: match held {
+                    ahma_tui::state::ToolMark::AlwaysAllowed => "allowed",
+                    ahma_tui::state::ToolMark::Forbidden => "forbidden",
+                },
+                label: held.label(),
             }),
         };
         match of_server(&t.name) {
