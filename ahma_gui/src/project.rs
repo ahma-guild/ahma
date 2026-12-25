@@ -776,6 +776,36 @@ pub fn tools(state: &AppState) -> Tools {
             tools,
         });
     }
+
+    // Agent Skills last: not something the model calls, but something the
+    // human can, so each is named by the line that runs it. From the
+    // session's own list; nothing is read from disk here.
+    let skills: Vec<Tool> = state
+        .agent_skills
+        .iter()
+        .map(|s| Tool {
+            name: format!("/skill {}", clean(&s.name)),
+            about: tool_about(&s.description),
+        })
+        .collect();
+    let skills_status = match skills.len() {
+        0 => "none found".to_string(),
+        1 => "1 skill".to_string(),
+        n => format!("{n} skills"),
+    };
+    let summary = if skills.is_empty() {
+        summary
+    } else {
+        format!("{summary} · {skills_status}")
+    };
+    groups.push(ToolGroup {
+        key: "skills".to_string(),
+        title: "Agent Skills".to_string(),
+        on: true,
+        reached: "typed in the message box".to_string(),
+        status: skills_status,
+        tools: skills,
+    });
     Tools { summary, groups }
 }
 
@@ -1435,10 +1465,10 @@ mod tests {
     fn the_tools_panel_lists_ahmas_own_tools_and_then_each_server() {
         let panel = tools(&state_with_servers());
         let titles: Vec<&str> = panel.groups.iter().map(|g| g.title.as_str()).collect();
-        assert_eq!(titles, ["ahma", "search", "local", "idle"]);
+        assert_eq!(titles, ["ahma", "search", "local", "idle", "Agent Skills"]);
 
-        let [ahma, search, local, idle] = &panel.groups[..] else {
-            panic!("four groups")
+        let [ahma, search, local, idle, _skills] = &panel.groups[..] else {
+            panic!("five groups")
         };
         assert_eq!(names(ahma), ["await", "run_terminal_command"]);
         assert_eq!(ahma.reached, "built in");
@@ -1452,7 +1482,16 @@ mod tests {
         // What each group says for itself, and the panel in one line when it
         // is closed: the page writes neither.
         let said: Vec<&str> = panel.groups.iter().map(|g| g.status.as_str()).collect();
-        assert_eq!(said, ["2 tools", "1 tool", "no tools found yet", "off"]);
+        assert_eq!(
+            said,
+            [
+                "2 tools",
+                "1 tool",
+                "no tools found yet",
+                "off",
+                "none found"
+            ]
+        );
         // The count is of ahma's own tools, as its group says: not the
         // servers' with them.
         assert_eq!(
@@ -1464,7 +1503,7 @@ mod tests {
         let mut keys: Vec<&str> = panel.groups.iter().map(|g| g.key.as_str()).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 4);
+        assert_eq!(keys.len(), 5);
         let mut named_ahma = state_with_servers();
         named_ahma.mcp_connections.servers[0].name = "ahma".to_string();
         let panel = tools(&named_ahma);
@@ -1506,6 +1545,50 @@ mod tests {
         assert_eq!(names(&panel.groups[0]), ["await", "run_terminal_command"]);
     }
 
+    /// Agent Skills are the panel's last group (SPEC R-GUI.13): each by the
+    /// line that runs it, from what the session last found on disk. Nothing
+    /// is read here.
+    #[test]
+    fn the_tools_panel_lists_agent_skills_by_the_line_that_runs_them() {
+        let mut s = state();
+        let none = tools(&s);
+        let group = none.groups.last().expect("a skills group");
+        assert_eq!(
+            (group.key.as_str(), group.title.as_str()),
+            ("skills", "Agent Skills")
+        );
+        assert!(group.tools.is_empty());
+        assert_eq!(group.status, "none found");
+        assert!(!none.summary.contains("skill"), "{}", none.summary);
+
+        s.agent_skills = vec![
+            ahma_tui::state::AgentSkill {
+                name: "review".into(),
+                description: "Review the diff.\nThen report.".into(),
+            },
+            ahma_tui::state::AgentSkill {
+                name: "ship\u{202E}".into(),
+                description: String::new(),
+            },
+        ];
+        let panel = tools(&s);
+        let group = panel.groups.last().expect("a skills group");
+        assert_eq!(group.status, "2 skills");
+        assert_eq!(group.reached, "typed in the message box");
+        assert!(group.on);
+        assert_eq!(group.tools[0].name, "/skill review");
+        assert_eq!(group.tools[0].about.as_deref(), Some("Review the diff."));
+        assert_eq!(
+            group.tools[1].name, "/skill ship\\u{202E}",
+            "a name cannot reorder what is shown (R-GUI.5)"
+        );
+        assert_eq!(group.tools[1].about, None);
+        assert!(panel.summary.ends_with(" · 2 skills"), "{}", panel.summary);
+
+        s.agent_skills.truncate(1);
+        assert_eq!(tools(&s).groups.last().unwrap().status, "1 skill");
+    }
+
     /// A server's configuration is where its credential is: a key among a
     /// stdio server's arguments, a token in a URL's path, query or user name
     /// (SPEC R-GUI.13). The page is told the scheme and host, or the program's
@@ -1520,7 +1603,8 @@ mod tests {
                 "built in",
                 "https://mcp.example.com:8443",
                 "program npx",
-                "http://127.0.0.1:7000"
+                "http://127.0.0.1:7000",
+                "typed in the message box"
             ]
         );
         let sent = serde_json::to_string(&panel).unwrap();

@@ -183,6 +183,9 @@ impl Session {
         // in a log file the user was never told about.
         crate::app::drain_startup_notices(&mut state);
         crate::app::load_granted_scopes(&mut state);
+        // Skills are files: read once here, so a surface that lists them
+        // never reads the disk while drawing (SPEC R-GUI.13).
+        crate::app::refresh_agent_skills(&mut state);
         // Trusting a folder and the first-run tour write to the user's files:
         // only a surface that may save answers asks (SPEC R-GUI.9).
         if state.caps.persistent_answers {

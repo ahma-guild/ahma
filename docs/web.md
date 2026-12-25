@@ -71,6 +71,9 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   of what this session found when it started: adding or removing a server is done in `ahma tui`
   (`/mcp add`, `/mcp remove`), and the panel shows the change, or a server that was not running
   then, once `ahma web` is started again.
+  Its last group is your Agent Skills, each shown as the line that runs it (`/skill <name>`)
+  with what it is for. Skills are read when the page's session starts; type `/skills` to read
+  them again after adding one.
 - **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
   the page says who the next message goes to: **To ahma** until you press *Chat with this
   window* in the work list, then that window by the name the list gives it, with *Talk to ahma

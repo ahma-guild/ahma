@@ -3720,11 +3720,39 @@ fn find_user_skill(
         .cloned()
 }
 
+/// Read the user-invocable Agent Skills from disk into the session's list:
+/// what a surface shows without reading the disk itself (SPEC R-GUI.13).
+/// Called when the session starts and wherever it lists skills.
+pub(crate) fn refresh_agent_skills(state: &mut crate::state::AppState) {
+    if state.workspace.is_empty() {
+        state.agent_skills.clear();
+        return;
+    }
+    let set = ahma_common::skills::discover_skills(std::path::Path::new(&state.workspace));
+    remember_agent_skills(state, &set.skills);
+}
+
+fn remember_agent_skills(
+    state: &mut crate::state::AppState,
+    skills: &[ahma_common::skills::Skill],
+) {
+    state.agent_skills = skills
+        .iter()
+        .filter(|s| s.user_invocable)
+        .map(|s| crate::state::AgentSkill {
+            name: s.name.clone(),
+            description: s.description.clone(),
+        })
+        .collect();
+}
+
 /// Post the `/skills` listing into the chat, disclosing skipped skill
 /// directories rather than hiding them.
 fn list_skills(state: &mut crate::state::AppState) {
+    let set = ahma_common::skills::discover_skills(std::path::Path::new(&state.workspace));
+    // The same read is what every surface's list of skills now shows.
+    remember_agent_skills(state, &set.skills);
     let workspace = std::path::Path::new(&state.workspace);
-    let set = ahma_common::skills::discover_skills(workspace);
 
     let mut msg = if set.skills.is_empty() {
         format_searched_roots(workspace)
@@ -3840,12 +3868,13 @@ fn compose_skill_prompt(skill: &ahma_common::skills::Skill, args: &str) -> Strin
 }
 
 /// `/name` navigator entries for the user-invocable Agent Skills discovered
-/// from the standard roots.
-fn skill_nav_commands(state: &crate::state::AppState) -> Vec<crate::state::NavCommand> {
-    ahma_common::skills::discover_skills(std::path::Path::new(&state.workspace))
-        .skills
+/// from the standard roots. Opening the navigator is a moment the session
+/// lists skills, so its own list is refreshed by the same read.
+fn skill_nav_commands(state: &mut crate::state::AppState) -> Vec<crate::state::NavCommand> {
+    refresh_agent_skills(state);
+    state
+        .agent_skills
         .iter()
-        .filter(|s| s.user_invocable)
         .map(|s| crate::state::NavCommand {
             command: format!("/{}", s.name),
             description: format!("Agent Skill — {}", s.description),
@@ -12512,6 +12541,44 @@ mod tests {
             state
         }
 
+        /// What a surface lists is what the session last read from disk
+        /// (SPEC R-GUI.13): at `/skills`, and when the navigator opens.
+        #[test]
+        fn the_sessions_skill_list_is_refreshed_when_it_lists_them() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut state = skill_state(&tmp);
+            assert!(state.agent_skills.is_empty(), "nothing read yet");
+
+            // Skills in the home's own roots are found too, so the list is
+            // asked about the two this test wrote and nothing else.
+            let has =
+                |state: &AppState, name: &str| state.agent_skills.iter().any(|s| s.name == name);
+            super::super::refresh_agent_skills(&mut state);
+            assert!(has(&state, "tui-test"));
+            let found = state
+                .agent_skills
+                .iter()
+                .find(|s| s.name == "tui-test")
+                .expect("listed");
+            assert_eq!(found.description, "Exercise the TUI skill runner.");
+
+            // A skill added since is listed after `/skills`.
+            let dir = tmp
+                .path()
+                .join(".agents")
+                .join("skills")
+                .join("second-skill");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                "---\nname: second-skill\ndescription: Another.\n---\nBody.\n",
+            )
+            .unwrap();
+            assert!(!has(&state, "second-skill"), "not before it is asked for");
+            super::super::submit_text(&mut state, "/skills".to_string());
+            assert!(has(&state, "second-skill") && has(&state, "tui-test"));
+        }
+
         #[test]
         fn slash_name_invokes_skill_with_payload() {
             let tmp = tempfile::tempdir().unwrap();
@@ -12626,7 +12693,7 @@ mod tests {
                 !super::super::handle_skills_nav_command("/model-only", &mut state),
                 "user-invocable: false must not be /name-invocable"
             );
-            let nav = super::super::skill_nav_commands(&state);
+            let nav = super::super::skill_nav_commands(&mut state);
             assert!(nav.iter().any(|c| c.command == "/tui-test"));
             assert!(!nav.iter().any(|c| c.command == "/model-only"));
 
