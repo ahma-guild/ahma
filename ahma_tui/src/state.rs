@@ -730,6 +730,38 @@ fn strip_placeholders(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The part of a command's label that is typed as written (`/mcp add http` of
+/// `/mcp add http <url> [name]`), and whether an argument must follow it.
+///
+/// `<…>` is an argument the command cannot run without; `[…]` and `{…}` may be
+/// left out, so a `<…>` inside one of them (`[--name <n>]`) is optional too.
+fn typed_part(label: &str) -> (&str, bool) {
+    let typed = label
+        .find(['<', '[', '{'])
+        .map_or(label, |at| &label[..at])
+        .trim_end();
+    let mut depth = 0usize;
+    let mut required = false;
+    for c in label.chars() {
+        match c {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            '<' if depth == 0 => required = true,
+            _ => {}
+        }
+    }
+    (typed, required)
+}
+
+/// What follows `name` in `text` when `text` is `name`, whitespace, and then
+/// possibly arguments: `Some("")` while only the space has been typed. Case is
+/// ignored in the name, as the navigator ignores it when matching.
+fn arguments_after<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let head = text.get(..name.len())?;
+    let rest = &text[name.len()..];
+    (head.eq_ignore_ascii_case(name) && rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 /// Advance `selected` by one step through a list of length `len`, wrapping
 /// around at either end. Returns `selected` unchanged when `len == 0` (empty
 /// list has no valid index to move to).
@@ -742,6 +774,16 @@ fn wrapping_step(selected: usize, len: usize, forward: bool) -> usize {
     } else {
         selected.checked_sub(1).unwrap_or(len - 1)
     }
+}
+
+/// What Enter in the command navigator does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavEnter {
+    /// Run this command.
+    Run(String),
+    /// The highlighted command takes an argument that was not typed: its name
+    /// is now in the input, and nothing is run.
+    NeedsArgument,
 }
 
 /// State for the `/` command navigator overlay.
@@ -782,6 +824,10 @@ impl CommandNavigator {
     /// part of the name, so they are never matched: `/q` once highlighted
     /// `/doctor [question]` above `/quit`.
     ///
+    /// 0. the query is the name and then a space: the command is chosen and
+    ///    its arguments are being typed, so it stays in view as the reminder
+    ///    of what they are (the longest such name first: `log file ` is
+    ///    `/log file <path>`, not `/log`);
     /// 0. `/quit`, when the query is a prefix of `quit` or `exit` (`/q`, `/e`);
     /// 1. the name starts with the query;
     /// 2. a word of the name starts with it;
@@ -797,7 +843,9 @@ impl CommandNavigator {
         }
         let name = strip_placeholders(&cmd.command.to_lowercase());
         let name = name.trim_start_matches('/');
-        if name.starts_with(q) {
+        if arguments_after(q, name).is_some() {
+            Some(0)
+        } else if name.starts_with(q) {
             Some(1)
         } else if name
             .split(|c: char| !c.is_alphanumeric())
@@ -834,8 +882,18 @@ impl CommandNavigator {
                 .into_iter()
                 .filter_map(|c| Self::match_rank(&c, &query).map(|r| (r, c)))
                 .collect();
-            // Stable: within a rank the table's own order is kept.
-            ranked.sort_by_key(|(rank, _)| *rank);
+            // Stable: within a rank the table's own order is kept, except that
+            // of the commands whose arguments are being typed (rank 0 with a
+            // space in the query) the most specific is first.
+            let typing_arguments = query.contains(char::is_whitespace);
+            ranked.sort_by_key(|(rank, c)| {
+                let specific = if *rank == 0 && typing_arguments {
+                    usize::MAX - strip_placeholders(&c.command).len()
+                } else {
+                    0
+                };
+                (*rank, specific)
+            });
             self.completions = ranked.into_iter().map(|(_, c)| c).collect();
         }
         if self.ranked_for != query {
@@ -853,19 +911,43 @@ impl CommandNavigator {
         self.selected = wrapping_step(self.selected, self.completions.len(), false);
     }
 
-    /// Apply the selected completion to the input field (TAB).
+    /// Put the highlighted command in the input field (TAB): the part that is
+    /// typed as written, and a space when it takes arguments. Its placeholders
+    /// are never put there, and arguments already typed for it are kept.
     pub fn tab_complete(&mut self) {
-        if let Some(cmd) = self.completions.get(self.selected) {
-            self.input = cmd.command.trim_start_matches('/').to_string();
+        let Some(row) = self.completions.get(self.selected) else {
+            return;
+        };
+        let (typed, _) = typed_part(&row.command);
+        let name = typed.trim_start_matches('/');
+        if arguments_after(&self.input, name).is_some() {
+            return;
         }
+        let takes_arguments = typed.len() < row.command.len();
+        self.input = format!("{name}{}", if takes_arguments { " " } else { "" });
     }
 
-    /// The command string of the currently selected entry, or the raw input.
-    pub fn selected_command(&self) -> String {
-        self.completions
-            .get(self.selected)
-            .map(|c| c.command.clone())
-            .unwrap_or_else(|| format!("/{}", self.input))
+    /// What Enter does with the highlighted row (`ahma_tui/SPEC.md`, "The
+    /// command navigator never runs a placeholder").
+    ///
+    /// With no row highlighted, or with arguments typed after the highlighted
+    /// command's name, what was typed is run. Otherwise the command is run by
+    /// its name alone, unless it cannot run without an argument: then its name
+    /// goes in the input, ready for the argument, and nothing is run.
+    pub fn enter(&mut self) -> NavEnter {
+        let Some(row) = self.completions.get(self.selected) else {
+            return NavEnter::Run(format!("/{}", self.input));
+        };
+        let (typed, needs_argument) = typed_part(&row.command);
+        let name = typed.trim_start_matches('/');
+        if arguments_after(&self.input, name).is_some_and(|args| !args.is_empty()) {
+            return NavEnter::Run(format!("/{}", self.input.trim()));
+        }
+        if !needs_argument {
+            return NavEnter::Run(typed.to_string());
+        }
+        self.input = format!("{name} ");
+        NavEnter::NeedsArgument
     }
 }
 
@@ -5364,7 +5446,7 @@ mod tests {
         nav.input = "q".to_string();
         nav.refresh_completions(&[]);
         assert_eq!(nav.selected, 0);
-        assert_eq!(nav.selected_command(), "/quit");
+        assert_eq!(nav.enter(), NavEnter::Run("/quit".into()));
     }
 
     /// SPEC R-SK8: discovered Agent Skills appear in the `/` navigator and
@@ -5385,6 +5467,149 @@ mod tests {
         nav.input = "zzz-no-match".to_string();
         nav.refresh_completions(&[]);
         assert!(!nav.completions.iter().any(|c| c.command == "/my-skill"));
+    }
+
+    // ── the navigator's Enter and Tab ────────────────────────────────────────
+
+    fn nav_on(command: &str) -> CommandNavigator {
+        let mut nav = CommandNavigator::opened(&["cargo".to_string()], Vec::new());
+        nav.selected = nav
+            .completions
+            .iter()
+            .position(|c| c.command == command)
+            .unwrap_or_else(|| panic!("{command} is not in the navigator"));
+        nav
+    }
+
+    /// A row's label carries its arguments as placeholders (`<name>`,
+    /// `[search]`, `{json}`). They tell the reader what to type; they are not
+    /// what is run. Enter once dispatched the label as it stood, so choosing
+    /// `/agent save <name>` saved a profile called `<name>`.
+    #[test]
+    fn enter_never_runs_a_placeholder() {
+        let count = CommandNavigator::opened(&["cargo".to_string()], Vec::new())
+            .completions
+            .len();
+        assert!(count > 30, "every command is listed ({count})");
+        for i in 0..count {
+            let mut nav = CommandNavigator::opened(&["cargo".to_string()], Vec::new());
+            nav.selected = i;
+            let label = nav.completions[i].command.clone();
+            match nav.enter() {
+                NavEnter::Run(cmd) => assert!(
+                    !cmd.contains(['<', '[', '{']),
+                    "{label} would run as {cmd:?}"
+                ),
+                NavEnter::NeedsArgument => assert!(
+                    !nav.input.contains(['<', '[', '{']) && nav.input.ends_with(' '),
+                    "{label} left {:?} to type after",
+                    nav.input
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn enter_on_a_command_that_needs_an_argument_waits_for_it() {
+        for (label, typed) in [
+            ("/agent save <name>", "agent save "),
+            ("/mcp add http <url> [name]", "mcp add http "),
+            ("/mcp add stdio <cmd> [args] [--name <n>]", "mcp add stdio "),
+            ("/mcp remove <name>", "mcp remove "),
+            ("/log file <path> [prompt]", "log file "),
+            ("/doctor fix <n>", "doctor fix "),
+            ("/run <tool> {json}", "run "),
+        ] {
+            let mut nav = nav_on(label);
+            assert_eq!(nav.enter(), NavEnter::NeedsArgument, "{label}");
+            assert_eq!(nav.input, typed, "{label}: ready for its argument");
+
+            // The row stays in view as the reminder of what to type, and a
+            // second Enter with nothing typed still runs nothing.
+            nav.refresh_completions(&[]);
+            assert_eq!(
+                nav.completions.first().map(|c| c.command.as_str()),
+                Some(label),
+                "{label} is still shown"
+            );
+            assert_eq!(nav.enter(), NavEnter::NeedsArgument, "{label} again");
+        }
+    }
+
+    #[test]
+    fn enter_runs_what_was_typed_once_the_argument_is_there() {
+        let mut nav = nav_on("/agent save <name>");
+        assert_eq!(nav.enter(), NavEnter::NeedsArgument);
+        nav.input.push_str("mine");
+        nav.refresh_completions(&[]);
+        assert_eq!(nav.enter(), NavEnter::Run("/agent save mine".into()));
+    }
+
+    /// An argument in `[…]` may be left out, so the command runs without it.
+    #[test]
+    fn enter_runs_a_command_whose_arguments_are_all_optional() {
+        for (label, runs) in [
+            ("/settings [search]", "/settings"),
+            ("/analyze [op_id]", "/analyze"),
+            ("/quit", "/quit"),
+            ("/mcp list", "/mcp list"),
+            ("/run cargo", "/run cargo"),
+        ] {
+            let mut nav = nav_on(label);
+            assert_eq!(nav.enter(), NavEnter::Run(runs.into()), "{label}");
+        }
+    }
+
+    /// Arguments typed after a command's name keep its row in view, are run
+    /// as typed whichever matching row is highlighted, and survive Tab.
+    #[test]
+    fn arguments_typed_after_a_name_are_run_as_typed() {
+        for (typed, row) in [
+            ("settings Sandbox", "/settings [search]"),
+            ("doctor fix 2", "/doctor fix <n>"),
+            (
+                "mcp add http https://example.test/mcp docs",
+                "/mcp add http <url> [name]",
+            ),
+        ] {
+            let mut nav = CommandNavigator::opened(&[], Vec::new());
+            nav.input = typed.to_string();
+            nav.refresh_completions(&[]);
+            assert_eq!(
+                nav.completions.first().map(|c| c.command.as_str()),
+                Some(row),
+                "{typed}"
+            );
+            for i in 0..nav.completions.len() {
+                nav.selected = i;
+                if arguments_after(
+                    typed,
+                    typed_part(&nav.completions[i].command)
+                        .0
+                        .trim_start_matches('/'),
+                )
+                .is_none()
+                {
+                    continue;
+                }
+                nav.tab_complete();
+                assert_eq!(nav.input, typed, "Tab keeps what was typed");
+                assert_eq!(nav.enter(), NavEnter::Run(format!("/{typed}")), "row {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn tab_completes_the_part_that_is_typed_as_written() {
+        for (label, input) in [
+            ("/mcp add http <url> [name]", "mcp add http "),
+            ("/settings [search]", "settings "),
+            ("/quit", "quit"),
+        ] {
+            let mut nav = nav_on(label);
+            nav.tab_complete();
+            assert_eq!(nav.input, input, "{label}");
+        }
     }
 
     #[test]

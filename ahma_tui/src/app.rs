@@ -2250,11 +2250,18 @@ fn refresh_navigator_completions(state: &mut crate::state::AppState) {
 }
 
 fn submit_navigator_command(state: &mut crate::state::AppState) {
-    let Some(cmd) = state.navigator().map(|n| n.selected_command()) else {
+    use crate::state::NavEnter;
+    let Some(entered) = state.navigator_mut().map(|n| n.enter()) else {
         return;
     };
-    state.close_modal();
-    dispatch_nav_command(&cmd, state);
+    match entered {
+        NavEnter::Run(cmd) => {
+            state.close_modal();
+            dispatch_nav_command(&cmd, state);
+        }
+        // The command's name is now in the input; show what matches it.
+        NavEnter::NeedsArgument => refresh_navigator_completions(state),
+    }
 }
 
 fn handle_settings_key(
@@ -10283,6 +10290,34 @@ mod tests {
             "  · context 32768 (server)"
         );
         assert_eq!(label(false, None, None), "");
+    }
+
+    /// Enter in the `/` navigator on a row that needs an argument runs nothing:
+    /// the navigator stays open with the command's name typed, ready for it.
+    #[test]
+    fn enter_in_the_navigator_does_not_run_a_row_that_needs_an_argument() {
+        use crate::state::ModalState;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::open_navigator(&mut state);
+        let ModalState::Navigator(nav) = &mut state.modal else {
+            panic!("the navigator is open");
+        };
+        nav.selected = nav
+            .completions
+            .iter()
+            .position(|c| c.command == "/run <tool> {json}")
+            .expect("the /run row");
+
+        super::submit_navigator_command(&mut state);
+        let ModalState::Navigator(nav) = &state.modal else {
+            panic!("the navigator stays open: {:?}", state.modal);
+        };
+        assert_eq!(nav.input, "run ");
+        assert!(
+            state.chat.entries().is_empty(),
+            "nothing ran, so nothing was answered: {:?}",
+            state.chat.entries()
+        );
     }
 
     /// `/provider numctx` works for an Ollama the TUI discovered, with no

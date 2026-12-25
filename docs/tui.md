@@ -190,6 +190,11 @@ onto it and exits when you are done. See [setup.md](setup.md).
 | `#` | Ask the LLM to decompose a goal into steps, then run them in order. Shell steps run inside the sandbox, like any agent command |
 | `!` | **Run a command completely outside the sandbox**, at your full user privilege |
 
+In the navigator a row shows a command's arguments as placeholders: `<name>` must be given,
+`[search]` may be left out. Enter on a row that needs an argument does not run it: its name
+goes in the input with a space after it, for you to type the argument and press Enter again.
+Tab does the same without running anything. A placeholder is never sent as the command.
+
 `!` is the deliberate escape hatch, and it is deliberately narrow: it fires only
 from a keystroke you type, never from an LLM turn, a `#` plan step or a tool
 call. Every use is
