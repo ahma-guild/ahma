@@ -89,10 +89,12 @@ pub enum Intent {
     OpenSection {
         key: Option<String>,
     },
-    /// Send the next chat turns to the window `key`.
+    /// Send the next chat turns to the window `key` (R-UI.8). Not a toggle.
     ChatWith {
         key: String,
     },
+    /// Send the next chat turns to ahma, not to a window (R-UI.8).
+    ChatWithAhma,
     /// Show or hide the tail of an operation's output inline.
     ToggleOpOutput {
         op: OpKey,
@@ -218,6 +220,9 @@ pub enum Refused {
     NotAllowed,
     /// There was nothing to act on.
     Nothing,
+    /// A reply is coming, and what was asked would move the conversation it
+    /// is streaming into (R-UI.8).
+    TurnRunning,
 }
 
 /// Do what a human asked.
@@ -277,6 +282,7 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
             Ok(())
         }
         Intent::ChatWith { key } => crate::app::chat_with(state, &key),
+        Intent::ChatWithAhma => crate::app::chat_with_ahma(state),
         Intent::ToggleOpOutput { op } => {
             if state.find_op(&op).is_none() {
                 return Err(Refused::Stale);
@@ -1083,6 +1089,100 @@ mod tests {
         assert!(!gui.modal.is_open(), "no wizard opened");
         assert!(gui.chat.entries().iter().any(|e| matches!(e,
             crate::state::ChatEntry::Assistant { content, .. } if content.contains("ahma tui"))));
+    }
+
+    fn gui_with_a_model() -> AppState {
+        let mut gui = state(gui_caps());
+        gui.llm_selection = Some(crate::state::LlmSelection::named("p", "m"));
+        gui
+    }
+
+    fn said(state: &mut AppState, text: &str) {
+        state.chat.push(crate::state::ChatEntry::Assistant {
+            content: text.to_string(),
+            streaming: false,
+        });
+    }
+
+    fn says(state: &AppState, text: &str) -> bool {
+        state.chat.entries().iter().any(
+            |e| matches!(e, crate::state::ChatEntry::Assistant { content, .. } if content == text),
+        )
+    }
+
+    /// Pointing chat at a window is a request that names its target (SPEC
+    /// R-UI.3, R-UI.8). A double click sends it twice, and so do two tabs: as
+    /// a toggle the second one undid the first and left the human typing to
+    /// ahma while the page had just said otherwise.
+    #[test]
+    fn pointing_chat_at_the_window_already_chosen_changes_nothing() {
+        let mut gui = gui_with_a_model();
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+        assert_eq!(gui.active_target_instance.as_deref(), Some("w"));
+        said(&mut gui, "from w");
+
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+        assert_eq!(
+            gui.active_target_instance.as_deref(),
+            Some("w"),
+            "not a toggle"
+        );
+        assert!(says(&gui, "from w"), "the same conversation is still shown");
+
+        apply(&mut gui, Intent::ChatWith { key: "x".into() }).unwrap();
+        assert_eq!(gui.active_target_instance.as_deref(), Some("x"));
+        assert!(
+            !says(&gui, "from w"),
+            "each window has its own conversation"
+        );
+    }
+
+    /// The way back to ahma is its own request, not "the same window again".
+    /// Each conversation is kept for when it is returned to.
+    #[test]
+    fn chat_goes_back_to_ahma_when_asked_and_keeps_each_conversation() {
+        let mut gui = gui_with_a_model();
+        said(&mut gui, "from ahma");
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+        said(&mut gui, "from w");
+
+        apply(&mut gui, Intent::ChatWithAhma).unwrap();
+        assert_eq!(gui.active_target_instance, None);
+        assert!(says(&gui, "from ahma") && !says(&gui, "from w"));
+        // Already there: nothing to do, and no error for asking.
+        apply(&mut gui, Intent::ChatWithAhma).unwrap();
+        assert_eq!(gui.active_target_instance, None);
+        assert!(says(&gui, "from ahma"));
+
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+        assert!(says(&gui, "from w") && !says(&gui, "from ahma"));
+    }
+
+    /// A reply streams into the conversation on screen. Moving under it would
+    /// pour one window's answer into another's, so the move is refused, with
+    /// a reason the surface can say where the human asked (the terminal says
+    /// it in its footer, which a page does not have).
+    #[test]
+    fn who_chat_goes_to_does_not_change_under_a_reply_that_is_coming() {
+        let mut gui = gui_with_a_model();
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+        gui.turn = Some(crate::state::ChatTurn::new(Some("w".into())));
+
+        assert_eq!(
+            apply(&mut gui, Intent::ChatWith { key: "x".into() }),
+            Err(Refused::TurnRunning)
+        );
+        assert_eq!(
+            apply(&mut gui, Intent::ChatWithAhma),
+            Err(Refused::TurnRunning)
+        );
+        assert_eq!(gui.active_target_instance.as_deref(), Some("w"));
+        // Asking for where chat already is, is still answered yes.
+        apply(&mut gui, Intent::ChatWith { key: "w".into() }).unwrap();
+
+        gui.turn = None;
+        apply(&mut gui, Intent::ChatWithAhma).unwrap();
+        assert_eq!(gui.active_target_instance, None);
     }
 
     fn web_gate(state: &mut AppState, id: &str) {

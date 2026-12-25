@@ -13,7 +13,7 @@ const header = (workspace: string): Header => ({
   counts: { running: 0, queued: 0, succeeded: 0, failed: 0 },
 });
 const work = (_n: number): Work => ({ all_projects: false, project: null, sections: [] });
-const chat = (ids: number[]): Chat => ({ entries: ids.map((id) => ({ kind: "notice" as const, id, text: `n${id}` })), turn: null, target: null });
+const chat = (ids: number[]): Chat => ({ entries: ids.map((id) => ({ kind: "notice" as const, id, text: `n${id}` })), turn: null, target: null, target_title: null });
 const gates = (waiting: number): Gates => ({ waiting, top: null });
 
 test("the first view carries every region", () => {

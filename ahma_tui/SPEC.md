@@ -395,6 +395,16 @@ takes is a seam, and these rules keep it.
   with its reason.
 - **R-UI.6 — A chat entry keeps its id while it exists**, and an id is never reused, so a surface can tell
   an entry that changed from one that moved.
+- **R-UI.8 — Who a message goes to is named, and choosing it is not a toggle.** A session's messages go
+  to ahma, or to the one window it was pointed at. `Intent::ChatWith` names that window (R-UI.3) and
+  means "point at it": sent for the window already chosen it changes nothing, so a double click, or the
+  same request from a second tab, cannot leave the human talking to something they did not choose.
+  `Intent::ChatWithAhma` is the way back, and it too changes nothing when chat is already ahma's. Neither
+  is taken while a reply is coming: the reply streams into the conversation on screen, and moving would
+  pour one window's answer into another's. The session answers `TurnRunning`, and the surface says so where the
+  human asked. A surface shows who the next message goes to beside where it is typed, by the name its
+  work list gives that window, with the way back next to it. The terminal's own keys still open and close
+  a window's chat with one key (R24); they do not go through `Intent::ChatWith`.
 
 ### R25: Tool-call session reuse (TUI chat)
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatDuration, looksLikeFullCode, shortenPath } from "../src/format.ts";
+import { chatTargetName, formatDuration, looksLikeFullCode, shortenPath } from "../src/format.ts";
 import { backoffDelay } from "../src/stream.ts";
 
 test("paths are shortened to their last segments", () => {
@@ -38,4 +38,12 @@ test("a whole pairing code is recognised the way the server reads it", () => {
   assert.equal(looksLikeFullCode("ABCD-123"), false);
   assert.equal(looksLikeFullCode("ABCD-12345"), false);
   assert.equal(looksLikeFullCode("ABCD-12!4"), false);
+});
+
+test("who a message goes to is ahma until a window is chosen, then that window by its listed name", () => {
+  assert.equal(chatTargetName({ target: null, target_title: null }), "ahma");
+  assert.equal(chatTargetName({ target: "6f1c…", target_title: "claude-code #2" }), "claude-code #2");
+  // An older server sends no name: the key is still better than saying "ahma".
+  assert.equal(chatTargetName({ target: "6f1c", target_title: null }), "6f1c");
+  assert.equal(chatTargetName({ target: "6f1c" }), "6f1c");
 });

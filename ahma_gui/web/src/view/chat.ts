@@ -7,6 +7,7 @@
 
 import { send } from "../act.ts";
 import { el, reconcile, setHidden, setText } from "../dom.ts";
+import { chatTargetName } from "../format.ts";
 import type { Keyed, Mounted } from "../dom.ts";
 import { renderBlocks } from "../md.ts";
 import { NO_ROW, browse, browseChoice, browseKey, firstRunnable, headingAt, matches, onKey, pick } from "../slash.ts";
@@ -153,7 +154,11 @@ function groups(list: readonly Command[], active: number): HTMLElement[] {
 }
 
 export function mount(root: HTMLElement): ChatView {
-  const target = el("span", { class: "chat-target quiet mono" });
+  // Who the next message goes to, beside where it is typed, and the way back.
+  const toName = el("span", { class: "chat-to-name" });
+  const toAhma = el("button", { type: "button", class: "btn btn-small btn-quiet" }, "Talk to ahma instead");
+  const to = el("div", { class: "chat-to" }, el("span", { class: "quiet" }, "To"), toName, toAhma);
+  toAhma.addEventListener("click", () => void send({ type: "chat_with_ahma" }));
   const transcript = el("div", { class: "transcript", role: "log", "aria-live": "off", tabindex: 0, "aria-label": "Conversation" });
   const empty = el("p", { class: "empty" }, "Nothing said yet. Ask something below, or type / for commands.");
   const status = el("div", { class: "chat-status quiet", role: "status" });
@@ -364,9 +369,10 @@ export function mount(root: HTMLElement): ChatView {
     el(
       "section",
       { class: "panel chat", "aria-label": "Chat" },
-      el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Chat"), target),
+      el("div", { class: "panel-head" }, el("h2", { class: "panel-title" }, "Chat")),
       el("div", { class: "transcript-wrap" }, transcript, empty),
       el("div", { class: "chat-bar" }, status, stop),
+      to,
       el("div", { class: "composer-wrap" }, menu, el("div", { class: "composer" }, commandsButton, input, sendButton)),
     ),
   );
@@ -379,7 +385,9 @@ export function mount(root: HTMLElement): ChatView {
       const keepBottom = stick;
       setHidden(empty, chat.entries.length > 0);
       reconcile(list, entries, chat.entries, entryKey, createEntry);
-      setText(target, chat.target === null ? "" : `→ ${chat.target}`);
+      setText(toName, chatTargetName(chat));
+      to.dataset["window"] = String(chat.target !== null);
+      setHidden(toAhma, chat.target === null);
       const turn = chat.turn;
       setText(status, turn === null ? "" : `${turn.phase.replaceAll("-", " ")}${turn.tool === null ? "" : ` · ${turn.tool}`}`);
       setHidden(stop, turn === null);
