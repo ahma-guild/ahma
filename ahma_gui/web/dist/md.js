@@ -52,6 +52,19 @@ export function renderBlocks(blocks, depth = 0) {
             }
             case "quote":
                 return el("blockquote", { class: "md-quote" }, ...renderBlocks(block.blocks, depth + 1));
+            case "table": {
+                // The class is one of two fixed names; anything else the server
+                // might send for a column is no class at all.
+                const cell = (tag, spans, column) => {
+                    const align = block.align[column];
+                    const side = align === "right" || align === "center" ? `md-${align}` : undefined;
+                    return el(tag, { class: side }, ...renderSpans(spans));
+                };
+                const head = el("tr", {}, ...block.head.map((spans, i) => cell("th", spans, i)));
+                const rows = block.rows.map((row) => el("tr", {}, ...row.map((spans, i) => cell("td", spans, i))));
+                // A wide table scrolls inside its own box, never the conversation.
+                return el("div", { class: "md-table-box" }, el("table", { class: "md-table" }, el("thead", {}, head), el("tbody", {}, ...rows)));
+            }
             case "rule":
                 return el("hr", { class: "md-rule" });
             default:

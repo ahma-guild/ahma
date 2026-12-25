@@ -326,7 +326,25 @@ pub enum Block {
     Quote {
         blocks: Vec<Block>,
     },
+    /// A table: one alignment per column, the header's cells, then each row's.
+    /// A cell is spans, never blocks: Markdown allows nothing else in one.
+    Table {
+        align: Vec<Align>,
+        head: Vec<Vec<Span>>,
+        rows: Vec<Vec<Vec<Span>>>,
+    },
     Rule,
+}
+
+/// How a table column's cells line up. `None` is a column whose rule has no
+/// colon: the page's own default, not "left".
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    None,
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

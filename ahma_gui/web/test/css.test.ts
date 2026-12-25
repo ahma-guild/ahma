@@ -34,6 +34,14 @@ test("a button never shrinks below its label", () => {
   assert.equal(btn.get("max-width"), "100%");
 });
 
+// A table cell inherits `overflow-wrap: anywhere` from `body` too, and a table
+// sizes its columns from min-content: without this a wide table is drawn one
+// letter per line. With it the columns keep their words and the box scrolls.
+test("a wide table scrolls in its own box and keeps its words whole", () => {
+  assert.equal(declarations(".md-table-box").get("overflow-x"), "auto");
+  assert.equal(declarations(".md-table th, .md-table td").get("overflow-wrap"), "break-word");
+});
+
 test("the composer's textarea takes the space the button leaves", () => {
   const input = declarations(".composer > .input");
   assert.equal(input.get("flex"), "1 1 auto");
