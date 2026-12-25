@@ -753,20 +753,14 @@ async fn resolve_tool_approval(
     let no_approval_needed =
         !needs_approval(call_name, cfg.tool_approval, &cfg.non_mutating_tool_names);
     let decide = |approved_here: bool| {
-        use ahma_common::policy::{self, Action, DefaultAnswer, Facts, Resource};
-        let mut facts = Facts::new(DefaultAnswer::Ask);
-        facts.permitted = if no_approval_needed {
-            Some("changes nothing".to_string())
+        let permitted = if no_approval_needed {
+            Some("changes nothing")
         } else if approved_here {
-            Some("[permissions] tool_approvals".to_string())
+            Some(SAVED_TOOL_APPROVAL)
         } else {
             None
         };
-        policy::decide(
-            &policy::Request::new(Action::CallTool, Resource::Tool(call_name))
-                .in_workspace(&cfg.workspace_root),
-            &facts,
-        )
+        standing_tool_decision(call_name, &cfg.workspace_root, permitted)
     };
     let approved_here = !no_approval_needed
         && crate::approvals::is_tool_allowed(&cfg.workspace_root, call_name).await;
@@ -790,6 +784,31 @@ async fn resolve_tool_approval(
         return true;
     }
     gate.request_approval(call_id, call_name, args_str).await
+}
+
+/// What a saved "always allow", or a trusted folder, is called as the permit
+/// that let a call through.
+pub const SAVED_TOOL_APPROVAL: &str = "[permissions] tool_approvals";
+
+/// What stands about a call to `tool` in `workspace` before anyone is asked
+/// (SPEC R-POLICY.2): team policy may forbid it, a standing permit (`permitted`
+/// names it) lets it run, and anything else asks.
+///
+/// One function for the call (`resolve_tool_approval`) and for a surface
+/// that shows what is always allowed or forbidden (SPEC R-GUI.13), so what is
+/// shown is what a call would meet.
+pub fn standing_tool_decision(
+    tool: &str,
+    workspace: &std::path::Path,
+    permitted: Option<&str>,
+) -> ahma_common::policy::Decision {
+    use ahma_common::policy::{self, Action, DefaultAnswer, Facts, Resource};
+    let mut facts = Facts::new(DefaultAnswer::Ask);
+    facts.permitted = permitted.map(str::to_string);
+    policy::decide(
+        &policy::Request::new(Action::CallTool, Resource::Tool(tool)).in_workspace(workspace),
+        &facts,
+    )
 }
 
 /// The lock serialising approval questions for one tool in one workspace.

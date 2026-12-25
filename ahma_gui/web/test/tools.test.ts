@@ -10,7 +10,7 @@ const group = (title: string, tools: [string, string | null][], on = true): Tool
   on,
   reached: "built in",
   status: `${tools.length} tools`,
-  tools: tools.map(([name, about]) => ({ name, about })),
+  tools: tools.map(([name, about]) => ({ name, about, mark: null })),
 });
 
 const GROUPS: ToolGroup[] = [
@@ -24,6 +24,19 @@ const GROUPS: ToolGroup[] = [
 ];
 
 const shape = (groups: ToolGroup[]): [string, string[]][] => groups.map((g) => [g.title, g.tools.map((t) => t.name)]);
+
+test("a tool is found by its mark, so the always-allowed ones can be listed", () => {
+  const marked: ToolGroup[] = GROUPS.map((g) => ({
+    ...g,
+    tools: g.tools.map((t) => (t.name === "status" || t.name === "search::web" ? { ...t, mark: { kind: "allowed", label: "always allowed here" } } : t)),
+  }));
+  assert.deepEqual(shape(matching(marked, "always allowed")), [
+    ["ahma", ["status"]],
+    ["search", ["search::web"]],
+  ]);
+  // An unmarked tool does not match "null" or "undefined".
+  assert.deepEqual(matching(GROUPS, "undefined"), []);
+});
 
 test("with nothing typed every group is listed, the one with no tools included", () => {
   assert.equal(matching(GROUPS, ""), GROUPS, "nothing is copied when nothing is filtered");

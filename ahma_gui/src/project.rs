@@ -717,7 +717,8 @@ const TOOL_ABOUT_CHARS: usize = 200;
 ///
 /// Everything here is already in memory. This runs on every flush, so it reads
 /// no file and asks no server: the servers, and what each offers, are what
-/// this session learned when it started. A browser session cannot ask again
+/// this session learned when it started, and a tool's mark is the one the
+/// session last read from the saved answers (`AppState::tool_marks`). A browser session cannot ask again
 /// (`/mcp refresh` starts programs, SPEC R-GUI.9), and a terminal's refresh is
 /// another session's.
 pub fn tools(state: &AppState) -> Tools {
@@ -734,6 +735,13 @@ pub fn tools(state: &AppState) -> Tools {
         let tool = Tool {
             name: clean(&t.name),
             about: t.description.as_deref().and_then(tool_about),
+            mark: state.tool_marks.get(&t.name).map(|held| ToolMark {
+                kind: match held {
+                    ahma_tui::state::ToolMark::AlwaysAllowed => "allowed",
+                    ahma_tui::state::ToolMark::Forbidden => "forbidden",
+                },
+                label: held.label(),
+            }),
         };
         match of_server(&t.name) {
             Some(i) => found[i].push(tool),
@@ -786,6 +794,7 @@ pub fn tools(state: &AppState) -> Tools {
         .map(|s| Tool {
             name: format!("/skill {}", clean(&s.name)),
             about: tool_about(&s.description),
+            mark: None,
         })
         .collect();
     let skills_status = match skills.len() {
@@ -1455,6 +1464,48 @@ mod tests {
 
     fn names(group: &ToolGroup) -> Vec<&str> {
         group.tools.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// A tool the saved answers always allow in this folder is marked, and so
+    /// is one team policy forbids (SPEC R-GUI.13). The marks are the
+    /// session's: nothing is read here, a tool it has no mark for carries
+    /// none, and neither does a skill.
+    #[test]
+    fn a_tool_carries_the_mark_the_session_holds_for_it() {
+        use ahma_tui::state::ToolMark as Held;
+        let mut s = state_with_servers();
+        s.tool_marks.insert("await".into(), Held::AlwaysAllowed);
+        s.tool_marks.insert("search::web".into(), Held::Forbidden);
+        // A mark for a tool the session does not list is not a row.
+        s.tool_marks.insert("gone".into(), Held::AlwaysAllowed);
+        s.agent_skills = vec![ahma_tui::state::AgentSkill {
+            name: "await".into(),
+            description: "Not the tool.".into(),
+        }];
+
+        let panel = tools(&s);
+        let marks: Vec<(&str, Option<&str>)> = panel
+            .groups
+            .iter()
+            .flat_map(|g| &g.tools)
+            .map(|t| (t.name.as_str(), t.mark.map(|m| m.label)))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("await", Some("always allowed here")),
+                ("run_terminal_command", None),
+                ("search::web", Some("not allowed by policy")),
+                ("/skill await", None),
+            ]
+        );
+        let kinds: Vec<&str> = panel
+            .groups
+            .iter()
+            .flat_map(|g| &g.tools)
+            .filter_map(|t| t.mark.map(|m| m.kind))
+            .collect();
+        assert_eq!(kinds, ["allowed", "forbidden"]);
     }
 
     /// MCP is most of what ahma can do, and the page did not show it. The

@@ -49,6 +49,14 @@ export interface Tool {
   name: string;
   /** The first line of its description. */
   about: string | null;
+  /** What the saved answers or team policy say about a call to it here. */
+  mark: ToolMark | null;
+}
+
+/** A mark on a tool: which one (`allowed`, `forbidden`), and its words. */
+export interface ToolMark {
+  kind: string;
+  label: string;
 }
 
 /** The dialog a command opened, or none. */

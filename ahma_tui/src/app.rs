@@ -1314,6 +1314,7 @@ pub(crate) fn resolve_approval_always(state: &mut crate::state::AppState) {
         }
     }
 
+    refresh_tool_marks(state);
     resolve_approval(state, true);
 }
 
@@ -1763,6 +1764,8 @@ fn send_chat_turn(state: &mut crate::state::AppState, base_url: String, model: S
         origin_session_id,
     } = chat_route(state);
 
+    // Another session may have saved or forgotten an answer since.
+    refresh_tool_marks(state);
     state.turn = Some(crate::state::ChatTurn::new(target_instance_id.clone()));
     send_turn_msg(
         state,
@@ -2502,6 +2505,11 @@ fn handle_settings_key(
         }
         _ => {}
     }
+    // The panel can trust this folder, stop trusting it, and forget its saved
+    // answers; each is confirmed with one of these keys.
+    if matches!(key.code, KeyCode::Char(' ') | KeyCode::Enter) {
+        refresh_tool_marks(state);
+    }
 
     true
 }
@@ -2775,6 +2783,7 @@ fn handle_trust_key(key: crossterm::event::KeyEvent, state: &mut crate::state::A
             Err(e) => (LogLevel::Warn, format!("Could not trust {folder}: {e}")),
         }
     };
+    refresh_tool_marks(state);
     set_footer_hint(state, message.clone());
     state.push_log(LogEntry {
         timestamp: ahma_common::timestamp::local_now(),
@@ -3711,6 +3720,37 @@ fn find_user_skill(
         .get(name)
         .filter(|s| s.user_invocable)
         .cloned()
+}
+
+/// Read what the saved answers and team policy say about each tool the session
+/// has, for this folder: what a surface marks without reading the ledger
+/// itself (SPEC R-GUI.13).
+///
+/// A blocking read of the settings file, like "Trust this folder?". Called
+/// when the session starts, when it learns its tools, when it sends a message
+/// (another session may have saved an answer since), and when an answer is
+/// saved or forgotten here. The marks are a picture: a call is decided when
+/// it is made, by the rule these are read with.
+pub(crate) fn refresh_tool_marks(state: &mut crate::state::AppState) {
+    use crate::state::ToolMark;
+    use ahma_common::policy::Decision;
+    use ahma_core::agent::{SAVED_TOOL_APPROVAL, standing_tool_decision};
+
+    state.tool_marks.clear();
+    if state.workspace.is_empty() {
+        return;
+    }
+    let workspace = std::path::PathBuf::from(&state.workspace);
+    let grants = ahma_core::approvals::WorkspaceGrants::read(&workspace);
+    for tool in &state.tools_list {
+        let permitted = grants.allows(&tool.name).then_some(SAVED_TOOL_APPROVAL);
+        let mark = match standing_tool_decision(&tool.name, &workspace, permitted) {
+            Decision::Allow { .. } => ToolMark::AlwaysAllowed,
+            Decision::Deny { .. } => ToolMark::Forbidden,
+            Decision::Ask => continue,
+        };
+        state.tool_marks.insert(tool.name.clone(), mark);
+    }
 }
 
 /// Read the user-invocable Agent Skills from disk into the session's list:
@@ -4690,7 +4730,11 @@ fn handle_tools_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bo
         return false;
     }
 
-    push_assistant_message(state, format_tools_list_message(&state.tools_list));
+    // Another session, or `ahma permissions`, may have saved or taken back an
+    // answer since the marks were read (SPEC R-GUI.13).
+    refresh_tool_marks(state);
+    let message = format_tools_list_message(&state.tools_list, &state.tool_marks);
+    push_assistant_message(state, message);
     true
 }
 
@@ -4870,16 +4914,25 @@ fn handle_export_nav_command(cmd: &str, state: &mut crate::state::AppState) -> b
     true
 }
 
-fn format_tools_list_message(tools: &[crate::mcp_connections::ToolInfo]) -> String {
+/// The answer to `/tools`: each tool, what the saved answers say about it
+/// when they say anything (SPEC R-GUI.13), and what it does.
+fn format_tools_list_message(
+    tools: &[crate::mcp_connections::ToolInfo],
+    marks: &std::collections::HashMap<String, crate::state::ToolMark>,
+) -> String {
     if tools.is_empty() {
         return "No tools discovered yet.".to_string();
     }
     let mut content = format!("{} tool(s) available:\n", tools.len());
     for tool in tools {
+        let mark = marks
+            .get(&tool.name)
+            .map(|m| format!(" ({})", m.label()))
+            .unwrap_or_default();
         if let Some(desc) = &tool.description {
-            content.push_str(&format!("- **{}**: {}\n", tool.name, desc));
+            content.push_str(&format!("- **{}**{mark}: {}\n", tool.name, desc));
         } else {
-            content.push_str(&format!("- {}\n", tool.name));
+            content.push_str(&format!("- {}{mark}\n", tool.name));
         }
     }
     content.trim_end().to_string()
@@ -5968,6 +6021,7 @@ fn handle_external_tools_refreshed(
     }
     merged.sort_by(|a, b| a.name.cmp(&b.name));
     state.tools_list = merged;
+    refresh_tool_marks(state);
     push_assistant_message(state, "External MCP tools refreshed.");
 }
 
@@ -6443,6 +6497,7 @@ fn handle_event_tools_list_updated(
     }
     merged.sort_by(|a, b| a.name.cmp(&b.name));
     state.tools_list = merged;
+    refresh_tool_marks(state);
 }
 
 fn handle_event_log_files_updated(
@@ -9441,6 +9496,128 @@ mod tests {
         type_keys(&mut state, "a");
         assert!(state.approval.is_none());
         assert!(saved(), "the second press saved it");
+    }
+
+    /// The marks a surface shows on its tools are the session's picture of the
+    /// saved answers (SPEC R-GUI.13): nothing until something is saved, the
+    /// tool as soon as "always allow" is saved here, what a trusted folder
+    /// covers and no more, and never another folder's answers.
+    #[test]
+    fn saving_always_allow_marks_the_tool_in_this_folder_only() {
+        use crate::state::{AppState, ApprovalGate, ToolMark};
+        let home = tempfile::tempdir().expect("a home");
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let folder = |name: &str| {
+            let dir = home.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dunce::canonicalize(&dir).unwrap()
+        };
+        let (project, other) = (folder("proj"), folder("other"));
+        let tool = |name: &str| crate::mcp_connections::ToolInfo {
+            name: name.to_string(),
+            description: None,
+            input_schema: serde_json::json!({}),
+        };
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = project.to_string_lossy().into_owned();
+        state.tools_list = vec![tool("write_file"), tool("cargo"), tool("search::find")];
+        super::refresh_tool_marks(&mut state);
+        assert!(state.tool_marks.is_empty(), "nothing is saved yet");
+
+        // "Always allow", pressed twice, on a question about write_file.
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        type_keys(&mut state, "aa");
+        assert!(state.approval.is_none(), "answered");
+        assert_eq!(
+            state.tool_marks.get("write_file"),
+            Some(&ToolMark::AlwaysAllowed),
+            "the mark follows the answer without a restart"
+        );
+        assert_eq!(state.tool_marks.len(), 1, "and only that tool");
+
+        // A trusted folder covers what runs inside it, not a server's tool.
+        ahma_core::approvals::trust_workspace(&project).expect("trust");
+        super::refresh_tool_marks(&mut state);
+        assert_eq!(
+            state.tool_marks.get("cargo"),
+            Some(&ToolMark::AlwaysAllowed)
+        );
+        assert!(!state.tool_marks.contains_key("search::find"));
+
+        // Another folder has none of this.
+        state.workspace = other.to_string_lossy().into_owned();
+        super::refresh_tool_marks(&mut state);
+        assert!(state.tool_marks.is_empty(), "answers are per folder");
+    }
+
+    /// `/tools` says what the page's Tools panel says (SPEC R-GUI.13), on
+    /// every surface: each tool, and the mark the saved answers give it. It
+    /// reads them again first, so an answer saved by another session shows.
+    #[test]
+    fn slash_tools_lists_each_tool_with_what_the_saved_answers_say() {
+        use crate::state::{AppState, ChatEntry, ToolMark};
+        let home = tempfile::tempdir().expect("a home");
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = dunce::canonicalize(&project).unwrap();
+        let tool = |name: &str, about: Option<&str>| crate::mcp_connections::ToolInfo {
+            name: name.to_string(),
+            description: about.map(str::to_string),
+            input_schema: serde_json::json!({}),
+        };
+        let said = |state: &AppState| {
+            state
+                .chat
+                .entries()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    ChatEntry::Assistant { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = project.to_string_lossy().into_owned();
+        state.tools_list = vec![
+            tool("cargo", None),
+            tool("write_file", Some("Write a file.")),
+        ];
+        assert!(super::handle_tools_nav_command("/tools", &mut state));
+        assert_eq!(
+            said(&state),
+            "2 tool(s) available:\n- cargo\n- **write_file**: Write a file.",
+            "nothing is saved, so nothing is marked"
+        );
+
+        // Saved by someone else: another session, or `ahma permissions`.
+        ahma_core::approvals::remember_tool_approval(&project, "write_file").expect("saved");
+        ahma_core::approvals::remember_tool_approval(&project, "cargo").expect("saved");
+        assert!(state.tool_marks.is_empty(), "not read yet");
+        assert!(super::handle_tools_nav_command("/tools", &mut state));
+        assert_eq!(
+            said(&state),
+            "2 tool(s) available:\n\
+             - cargo (always allowed here)\n\
+             - **write_file** (always allowed here): Write a file."
+        );
+        assert_eq!(
+            state.tool_marks.get("cargo"),
+            Some(&ToolMark::AlwaysAllowed),
+            "and the page's panel has the same marks"
+        );
     }
 
     /// "Any other key takes that offer back" (SPEC R24.10.4) is every key and
