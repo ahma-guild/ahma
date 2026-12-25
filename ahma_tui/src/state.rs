@@ -370,6 +370,12 @@ impl ChatHistory {
         self.base + index as u64
     }
 
+    /// The id the next entry will get. It only grows, so a larger value than
+    /// one read earlier means something was added since.
+    pub fn end_id(&self) -> u64 {
+        self.base + self.entries.len() as u64
+    }
+
     /// Drop completed entries, keeping only work still in progress: assistant
     /// output that is still streaming and tool calls awaiting a result. Used by
     /// `/clear` so an ongoing turn is not yanked off the screen mid-flight.
@@ -938,22 +944,20 @@ impl PickerState {
 /// Which panel currently receives keyboard input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Focus {
-    /// The unified work view — what the TUI opens into (SPEC R24.9). It is the
-    /// answer to "what is happening on my behalf", which is what someone opens
-    /// this window to find out; chat is a thing you then choose to do.
-    #[default]
+    /// The work view: its letters are keys while it has the keyboard, and
+    /// only then (SPEC R24.15.4).
     Work,
-    /// The chat pane, when it is open.
+    /// The message box, which is always on screen and is where the keyboard
+    /// starts (SPEC R24.15.1). The conversation above it may be closed.
+    #[default]
     Chat,
     Log,
 }
 
 impl Focus {
-    fn active_order(chat_open: bool, log_open: bool) -> Vec<Self> {
-        let mut order = vec![Self::Work];
-        if chat_open {
-            order.push(Self::Chat);
-        }
+    fn active_order(log_open: bool) -> Vec<Self> {
+        // The message box is always there to go to (SPEC R24.15.3).
+        let mut order = vec![Self::Work, Self::Chat];
         if log_open {
             order.push(Self::Log);
         }
@@ -961,14 +965,14 @@ impl Focus {
     }
 
     /// Cycle through active panels.
-    pub fn cycle_next_active(self, tasks_open: bool, log_open: bool) -> Self {
-        let order = Self::active_order(tasks_open, log_open);
+    pub fn cycle_next_active(self, log_open: bool) -> Self {
+        let order = Self::active_order(log_open);
         let pos = order.iter().position(|&f| f == self).unwrap_or(0);
         order[(pos + 1) % order.len()]
     }
 
-    pub fn cycle_prev_active(self, tasks_open: bool, log_open: bool) -> Self {
-        let order = Self::active_order(tasks_open, log_open);
+    pub fn cycle_prev_active(self, log_open: bool) -> Self {
+        let order = Self::active_order(log_open);
         let pos = order.iter().position(|&f| f == self).unwrap_or(0);
         order[(pos + order.len() - 1) % order.len()]
     }
@@ -4754,14 +4758,16 @@ mod tests {
     /// where the cycle starts and returns to (SPEC R24.9).
     #[test]
     fn focus_cycles_from_the_work_view_outwards() {
-        assert_eq!(Focus::Work.cycle_next_active(true, true), Focus::Chat);
-        assert_eq!(Focus::Chat.cycle_next_active(true, true), Focus::Log);
-        assert_eq!(Focus::Log.cycle_next_active(true, true), Focus::Work);
-        assert_eq!(Focus::Log.cycle_prev_active(true, true), Focus::Chat);
-        assert_eq!(Focus::Work.cycle_prev_active(true, true), Focus::Log);
+        assert_eq!(Focus::Work.cycle_next_active(true), Focus::Chat);
+        assert_eq!(Focus::Chat.cycle_next_active(true), Focus::Log);
+        assert_eq!(Focus::Log.cycle_next_active(true), Focus::Work);
+        assert_eq!(Focus::Log.cycle_prev_active(true), Focus::Chat);
+        assert_eq!(Focus::Work.cycle_prev_active(true), Focus::Log);
 
-        // With nothing else open there is nowhere else to go.
-        assert_eq!(Focus::Work.cycle_next_active(false, false), Focus::Work);
+        // The message box is always there to go to (SPEC R24.15.3).
+        assert_eq!(Focus::Work.cycle_next_active(false), Focus::Chat);
+        assert_eq!(Focus::Chat.cycle_next_active(false), Focus::Work);
+        assert_eq!(Focus::Chat.cycle_prev_active(false), Focus::Work);
     }
 
     #[test]

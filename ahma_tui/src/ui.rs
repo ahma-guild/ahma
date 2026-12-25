@@ -1377,21 +1377,15 @@ fn draw_chat_body(frame: &mut Frame, state: &AppState, theme: &Theme, chat_conte
 }
 
 /// The main screen: a header bar, the work view, whatever panes are open below
-/// it, and a footer (SPEC R24.9).
+/// it, the message box, and a footer (SPEC R24.9, R24.15).
 ///
-/// The work view is home. Chat is a pane you open, and its input box exists
-/// only while it is open — the old layout drew an input box on every frame,
-/// which made "type a message" the thing the window was for, when what the
-/// window is for is seeing what is being done on your behalf.
+/// The message box is drawn in every state: with nothing on screen to type
+/// into, talking to ahma was something to find out about. The conversation
+/// above it is a pane that opens when there is something in it.
 fn draw_chat_layout(frame: &mut Frame, state: &AppState, theme: &Theme) {
     let full = frame.area();
     let approval_h = compute_approval_height(state);
-
-    let input_h = if state.chat_open {
-        compute_chat_input_height(state, full.width)
-    } else {
-        0
-    };
+    let input_h = compute_chat_input_height(state, full.width);
 
     let [header_a, body_a, approval_a, input_a, footer_a] = Layout::vertical([
         Constraint::Length(1),
@@ -1418,12 +1412,7 @@ fn draw_chat_layout(frame: &mut Frame, state: &AppState, theme: &Theme) {
     if state.approval.is_some() {
         draw_approval(frame, state, theme, approval_a);
     }
-    if state.chat_open {
-        draw_input_box(frame, state, theme, input_a);
-    } else {
-        // Nothing may claim clicks for a pane that is not on screen.
-        state.chat_input_area.set(Rect::default());
-    }
+    draw_input_box(frame, state, theme, input_a);
     draw_chat_footer(frame, state, theme, footer_a);
 }
 
@@ -2587,8 +2576,11 @@ fn input_placeholder_paragraph(
                 .and_then(|i| i.client.as_deref().or(Some(&i.label)))
                 .unwrap_or(t)
         })
-        .unwrap_or("window");
-    let placeholder = format!("Type to chat with {target}... (Esc unfocus · ! cmd · # decompose)");
+        .unwrap_or("ahma");
+    // What the box is for, and the keys that start something else from it
+    // (SPEC R24.15.1). Each is a key that works here.
+    let dots = if unicode { "…" } else { "..." };
+    let placeholder = format!("Message {target}{dots} (/ commands · ? help · ! shell · # goal)");
     let text = if focused {
         let cursor = if unicode { "│" } else { "|" };
         format!("{}{}", cursor, placeholder)
@@ -2655,14 +2647,23 @@ fn draw_chat_footer(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
 
 fn footer_keys_for_focus(focus: Focus) -> Vec<(&'static str, &'static str)> {
     use crate::keymap::{KeyScope, key_docs};
-    let scopes: &[KeyScope] = match focus {
-        Focus::Work => &[KeyScope::Work, KeyScope::Global],
-        Focus::Log => &[KeyScope::Log, KeyScope::Global],
-        _ => &[KeyScope::Chat],
+    let own = match focus {
+        Focus::Work => KeyScope::Work,
+        Focus::Log => KeyScope::Log,
+        Focus::Chat => KeyScope::Chat,
     };
-    scopes
-        .iter()
-        .flat_map(|&scope| key_docs(scope))
+    // In the message box a plain key is text, so of the global keys only the
+    // chords apply there; a pane shows the plain ones, which say the same in
+    // fewer columns (`q`, not Ctrl-C). A key shown is a key that works where
+    // it is shown (SPEC R24.15.4).
+    let in_the_box = focus == Focus::Chat;
+    let is_chord = |doc: &crate::keymap::KeyDoc| {
+        doc.keys
+            .iter()
+            .all(|(_, mods)| mods.contains(crossterm::event::KeyModifiers::CONTROL))
+    };
+    key_docs(own)
+        .chain(key_docs(KeyScope::Global).filter(|doc| is_chord(doc) == in_the_box))
         .filter_map(|d| d.footer.map(|short| (d.label, short)))
         .collect()
 }
@@ -5092,8 +5093,9 @@ fn push_key_section(rows: &mut Vec<HelpRow>, title: &'static str, scope: crate::
 fn help_left_rows() -> Vec<HelpRow> {
     use crate::keymap::KeyScope;
     let mut rows = Vec::new();
-    push_key_section(&mut rows, "GLOBAL", KeyScope::Global);
-    rows.push(("", ""));
+    // The message box first: it is where the keyboard starts (SPEC R24.15.1),
+    // and its prefixes include the one that leaves the sandbox, which must
+    // not be something to scroll for.
     push_key_section(&mut rows, "CHAT INPUT", KeyScope::Chat);
     rows.extend([
         ("", ""),
@@ -5114,6 +5116,8 @@ fn help_left_rows() -> Vec<HelpRow> {
         ("Click a tool call", "Open its arguments and result in full"),
         ("", ""),
     ]);
+    push_key_section(&mut rows, "GLOBAL", KeyScope::Global);
+    rows.push(("", ""));
     push_key_section(&mut rows, "APPROVAL PROMPTS", KeyScope::Gate);
     rows.extend([
         (
@@ -5907,13 +5911,17 @@ mod tests {
                 "{focus:?}: {footer}"
             );
         }
-        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
-        state.focus = Focus::Chat;
+        // The message box is the first screen: its footer says how to send,
+        // how to get to the work list, and how to quit, where `q` is a letter.
+        let state = AppState::new("http://localhost:3000", "HTTP", true);
+        assert_eq!(state.focus, Focus::Chat);
         let footer = render_footer(&state, 120);
-        assert!(
-            footer.contains("send") && footer.contains("help"),
-            "{footer}"
-        );
+        for said in ["Enter send", "Tab work list", "? help", "Ctrl-C quit"] {
+            assert!(footer.contains(said), "{said}: {footer}");
+        }
+        assert!(!footer.contains(" q "), "q is a letter here: {footer}");
+        let at_80 = render_footer(&state, 80);
+        assert!(at_80.contains("Tab work list"), "{at_80}");
     }
 
     /// A fresh hint replaces the key list; it is the thing the user must read.
@@ -6092,13 +6100,14 @@ mod tests {
         };
         let before = screen(&state);
         assert!(
-            before.contains("panels"),
-            "the bar is there to hide: {before}"
+            before.contains("work list") && before.contains("Message ahma"),
+            "the bar and the message box are there to hide: {before}"
         );
         state.setup_view.open_for(ws.path(), Vec::new());
         let after = screen(&state);
         assert!(after.contains("question 1 of 1"), "{after}");
-        assert!(!after.contains("panels"), "{after}");
+        assert!(!after.contains("work list"), "{after}");
+        assert!(!after.contains("Message ahma"), "{after}");
     }
 
     /// End-to-end for the `!pwd` report: the command's actual output must be on
@@ -6164,6 +6173,43 @@ mod tests {
             .collect()
     }
 
+    /// The message box is on the first screen and stays under whatever is
+    /// shown above it (SPEC R24.15.1). Empty, it says what it is for and names
+    /// the keys that start something else.
+    #[test]
+    fn the_message_box_is_on_the_first_screen_and_under_a_zoomed_pane() {
+        let state = AppState::new("http://localhost:3000", "HTTP", true);
+        let screen = render_full_screen(&state, 80, 24);
+        let row = screen
+            .iter()
+            .position(|r| r.contains("Message ahma"))
+            .unwrap_or_else(|| panic!("no message box:\n{}", screen.join("\n")));
+        assert_eq!(row, 22, "directly above the footer");
+        for key in ["/ commands", "? help", "! shell", "# goal"] {
+            assert!(screen[row].contains(key), "{key}: {:?}", screen[row]);
+        }
+        assert_ne!(
+            state.chat_input_area.get(),
+            Rect::default(),
+            "and clickable"
+        );
+        assert!(
+            screen.iter().any(|r| r.contains("Nothing has run")),
+            "the work view is still what the screen shows"
+        );
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.log_window_open = true;
+        state.focus = Focus::Log;
+        state.zoomed = Some(Focus::Log);
+        let screen = render_full_screen(&state, 80, 24);
+        assert!(
+            screen.iter().any(|r| r.contains("Message ahma")),
+            "{}",
+            screen.join("\n")
+        );
+    }
+
     /// Minimal chrome (2026-09-23 review): no frame down the screen's left or
     /// right edge, no bottom rule under a pane, and a short conversation sits
     /// against the input instead of leaving a band of empty rows above it.
@@ -6172,6 +6218,9 @@ mod tests {
         for (w, h) in [(80u16, 24u16), (200, 60)] {
             let mut state = AppState::new("http://localhost:3000", "HTTP", true);
             state.chat_open = true;
+            // The box's cursor is a bar in its first column while it has the
+            // keyboard. That is a cursor, not an edge.
+            state.focus = Focus::Work;
             state.chat.push(ChatEntry::User {
                 text: "hello there".into(),
                 payload: None,
@@ -6880,7 +6929,11 @@ mod tests {
         let bottom = render(200); // clamped to the true maximum
         let rows = help_single_rows();
         let (_, last) = rows.last().expect("help has rows");
-        assert!(top.contains("GLOBAL"), "top shows the first section");
+        assert!(top.contains("CHAT INPUT"), "top shows the first section");
+        assert!(
+            top.contains("OUTSIDE"),
+            "and the prefix that leaves the sandbox, without scrolling"
+        );
         assert!(
             !top.contains(last),
             "the tail must genuinely be off-screen at rest, else this proves nothing"

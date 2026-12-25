@@ -5,9 +5,12 @@ behalf — every editor session's work, every hooked shell command, and the
 commands you run yourself — in one view. (`ahma web` shows the same view in your browser: [docs/web.md](web.md); `ahma desktop` in a window of its own: [docs/desktop.md](desktop.md).) It works over SSH, needs no graphical
 runtime, and is where approval gates are answered.
 
-It is **work-first**: the view you open into is what is being done for you.
-Chat is a thing you then choose to do (`i`, or `/chat`), and the log pane
-(`/log`) and sandbox scope panel (`/scope`) are toggles.
+The screen you open into shows what is being done for you, with a message box
+under it. The keyboard starts in the box: type and press Enter to talk to ahma,
+`/` for commands, `?` for help. The conversation opens when there is something
+in it. `Esc` on an empty box moves to the work list, where the letter keys
+below act, and `Esc` or `Tab` comes back. The log pane (`/log`) and sandbox
+scope panel (`/scope`) are toggles.
 
 ## Quickstart
 
@@ -41,7 +44,9 @@ takes over.
 ── cursor · …/proj-b ── ⟳ npm test ──────────────────────── 1⟳ 3✓ ──
 ── hooks · …/github/ahma ── ✓ pre-commit lint ───────────── 1⟳ 2✓ ──
 ── this terminal (you) ── ! rm -rf build ───────────────────── 1✓ ──
- ↑↓ move  Enter open  Space tail  f all projects  i chat  ? help  q quit
+── ahma: qwen2.5-coder ────────────────────────────────────────────
+│Message ahma… (/ commands · ? help · ! shell · # goal)
+ AHMA │  Enter send  Esc clear / cancel  Tab work list  / commands  ? help  Ctrl-C quit
 ```
 
 - **One status header, in every layout.** Left: the project filter, clients and
@@ -131,18 +136,20 @@ useful ones:
 |-----|--------|
 | Ctrl-C | Cancel the running chat turn; press again (within 2 s) to quit |
 | `q` (in a pane) | Quit — asks you to press it again while operations or a turn are still running |
-| `Esc` (chat input) | Clear the input; on an empty input, cancel the running turn |
+| `Esc` (message box) | Clear the box; on an empty box, cancel the running turn, or move to the work list |
+| `Esc` (in a pane) | Back to the message box |
+| `Enter` (empty box, no model) | Connect a model, step by step |
 | `↑`/`↓` (`j`/`k`) | Move the selection |
-| `Enter` / click a header | Open that section and chat with that window |
+| `Enter` / click a header | Open that section and chat with that window; click it again to close it |
 | `Space` / click a task | Expand it into its output (one at a time) |
 | `Enter` on a task | Full-screen operation detail |
 | Wheel | Scroll the view |
-| `i` or `/chat` | Open or close the chat pane |
+| `i` (in a pane) or `/chat` | Show or hide the conversation. The message box stays |
 | `f` | This project / all projects |
 | `c` | Cancel the selected operation |
 | `p` | Pin the selected operation |
 | `a` | Ask for access again (on a denied operation) |
-| `Tab` | Cycle panes |
+| `Tab` | Cycle the message box, the work list and the log |
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first |
 | `/` | Command navigator (from an empty input) |
 | `?` | Help |
@@ -176,7 +183,9 @@ onto it and exits when you are done. See [setup.md](setup.md).
 - **Replies are rendered Markdown**: headings, lists, emphasis, and code blocks
   that read as code.
 - **A paste lands where you can see it**: in the log filter when that is open,
-  otherwise in the chat input, which opens and takes focus.
+  otherwise in the message box, which takes the keyboard.
+- **What you send is shown**: sending a message, or running a command that
+  answers in the conversation, opens the conversation.
 - **Window commands need their slash**: `/x3` closes window 3; a message that
   happens to start `x3` is sent as a message.
 - `/compact` keeps the last four turns so the model sees less; `/sync` and
