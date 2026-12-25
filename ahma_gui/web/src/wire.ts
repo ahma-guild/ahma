@@ -221,7 +221,11 @@ export type Block =
   | { t: "code"; lang: string | null; text: string }
   | { t: "list"; ordered: boolean; start: number | null; items: Block[][] }
   | { t: "quote"; blocks: Block[] }
+  | { t: "table"; align: Align[]; head: Span[][]; rows: Span[][][] }
   | { t: "rule" };
+
+/** How a table column lines up; `none` is a column that did not say. */
+export type Align = "none" | "left" | "center" | "right";
 
 export type Span =
   | { t: "text"; s: string; em?: boolean; strong?: boolean }

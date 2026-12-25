@@ -35,7 +35,10 @@ Criteria in the root SPEC are cited by id, not restated.
 - **Fixed policy on every response (R-GUI.4)**: CSP with Trusted Types, `nosniff`,
   `no-referrer`, `no-store`.
 - **Nothing untrusted is markup (R-GUI.5)**: Markdown is a Rust-built tree; control and bidi
-  characters are escaped in the server; the wire takes an allow-listed intent set.
+  characters are escaped in the server; the wire takes an allow-listed intent set. The tree's
+  blocks are paragraph, heading, code, list, quote, table and rule (`dto::Block`); a table is
+  its columns' alignment, its header and its rows, each cell a run of spans, and the page
+  turns an alignment into one of two fixed class names, never a style.
 - **Dialogs are data (R-GUI.9)**: `project::dialog` sends the dialog a command opened
   (`/help`, `/intro`, `/scope`, `/model`, `/provider`) as its own region: a title, rows of
   text, and for a picker its rows to choose from. The page draws it under the pinned question

@@ -11,7 +11,7 @@
 
 use crate::dto::*;
 use ahma_tui::state::{AppState, ChatEntry, LogLevel, OpStatus, Operation, TurnPhase};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 /// How many chat entries, log lines and output lines the page is sent: what it
 /// can use, bounded so a long session does not make every update large.
@@ -75,6 +75,16 @@ struct Builder {
     code: Option<(Option<String>, String)>,
     heading: Option<u8>,
     lists: Vec<(bool, Option<u64>, Vec<Vec<Block>>)>,
+    table: Option<TableParts>,
+}
+
+/// A table being read: the cells of the row in hand, and the rows before it.
+#[derive(Default)]
+struct TableParts {
+    align: Vec<Align>,
+    head: Vec<Vec<Span>>,
+    rows: Vec<Vec<Vec<Span>>>,
+    row: Vec<Vec<Span>>,
 }
 
 impl Builder {
@@ -153,6 +163,21 @@ impl Builder {
             Tag::List(start) => self.lists.push((start.is_some(), start, Vec::new())),
             Tag::Item => self.stack.push(Vec::new()),
             Tag::BlockQuote(_) => self.stack.push(Vec::new()),
+            Tag::Table(columns) => {
+                let align = columns
+                    .iter()
+                    .map(|column| match column {
+                        Alignment::None => Align::None,
+                        Alignment::Left => Align::Left,
+                        Alignment::Center => Align::Center,
+                        Alignment::Right => Align::Right,
+                    })
+                    .collect();
+                self.table = Some(TableParts {
+                    align,
+                    ..TableParts::default()
+                });
+            }
             Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                 self.link = Some(clean(&dest_url));
                 self.link_text.clear();
@@ -165,13 +190,39 @@ impl Builder {
         match tag {
             TagEnd::Emphasis => self.em = false,
             TagEnd::Strong => self.strong = false,
-            TagEnd::Paragraph | TagEnd::TableRow | TagEnd::TableHead => {
+            TagEnd::Paragraph => {
                 let spans = self.flush_spans();
                 if !spans.is_empty() {
                     self.blocks().push(Block::Para { spans });
                 }
             }
-            TagEnd::TableCell => self.text("  "),
+            // The parser gives every row the header's number of cells, so the
+            // page is never sent a ragged table.
+            TagEnd::TableCell => {
+                let cell = self.flush_spans();
+                if let Some(table) = &mut self.table {
+                    table.row.push(cell);
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.head = std::mem::take(&mut table.row);
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    let row = std::mem::take(&mut table.row);
+                    table.rows.push(row);
+                }
+            }
+            TagEnd::Table => {
+                if let Some(TableParts {
+                    align, head, rows, ..
+                }) = self.table.take()
+                {
+                    self.blocks().push(Block::Table { align, head, rows });
+                }
+            }
             TagEnd::Heading(_) => {
                 let spans = self.flush_spans();
                 let level = self.heading.take().unwrap_or(1);
@@ -1873,6 +1924,81 @@ mod tests {
     #[test]
     fn an_empty_reply_is_no_blocks() {
         assert!(markdown("").is_empty());
+    }
+
+    /// A table reaches the page as a table: its header, its rows and how each
+    /// column lines up. It used to arrive as one paragraph a row, the cells
+    /// run together with two spaces.
+    #[test]
+    fn a_table_keeps_its_columns() {
+        let blocks = markdown(
+            "before\n\n| Name | Count | Note |\n|:-----|------:|:----:|\n| `a.rs` | 12 | **hot** |\n| b.rs | 3 |  |\n\nafter\n",
+        );
+        assert_eq!(blocks.len(), 3, "{blocks:#?}");
+        let Block::Table { align, head, rows } = &blocks[1] else {
+            panic!("{blocks:#?}")
+        };
+        assert_eq!(align, &[Align::Left, Align::Right, Align::Center]);
+        let plain = |s: &str| Span::Text {
+            s: s.into(),
+            em: false,
+            strong: false,
+        };
+        assert_eq!(
+            head,
+            &[
+                vec![plain("Name")],
+                vec![plain("Count")],
+                vec![plain("Note")]
+            ]
+        );
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        // A cell keeps its own spans, and an empty cell is still a cell.
+        assert_eq!(rows[0][0], vec![Span::Code { s: "a.rs".into() }]);
+        assert_eq!(
+            rows[0][2],
+            vec![Span::Text {
+                s: "hot".into(),
+                em: false,
+                strong: true
+            }]
+        );
+        assert_eq!(rows[1], vec![vec![plain("b.rs")], vec![plain("3")], vec![]]);
+        // The text around it is untouched by the table's cells.
+        assert_eq!(
+            blocks[2],
+            Block::Para {
+                spans: vec![plain("after")]
+            }
+        );
+    }
+
+    /// A column with no colon in its rule has no alignment of its own, and
+    /// what is in a cell is as untrusted as what is in a paragraph.
+    #[test]
+    fn a_table_cell_is_data_like_any_other_text() {
+        let blocks = markdown(
+            "| a | b |\n|---|---|\n| <img src=x onerror=alert(1)> | [x](javascript:alert(2)) |\n",
+        );
+        let Block::Table { align, rows, .. } = &blocks[0] else {
+            panic!("{blocks:#?}")
+        };
+        assert_eq!(align, &[Align::None, Align::None]);
+        let json = serde_json::to_string(&blocks).unwrap();
+        assert!(json.contains("<img src=x onerror=alert(1)>"), "{json}");
+        assert!(!json.contains(r#""t":"html""#), "{json}");
+        assert_eq!(
+            rows[0][1],
+            vec![Span::Link {
+                s: "x".into(),
+                href: "javascript:alert(2)".into()
+            }]
+        );
+        // What the page reads: one name per column, in lower case.
+        assert!(
+            json.contains(r#""t":"table","align":["none","none"]"#),
+            "{json}"
+        );
     }
 
     // ── gates ────────────────────────────────────────────────────────────────

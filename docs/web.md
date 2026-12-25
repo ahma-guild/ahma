@@ -88,7 +88,9 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   the page says who the next message goes to: **To ahma** until you press *Chat with this
   window* in the work list, then that window by the name the list gives it, with *Talk to ahma
   instead* beside it. Each keeps its own conversation. Who you are talking to does not change
-  while a reply is coming; the page says so if you ask.
+  while a reply is coming; the page says so if you ask. A reply's Markdown is drawn as headings,
+  lists, quotes, code and tables; a table wider than the conversation scrolls sideways in its
+  own box.
 - **Log**: the ahma log.
 - **Permission questions**: sandbox grants, web egress and tool approvals, pinned where they
   cannot be missed. Deny is always available and acts at once. An answer that grants becomes
