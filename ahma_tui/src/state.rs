@@ -575,6 +575,13 @@ pub struct ChatRowsCache {
 
 // ─── Command navigator ────────────────────────────────────────────────────────
 
+/// One Agent Skill a human can invoke, as a list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSkill {
+    pub name: String,
+    pub description: String,
+}
+
 /// A command available in the `/` navigator.
 #[derive(Debug, Clone)]
 pub struct NavCommand {
@@ -2383,6 +2390,10 @@ pub struct AppState {
     pub pending_command: Option<String>,
     pub tools_list: Vec<crate::mcp_connections::ToolInfo>,
     pub mcp_connections: McpConnectionManager,
+    /// The Agent Skills a human can invoke, as last read from disk: when the
+    /// session started and whenever it listed them. A surface that shows them
+    /// reads this and never the disk (SPEC R-GUI.13).
+    pub agent_skills: Vec<AgentSkill>,
 
     // ── Windows & Panels ──
     pub tasks_window_open: bool,
@@ -3230,6 +3241,7 @@ impl AppState {
             doctor_confirm: None,
             pending_command: None,
             tools_list: vec![],
+            agent_skills: Vec::new(),
             mcp_connections,
 
             tasks_window_open: false,
