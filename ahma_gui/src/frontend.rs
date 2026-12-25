@@ -331,6 +331,9 @@ pub fn to_intent(wire: WireIntent) -> Intent {
         WireIntent::ReRaiseGrant { id, instance } => Intent::ReRaiseGrant {
             op: op(id, instance),
         },
+        WireIntent::AskAbout { id, instance } => Intent::AskAbout {
+            op: op(id, instance),
+        },
         WireIntent::OpenSection { key } => Intent::OpenSection { key },
         WireIntent::ChatWith { key } => Intent::ChatWith { key },
         WireIntent::ChatWithAhma {} => Intent::ChatWithAhma,

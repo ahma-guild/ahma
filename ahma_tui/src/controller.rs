@@ -84,6 +84,10 @@ pub enum Intent {
     ReRaiseGrant {
         op: OpKey,
     },
+    /// Ask ahma about an operation: what it did and how it went (R-UI.9).
+    AskAbout {
+        op: OpKey,
+    },
     /// Open the section `key`, or with `None` close the one that is open: one
     /// is open at a time.
     OpenSection {
@@ -267,6 +271,7 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
             Ok(())
         }
         Intent::ReRaiseGrant { op } => crate::app::reraise_grant(state, &op),
+        Intent::AskAbout { op } => crate::app::ask_about(state, &op),
         Intent::OpenSection { key } => {
             let now = crate::ui::wall_ms();
             match key {
@@ -1183,6 +1188,123 @@ mod tests {
         gui.turn = None;
         apply(&mut gui, Intent::ChatWithAhma).unwrap();
         assert_eq!(gui.active_target_instance, None);
+    }
+
+    fn op_of(instance: &str, id: &str, title: &str) -> crate::state::Operation {
+        let mut op = crate::state::Operation::new(
+            id,
+            "run_terminal_command",
+            crate::state::OpStatus::Failed,
+        );
+        op.instance_id = Some(instance.to_string());
+        op.title = Some(title.to_string());
+        op
+    }
+
+    fn key_of(instance: &str, id: &str) -> OpKey {
+        OpKey {
+            id: id.to_string(),
+            instance_id: Some(instance.to_string()),
+        }
+    }
+
+    fn asked(state: &AppState) -> Vec<String> {
+        state
+            .chat
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                crate::state::ChatEntry::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// "Ask about this" on a row names the row (SPEC R-UI.9). Operation ids
+    /// are unique only per instance: by id alone the question was about
+    /// whichever window's command came first.
+    #[test]
+    fn asking_about_an_operation_names_it_and_asks_ahma() {
+        let mut gui = gui_with_a_model();
+        gui.current_provider_url = Some("http://127.0.0.1:9/v1".into());
+        gui.operations = vec![
+            op_of("a", "op_1", "cargo build"),
+            op_of("b", "op_1", "npm test"),
+        ];
+        // Chat is with a window: the question still goes to ahma, and the
+        // surface is shown that it did.
+        apply(&mut gui, Intent::ChatWith { key: "a".into() }).unwrap();
+
+        apply(
+            &mut gui,
+            Intent::AskAbout {
+                op: key_of("b", "op_1"),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(gui.active_target_instance, None, "ahma is asked");
+        let asked = asked(&gui);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].contains("npm test"),
+            "the row that was pressed: {asked:?}"
+        );
+        assert!(asked[0].contains("op_1"), "{asked:?}");
+        assert!(gui.turn.is_some(), "a reply is coming");
+    }
+
+    #[test]
+    fn asking_about_an_operation_waits_for_the_reply_that_is_coming() {
+        let mut gui = gui_with_a_model();
+        gui.current_provider_url = Some("http://127.0.0.1:9/v1".into());
+        gui.operations = vec![op_of("a", "op_1", "cargo build")];
+        gui.turn = Some(crate::state::ChatTurn::new(None));
+
+        assert_eq!(
+            apply(
+                &mut gui,
+                Intent::AskAbout {
+                    op: key_of("a", "op_1")
+                }
+            ),
+            Err(Refused::TurnRunning)
+        );
+        assert!(asked(&gui).is_empty(), "nothing is added under the reply");
+    }
+
+    #[test]
+    fn asking_about_an_operation_that_is_gone_or_with_no_model_says_so() {
+        let mut gui = gui_with_a_model();
+        gui.current_provider_url = Some("http://127.0.0.1:9/v1".into());
+        assert_eq!(
+            apply(
+                &mut gui,
+                Intent::AskAbout {
+                    op: key_of("a", "op_1")
+                }
+            ),
+            Err(Refused::Nothing)
+        );
+        assert!(gui.chat.is_empty());
+
+        let mut gui = state(gui_caps());
+        gui.operations = vec![op_of("a", "op_1", "cargo build")];
+        assert_eq!(
+            apply(
+                &mut gui,
+                Intent::AskAbout {
+                    op: key_of("a", "op_1")
+                }
+            ),
+            Err(Refused::NotAllowed)
+        );
+        assert!(asked(&gui).is_empty());
+        assert!(
+            !gui.chat.is_empty(),
+            "and the page is told where a model is set"
+        );
+        assert!(gui.turn.is_none());
     }
 
     fn web_gate(state: &mut AppState, id: &str) {

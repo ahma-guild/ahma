@@ -36,8 +36,10 @@ function createRow(first: Row): Keyed<Row> {
   const tag = el("span", { class: "tag tag-warn" }, "outside sandbox");
   const cancel = el("button", { type: "button", class: "btn btn-small" }, "Cancel");
   const toggle = el("button", { type: "button", class: "btn btn-small btn-quiet", "aria-expanded": "false" }, "Output");
+  // Asks ahma, in the chat beside the list, what this command did and how it went.
+  const ask = el("button", { type: "button", class: "btn btn-small btn-quiet" }, "Ask about this");
   const main = el("div", { class: "row-main" }, glyph, status, title, tag, duration, exit);
-  const actions = el("div", { class: "row-actions" }, cancel, toggle);
+  const actions = el("div", { class: "row-actions" }, cancel, toggle, ask);
 
   const denialText = el("span", { class: "denial-text" });
   const reraise = el("button", { type: "button", class: "btn btn-small" }, "Ask again");
@@ -50,6 +52,7 @@ function createRow(first: Row): Keyed<Row> {
   cancel.addEventListener("click", () => void send({ type: "cancel_op", ...ref() }));
   reraise.addEventListener("click", () => void send({ type: "re_raise_grant", ...ref() }));
   toggle.addEventListener("click", () => void send({ type: "toggle_op_output", ...ref() }));
+  ask.addEventListener("click", () => void send({ type: "ask_about", ...ref() }));
 
   return {
     node,

@@ -60,7 +60,9 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
 
 - **Header**: connection, sync or async mode, sandbox state.
 - **Work**: one section per client session, as in the terminal; open one to see its commands and
-  their live output, cancel one, or ask for the question about a denied one again.
+  their live output, cancel one, or ask for the question about a denied one again. *Ask about
+  this* on a command asks ahma, in the chat, what it did and how it went: the question carries
+  the command, its status and the end of its output.
 - **Tools**: what ahma can call, under the work list. Closed, it says in one line whether the
   model is given ahma's tools, how many there are and how many MCP servers are on. Open, it
   lists ahma's own tools and each external MCP server you have configured, with the tools found

@@ -153,7 +153,7 @@ fn intent_error(e: IntentError) -> Response {
         IntentError::TurnRunning => (
             StatusCode::CONFLICT,
             "turn_running",
-            "A reply is still coming. Stop it, or wait for it, then choose who to talk to.",
+            "A reply is still coming. Stop it, or wait for it, then try again.",
         ),
     };
     error(status, code, message)

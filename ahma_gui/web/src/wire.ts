@@ -306,6 +306,7 @@ export type WireIntent =
   | { type: "answer_tool_approval"; op_id: string; answer: WireToolAnswer }
   | { type: "cancel_op"; id: string; instance?: string | null }
   | { type: "re_raise_grant"; id: string; instance?: string | null }
+  | { type: "ask_about"; id: string; instance?: string | null }
   | { type: "open_section"; key: string | null }
   | { type: "chat_with"; key: string }
   | { type: "chat_with_ahma" }
