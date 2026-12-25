@@ -93,12 +93,12 @@ pub const REFUSED: &[CommandRefusal] = &[
         "/minimize",
         in_the_terminal!("it saves a reply-length setting."),
     ),
+    // The page lists the servers itself, without their addresses or command
+    // lines (SPEC R-GUI.13), so the answer is where, not "go to the terminal".
     CommandRefusal {
         head: "/mcp",
         first_args: &["list"],
-        why: in_the_terminal!(
-            "it only reads your MCP servers, but this surface does not show them yet."
-        ),
+        why: "your MCP servers and their tools are on this page, in the Tools panel.",
     },
     refusal(
         "/mcp",
@@ -237,7 +237,8 @@ mod tests {
             );
         }
         for (cmd, reads) in [
-            ("/mcp list", true),
+            // The page shows the servers itself (R-GUI.13): see below.
+            ("/mcp list", false),
             ("/agent list", true),
             ("/mcp add stdio rm -rf /", false),
             ("/mcp", false),
@@ -288,7 +289,7 @@ mod tests {
         assert_eq!(
             refused_below,
             [
-                // Read, and not shown on the page yet.
+                // The page shows the servers in its Tools panel (R-GUI.13).
                 "/mcp list",
                 // The page shows these all the time.
                 "/tasks",
@@ -335,6 +336,30 @@ mod tests {
         // The other form of `/log` keeps its own reason.
         let file = caps.refusal("/log file /var/log/system.log").unwrap().why;
         assert!(file.contains("log monitor"), "{file}");
+    }
+
+    /// In a terminal `/mcp list` prints each server with its whole address or
+    /// command line. The page lists the servers in its Tools panel, without
+    /// what could hold a credential (SPEC R-GUI.13), so the command says
+    /// where that is and is not a reason to leave. The forms that change a
+    /// server keep their own reason.
+    #[test]
+    fn mcp_list_says_where_the_page_shows_the_servers() {
+        let caps = capabilities();
+        assert!(!caps.allows_command("/mcp list"));
+        let why = caps.refusal("/mcp list").unwrap().why;
+        assert!(
+            why.contains("Tools panel") && why.contains("on this page"),
+            "{why}"
+        );
+        assert!(!why.contains("ahma tui"), "{why}");
+        for changes in ["/mcp add http http://x y", "/mcp remove y", "/mcp off"] {
+            let why = caps.refusal(changes).expect(changes).why;
+            assert!(
+                why.contains("changes which MCP servers"),
+                "{changes}: {why}"
+            );
+        }
     }
 
     /// The commands that take a dangerous first argument are refused in that

@@ -16,6 +16,7 @@ import * as headerView from "./view/header.ts";
 import * as logView from "./view/log.ts";
 import * as pairView from "./view/pair.ts";
 import * as toastView from "./view/toast.ts";
+import * as toolsView from "./view/tools.ts";
 import * as workView from "./view/work.ts";
 import { PROTOCOL } from "./wire.ts";
 
@@ -67,6 +68,7 @@ interface Views {
   chat: ReturnType<typeof chatView.mount>;
   log: ReturnType<typeof logView.mount>;
   dialog: ReturnType<typeof dialogView.mount>;
+  tools: ReturnType<typeof toolsView.mount>;
 }
 
 interface Session {
@@ -92,10 +94,12 @@ function mountSession(): { app: HTMLElement; views: Views } {
   const headerRoot = el("div", {});
   const gateRoot = el("div", {});
   const workRoot = el("div", {});
+  const toolsRoot = el("div", {});
   const chatRoot = el("div", {});
   const logRoot = el("div", {});
   top.append(headerRoot, gateRoot);
-  app.append(top, el("main", { class: "main" }, workRoot, chatRoot), logRoot);
+  // Beside the conversation: what is running, and under it what ahma can call.
+  app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot), chatRoot), logRoot);
   root.replaceChildren(app);
 
   return {
@@ -108,6 +112,7 @@ function mountSession(): { app: HTMLElement; views: Views } {
       chat: chatView.mount(chatRoot),
       log: logView.mount(logRoot),
       dialog: dialogView.mount(app),
+      tools: toolsView.mount(toolsRoot),
     },
   };
 }
@@ -128,7 +133,7 @@ function draw(s: Session): void {
   const next = s.state;
   const changed = new Set(changedRegions(s.shown, next));
   s.shown = next;
-  const { header, gate, work, chat, log, dialog } = s.views;
+  const { header, gate, work, chat, log, dialog, tools } = s.views;
   if (changed.has("header") || s.link !== s.shownLink) drawView(header, { header: next.header, link: s.link });
   s.shownLink = s.link;
   if (changed.has("gates")) drawView(gate, next.gates);
@@ -137,6 +142,7 @@ function draw(s: Session): void {
   if (changed.has("commands")) chat.setCommands(next.commands);
   if (changed.has("log")) drawView(log, next.log);
   if (changed.has("dialog")) drawView(dialog, next.dialog);
+  if (changed.has("tools")) drawView(tools, next.tools);
 }
 
 function schedule(s: Session): void {
@@ -202,8 +208,8 @@ function startSession(): void {
   show({
     destroy() {
       end(s);
-      const { toast, header, gate, work, chat, log, dialog } = views;
-      for (const view of [toast, header, gate, work, chat, log, dialog]) view.destroy?.();
+      const { toast, header, gate, work, chat, log, dialog, tools } = views;
+      for (const view of [toast, header, gate, work, chat, log, dialog, tools]) view.destroy?.();
       app.remove();
     },
   });

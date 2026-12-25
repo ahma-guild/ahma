@@ -178,6 +178,7 @@ impl WebFrontend {
             ("gates", serde_json::to_string(&project::gates(state))),
             ("commands", serde_json::to_string(&project::commands(state))),
             ("dialog", serde_json::to_string(&project::dialog(state))),
+            ("tools", serde_json::to_string(&project::tools(state))),
         ];
         let previous = self.published.borrow().clone();
         let mut regions = Vec::with_capacity(fresh.len());
@@ -980,7 +981,7 @@ mod tests {
             assert_eq!(
                 names,
                 [
-                    "header", "work", "chat", "log", "gates", "commands", "dialog"
+                    "header", "work", "chat", "log", "gates", "commands", "dialog", "tools"
                 ]
             );
             let gates = &first

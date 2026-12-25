@@ -18,6 +18,37 @@ export interface View {
   gates?: Gates;
   commands?: Commands;
   dialog?: Dialogs;
+  tools?: Tools;
+}
+
+/** What ahma can call: its own tools, then each external MCP server. */
+export interface Tools {
+  /** The panel in one line, for when it is closed. */
+  summary: string;
+  groups: ToolGroup[];
+}
+
+/**
+ * ahma itself, or one external MCP server. A server's address and command
+ * line are never sent: `reached` is all the page is told of either.
+ */
+export interface ToolGroup {
+  key: string;
+  title: string;
+  /** For ahma: the model is given these tools. For a server: it is enabled. */
+  on: boolean;
+  /** `built in`, a scheme and host, or a program's file name. */
+  reached: string;
+  /** `12 tools`, `no tools found yet`, `off`. */
+  status: string;
+  tools: Tool[];
+}
+
+export interface Tool {
+  /** As it is called: `server::tool` for a server's. */
+  name: string;
+  /** The first line of its description. */
+  about: string | null;
 }
 
 /** The dialog a command opened, or none. */
