@@ -360,6 +360,10 @@ tree. The view must be correct **at startup**, not only for events that happen a
       a window's header chats with that window, and closes it only when it is the one already
       being chatted with. Closing the conversation (`/chat`) hides the transcript, not the box, and
       leaves the keyboard in it.
+    - **R24.15.5 — Paging keys scroll what is on screen.** PgUp and PgDn page the pane the pointer
+      is over, else the pane with the keyboard. The message box stands for the conversation; with
+      no conversation open they page the work view. A zoomed pane is the only one shown, so they
+      page it wherever the pointer was left. They never scroll a pane that is not shown.
     - **R24.15.4 — A key shown is a key that works where it is shown.** The work list's letter
       keys act only while the work list has the keyboard; text that names one says how to get
       there when the keyboard is in the box.
@@ -426,8 +430,11 @@ takes is a seam, and these rules keep it.
   is taken while a reply is coming: the reply streams into the conversation on screen, and moving would
   pour one window's answer into another's. The session answers `TurnRunning`, and the surface says so where the
   human asked. A surface shows who the next message goes to beside where it is typed, by the name its
-  work list gives that window, with the way back next to it. The terminal's own keys still open and close
-  a window's chat with one key (R24); they do not go through `Intent::ChatWith`.
+  work list gives that window, with the way back next to it. That name is one function
+  (`work_view::SectionHeader::title`): the terminal's list, its message box and the page all call it, so
+  two windows of one client are told apart everywhere and no surface calls one window two things. The
+  terminal's own keys still open and close a window's chat with one key (R24); they do not go through
+  `Intent::ChatWith`.
 - **R-UI.9 — Asking about an operation names it, and asks ahma.** `Intent::AskAbout` names the operation
   by its instance and id (R-UI.3, R24.10.6): ids are unique only per instance, so an id alone can ask
   about another window's command. The question carries what ahma knows of that operation (its tool,

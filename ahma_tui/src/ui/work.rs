@@ -281,11 +281,7 @@ fn build_section_rule_prefix(
     } else {
         theme.section_title()
     };
-    let mut title = section.header.client.clone();
-    if let Some(n) = section.header.ordinal {
-        title.push_str(&format!(" ({n})"));
-    }
-    spans.push(Span::styled(title, title_style));
+    spans.push(Span::styled(section.header.title(), title_style));
 
     if !section.header.scope_short.is_empty() {
         spans.push(Span::styled(

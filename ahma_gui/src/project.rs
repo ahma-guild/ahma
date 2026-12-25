@@ -385,13 +385,10 @@ pub fn work(state: &AppState) -> Work {
     }
 }
 
-/// What a section of the work list is called: its client, and which of that
-/// client's windows it is when there are several.
+/// What a section of the work list is called: the name every surface gives it
+/// (`ahma_tui/SPEC.md` R-UI.8).
 fn section_title(header: &ahma_tui::work_view::SectionHeader) -> String {
-    clean(&match header.ordinal {
-        Some(n) => format!("{} #{n}", header.client),
-        None => header.client.clone(),
-    })
+    clean(&header.title())
 }
 
 /// The name of the window chat is pointed at, as the work list shows it

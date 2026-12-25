@@ -150,6 +150,7 @@ useful ones:
 | `p` | Pin the selected operation |
 | `a` | Ask for access again (on a denied operation) |
 | `Tab` | Cycle the message box, the work list and the log |
+| `PgUp` / `PgDn` | Page the pane the pointer is over, else the one with the keyboard. From the message box that is the conversation, or the work view when no conversation is open |
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first |
 | `/` | Command navigator (from an empty input) |
 | `?` | Help |

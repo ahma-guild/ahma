@@ -58,6 +58,17 @@ pub struct SectionHeader {
     pub in_project: bool,
 }
 
+impl SectionHeader {
+    /// What every surface calls this section (SPEC R-UI.8): its client, and
+    /// which of that client's windows it is when there are several.
+    pub fn title(&self) -> String {
+        match self.ordinal {
+            Some(n) => format!("{} ({n})", self.client),
+            None => self.client.clone(),
+        }
+    }
+}
+
 /// One client's work: a header, and the rows shown when it is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -627,6 +638,35 @@ mod tests {
             collapsed,
             tail_lines: 12,
         }
+    }
+
+    /// One name for a window, wherever it is written (SPEC R-UI.8): the
+    /// terminal's list said "claude-code (2)", the page "claude-code #2", and
+    /// the terminal's message box plain "claude-code" for either window.
+    #[test]
+    fn a_sections_title_tells_two_windows_of_one_client_apart() {
+        let instances = vec![
+            instance("a", Some("claude-code"), "/work/proj", "stdio"),
+            instance("b", Some("claude-code"), "/work/proj", "stdio"),
+            instance("c", Some("cursor"), "/work/proj", "stdio"),
+        ];
+        let collapsed = HashSet::new();
+        let sections = build_sections(&[], &opts(&instances, &collapsed, None));
+        let title = |key: &str| {
+            sections
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("no section {key}"))
+                .header
+                .title()
+        };
+        let (a, b) = (title("a"), title("b"));
+        assert_ne!(a, b);
+        assert!(
+            a.starts_with("claude-code (") && b.starts_with("claude-code ("),
+            "{a} {b}"
+        );
+        assert_eq!(title("c"), "cursor", "one window needs no number");
     }
 
     #[test]

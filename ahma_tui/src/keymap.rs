@@ -187,7 +187,7 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         scope: KeyScope::Global,
         keys: &[],
         label: "PgUp PgDn",
-        action: "scroll the panel under focus or the mouse",
+        action: "page what the pointer is over, else what has the keyboard",
         footer: None,
     },
     KeyDoc {

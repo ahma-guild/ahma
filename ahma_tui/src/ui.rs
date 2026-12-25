@@ -2452,18 +2452,32 @@ fn insert_input_cursor(lines: &mut Vec<String>, row: usize, col: usize, unicode:
     }
 }
 
-fn get_input_title_left(state: &AppState, theme: &Theme) -> Line<'static> {
-    let target_part = if let Some(target) = &state.active_target_instance {
-        let client_name = state
+/// The window chat is pointed at, by the name the work list gives it (SPEC
+/// R-UI.8). A window the list does not show is named by its client, then by
+/// its id. `None` when chat goes to ahma.
+fn chat_target_name(state: &AppState) -> Option<String> {
+    let target = state.active_target_instance.as_deref()?;
+    let listed = state
+        .work_sections
+        .borrow()
+        .iter()
+        .find(|section| section.key == target)
+        .map(|section| section.header.title());
+    Some(listed.unwrap_or_else(|| {
+        state
             .active_instances
             .iter()
-            .find(|i| &i.id == target)
+            .find(|i| i.id == target)
             .and_then(|i| i.client.as_deref().or(Some(&i.label)))
-            .unwrap_or(target.as_str());
-        format!(" [{client_name}]")
-    } else {
-        String::new()
-    };
+            .unwrap_or(target)
+            .to_string()
+    }))
+}
+
+fn get_input_title_left(state: &AppState, theme: &Theme) -> Line<'static> {
+    let target_part = chat_target_name(state)
+        .map(|name| format!(" [{name}]"))
+        .unwrap_or_default();
 
     if state.llm_selection.is_none() {
         Line::from(Span::styled(
@@ -2565,18 +2579,7 @@ fn input_placeholder_paragraph(
     focused: bool,
     unicode: bool,
 ) -> Paragraph<'static> {
-    let target = state
-        .active_target_instance
-        .as_deref()
-        .map(|t| {
-            state
-                .active_instances
-                .iter()
-                .find(|i| i.id == t)
-                .and_then(|i| i.client.as_deref().or(Some(&i.label)))
-                .unwrap_or(t)
-        })
-        .unwrap_or("ahma");
+    let target = chat_target_name(state).unwrap_or_else(|| "ahma".to_string());
     // What the box is for, and the keys that start something else from it
     // (SPEC R24.15.1). Each is a key that works here.
     let dots = if unicode { "…" } else { "..." };
@@ -6171,6 +6174,47 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
+    }
+
+    /// The box says who the next message goes to by the name the work list
+    /// gives that window (SPEC R-UI.8). It said "claude-code" for either of
+    /// two claude-code windows.
+    #[test]
+    fn the_message_box_names_the_window_as_the_work_list_does() {
+        let window = |id: &str| -> ahma_common::hub::InstanceInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "pid": 7, "mode": "stdio", "scope": "/work/proj",
+                "label": "ahma", "client": "claude-code", "session_id": format!("sess-{id}"),
+            }))
+            .expect("an instance as the hub sends it")
+        };
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.active_instances = vec![window("a"), window("b")];
+        state.show_all_projects = true;
+        state.rebuild_work_view(0);
+        let listed = state
+            .work_sections
+            .borrow()
+            .iter()
+            .find(|s| s.key == "b")
+            .expect("the window is listed")
+            .header
+            .title();
+        state.active_target_instance = Some("b".into());
+
+        let screen = render_full_screen(&state, 100, 24).join("\n");
+        assert!(
+            screen.contains(&format!("ahma [{listed}]")),
+            "the box's title: {screen}"
+        );
+        assert!(
+            screen.contains(&format!("Message {listed}")),
+            "and what it asks for: {screen}"
+        );
+        assert!(
+            screen.matches(listed.as_str()).count() >= 3,
+            "the same name as in the list: {screen}"
+        );
     }
 
     /// The message box is on the first screen and stays under whatever is
