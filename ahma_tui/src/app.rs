@@ -7682,6 +7682,13 @@ fn scroll_work(col: u16, row: u16, up: bool, state: &mut crate::state::AppState)
 }
 
 fn determine_scrolled_panel(state: &crate::state::AppState) -> &'static str {
+    // A zoomed pane is the only one drawn. Where the others were last drawn
+    // is still recorded, and must not claim the pointer or the keyboard.
+    match state.zoomed {
+        Some(crate::state::Focus::Log) => return "log",
+        Some(crate::state::Focus::Work) => return "work",
+        Some(crate::state::Focus::Chat) | None => {}
+    }
     if let Some((col, row)) = state.last_mouse_pos.get() {
         let work_area = state.work_area.get();
         if inside_rect(col, row, work_area) {
@@ -7724,11 +7731,30 @@ fn handle_page_up_down(up: bool, state: &mut crate::state::AppState) {
         return;
     }
 
-    if determine_scrolled_panel(state) == "chat" {
-        page_chat_scroll(up, state);
-    } else {
-        page_log_scroll(up, state);
+    // What is on screen (SPEC R24.15.5). The box always has somewhere to be
+    // focused, so "chat" does not mean a conversation is shown: with none
+    // open, the keys page the work view above the box.
+    match determine_scrolled_panel(state) {
+        "chat" if state.chat_open => page_chat_scroll(up, state),
+        "log" => page_log_scroll(up, state),
+        _ => page_work_scroll(up, state),
     }
+}
+
+/// Work view: a page is what is visible, less a row kept for context. Paging
+/// stops following the selection, as the wheel does.
+fn page_work_scroll(up: bool, state: &mut crate::state::AppState) {
+    let visible = state.work_area.get().height as usize;
+    let page = visible.saturating_sub(1).max(1);
+    let max_scroll = state.work_total_rows.get().saturating_sub(visible);
+    let current = state.ops_scroll.get();
+    let next = if up {
+        current.saturating_sub(page)
+    } else {
+        (current + page).min(max_scroll)
+    };
+    state.ops_scroll.set(next);
+    state.work_follow_selection.set(false);
 }
 
 /// Pages a full-screen detail overlay's scroll offset, if one is open.
@@ -11342,6 +11368,82 @@ mod tests {
         assert_eq!(state.focus, Focus::Chat);
     }
 
+    /// PgUp and PgDn scroll what is on screen (SPEC R24.15.5). With the
+    /// keyboard in the box and no conversation open they scrolled a hidden
+    /// transcript, and from the work list they scrolled the log.
+    #[test]
+    fn paging_keys_scroll_the_work_view_when_no_conversation_is_open() {
+        use crate::state::{AppState, Focus};
+        use ratatui::layout::Rect;
+
+        for focus in [Focus::Chat, Focus::Work] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.focus = focus;
+            state.last_mouse_pos.set(None);
+            state.work_area.set(Rect::new(0, 1, 80, 10));
+            state.work_total_rows.set(60);
+            state.log_max_scroll.set(50);
+
+            super::handle_page_up_down(false, &mut state);
+            assert_eq!(state.ops_scroll.get(), 9, "{focus:?}: a page, less a row");
+            assert!(!state.work_follow_selection.get(), "{focus:?}");
+            super::handle_page_up_down(false, &mut state);
+            assert_eq!(state.ops_scroll.get(), 18, "{focus:?}");
+            super::handle_page_up_down(true, &mut state);
+            super::handle_page_up_down(true, &mut state);
+            super::handle_page_up_down(true, &mut state);
+            assert_eq!(state.ops_scroll.get(), 0, "{focus:?}: and stops at the top");
+
+            assert!(state.log_follow, "{focus:?}: the log was not touched");
+        }
+
+        // It stops at the last page.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.work_area.set(Rect::new(0, 1, 80, 10));
+        state.work_total_rows.set(15);
+        super::handle_page_up_down(false, &mut state);
+        assert_eq!(state.ops_scroll.get(), 5);
+    }
+
+    /// A zoomed log is the only pane on screen, so the keys page it wherever
+    /// the pointer was left and whatever has the keyboard (SPEC R24.15.5).
+    /// They paged the work view behind it: where that was last drawn still
+    /// claimed the pointer.
+    #[test]
+    fn paging_keys_scroll_the_log_when_it_is_zoomed() {
+        use crate::state::{AppState, Focus};
+        use ratatui::layout::Rect;
+
+        for (focus, pointer) in [
+            (Focus::Work, None),
+            (Focus::Chat, None),
+            (Focus::Log, Some((5, 3))),
+        ] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.zoomed = Some(Focus::Log);
+            state.focus = focus;
+            state.last_mouse_pos.set(pointer);
+            // Where the work view was drawn before the zoom.
+            state.work_area.set(Rect::new(0, 1, 80, 10));
+            state.work_total_rows.set(60);
+            state.log_area.set(Rect::new(0, 1, 80, 20));
+            state.log_max_scroll.set(50);
+
+            super::handle_page_up_down(true, &mut state);
+            assert!(
+                !state.log_follow,
+                "{focus:?} {pointer:?}: the log was paged"
+            );
+            assert_eq!(state.log_scroll_target.get(), 32.0, "{focus:?} {pointer:?}");
+            super::handle_page_up_down(false, &mut state);
+            assert_eq!(state.ops_scroll.get(), 0, "{focus:?} {pointer:?}");
+            assert!(
+                state.work_follow_selection.get(),
+                "{focus:?} {pointer:?}: the hidden work view was not touched"
+            );
+        }
+    }
+
     #[test]
     fn test_handle_page_up_down_scrolling() {
         use crate::state::{AppState, Focus};
@@ -11354,7 +11456,8 @@ mod tests {
         state.chat_max_scroll.set(100);
         state.log_max_scroll.set(50);
 
-        // Case 1: Mouse not over TUI, focus is Chat -> PageUp should scroll Chat
+        // Case 1: Mouse not over TUI, focus is Chat, conversation open -> PageUp scrolls Chat
+        state.chat_open = true;
         state.focus = Focus::Chat;
         state.last_mouse_pos.set(None);
         super::handle_page_up_down(true, &mut state);
