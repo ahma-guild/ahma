@@ -349,15 +349,19 @@ fn draw_empty_state(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
     } else {
         "this project"
     };
+    // A key shown is a key that works where it is shown (SPEC R24.15.4): `f`
+    // is a letter while the keyboard is in the message box.
+    let keys = if state.focus == crate::state::Focus::Work {
+        "[f] all projects   ? help"
+    } else {
+        "Esc, then f: all projects   ? help"
+    };
     let lines = vec![
         Line::from(Span::styled(
             format!("Nothing has run in {filter} yet."),
             theme.dim(),
         )),
-        Line::from(Span::styled(
-            "[f] all projects   [i] chat   ? help".to_string(),
-            theme.dim(),
-        )),
+        Line::from(Span::styled(keys.to_string(), theme.dim())),
     ];
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -678,11 +682,20 @@ mod tests {
 
     #[test]
     fn an_empty_view_says_so_and_names_the_keys() {
-        let state = AppState::new("http://localhost:3000", "HTTP", true);
+        // A key shown is a key that works where it is shown (SPEC R24.15.4):
+        // with the keyboard in the message box `f` is a letter, so the hint
+        // says how to get to where it is a key.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.focus = crate::state::Focus::Chat;
         let screen = render(&state, 80, 6);
         assert!(screen.contains("Nothing has run"), "{screen}");
-        assert!(screen.contains("[f]"), "{screen}");
-        assert!(screen.contains("[i] chat"), "{screen}");
+        assert!(screen.contains("Esc, then f: all projects"), "{screen}");
+        assert!(!screen.contains("[i] chat"), "the box is already there");
+
+        state.focus = crate::state::Focus::Work;
+        let screen = render(&state, 80, 6);
+        assert!(screen.contains("[f] all projects"), "{screen}");
+        assert!(screen.contains("? help"), "{screen}");
     }
 
     /// R24.8.1: the gutter appears only when there is something to scroll.

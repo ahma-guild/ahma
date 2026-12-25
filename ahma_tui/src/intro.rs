@@ -40,7 +40,7 @@ pub const TOPICS: &[Topic] = &[
     },
     Topic {
         title: "Chat",
-        summary: "Press i or /chat and type. The line under the chat says what the model is doing.",
+        summary: "Type in the box at the bottom. The line under the chat says what the model is doing.",
         detail: &[
             "Reading N tokens, thinking, writing, running a tool, or waiting for you — always",
             "from real events. Esc stops a turn. A dropped connection is retried once, and",
@@ -63,8 +63,9 @@ pub const TOPICS: &[Topic] = &[
         title: "The work view",
         summary: "Everything ahma runs — for you or your editors — one section per client.",
         detail: &[
-            "↑/↓ move, Enter opens a section or an operation, Space shows its live output,",
-            "c cancels it, f switches between this project and all projects.",
+            "Esc moves between the message box and this list. In the list: ↑/↓ move, Enter",
+            "opens a section or an operation, Space shows its live output, c cancels it,",
+            "f switches between this project and all projects.",
         ],
     },
     Topic {

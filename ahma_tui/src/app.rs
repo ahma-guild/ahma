@@ -157,34 +157,7 @@ impl crate::session::Frontend for TerminalFrontend {
         use crossterm::event::Event;
         let state = &mut session.state;
         match event {
-            Event::Key(key) => {
-                // Any keystroke disarms the startup auto-switch to
-                // the task view — the user has taken the wheel.
-                state.auto_view_pending = false;
-                if key.code == crossterm::event::KeyCode::Char('c')
-                    && key.modifiers == crossterm::event::KeyModifiers::CONTROL
-                {
-                    // One meaning everywhere, ahead of every
-                    // overlay: cancel the turn, else quit.
-                    interrupt(state);
-                } else if (key.code == crossterm::event::KeyCode::PageUp
-                    || key.code == crossterm::event::KeyCode::PageDown)
-                    && !state.is_help_open()
-                    && state.log_files_selected().is_none()
-                {
-                    handle_page_up_down(key.code == crossterm::event::KeyCode::PageUp, state);
-                } else if handle_overlay_key(key, state) {
-                    // handled directly by an overlay/editor widget
-                } else {
-                    let action = crate::keymap::map_key(
-                        key,
-                        state.focus,
-                        &state.modal,
-                        state.log_filter_active,
-                    );
-                    handle_action(action, state);
-                }
-            }
+            Event::Key(key) => handle_key(key, state),
             Event::Resize(..) => {
                 self.terminal.autoresize()?;
             }
@@ -269,16 +242,8 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
 
     match action {
         Action::Quit => request_quit(state),
-        Action::Tab => {
-            state.focus = state
-                .focus
-                .cycle_next_active(state.chat_open, state.log_window_open)
-        }
-        Action::BackTab => {
-            state.focus = state
-                .focus
-                .cycle_prev_active(state.chat_open, state.log_window_open)
-        }
+        Action::Tab => state.focus = state.focus.cycle_next_active(state.log_window_open),
+        Action::BackTab => state.focus = state.focus.cycle_prev_active(state.log_window_open),
         Action::ToggleHelp => state.toggle_help(),
         Action::ToggleChat => toggle_chat_pane(state),
         Action::FocusChat => focus_chat_or_unzoom(state),
@@ -298,16 +263,53 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
     }
 }
 
+/// One key press, in the order that decides who gets it: Ctrl-C, paging, the
+/// topmost overlay, a question waiting for an answer, the message box, and
+/// then the key map for whichever pane has the keyboard.
+fn handle_key(key: crossterm::event::KeyEvent, state: &mut crate::state::AppState) {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    // Any keystroke disarms the startup auto-open: the user has taken the
+    // wheel.
+    state.auto_view_pending = false;
+    if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+        // One meaning everywhere, ahead of every overlay: cancel the turn,
+        // else quit.
+        interrupt(state);
+    } else if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+        && !state.is_help_open()
+        && state.log_files_selected().is_none()
+    {
+        handle_page_up_down(key.code == KeyCode::PageUp, state);
+    } else if handle_overlay_key(key, state) {
+        // handled directly by an overlay/editor widget
+    } else {
+        let action =
+            crate::keymap::map_key(key, state.focus, &state.modal, state.log_filter_active);
+        handle_action(action, state);
+    }
+}
+
 fn focus_chat_or_unzoom(state: &mut crate::state::AppState) {
-    // Esc backs out one level: restore a zoomed pane first, then
-    // return to the work view — which is where the TUI lives, and is
-    // somewhere that always exists (the chat pane may be closed).
+    // Esc backs out one level: restore a zoomed pane first, then go between
+    // the work list and the message box, which is there whether or not a
+    // conversation is open (SPEC R24.15.3).
     if state.zoomed.is_some() {
         state.zoomed = None;
-    } else if state.focus == crate::state::Focus::Work && state.chat_open {
+    } else if state.focus == crate::state::Focus::Work {
         state.focus = crate::state::Focus::Chat;
     } else {
         state.focus = crate::state::Focus::Work;
+    }
+}
+
+/// Show the conversation if something was added to it since `before`, a value
+/// of [`crate::state::ChatHistory::end_id`] read earlier (SPEC R24.15.2): what
+/// a human sent, and what was said back, is never written to a pane that is
+/// not on screen.
+fn show_what_was_said(state: &mut crate::state::AppState, before: u64) {
+    if state.chat.end_id() > before {
+        state.chat_open = true;
     }
 }
 
@@ -758,8 +760,13 @@ fn activate_window_chat(key: &str, state: &mut crate::state::AppState) {
         );
         return;
     }
+    // Closing is for the window already being chatted with, from the box.
+    // The box has the keyboard from the first frame (SPEC R24.15), so having
+    // it says nothing about which window, if any, was chosen.
+    let chatting_with_it = state.focus == crate::state::Focus::Chat
+        && state.active_target_instance.as_deref() == Some(key);
     if state.open_section.as_deref() == Some(key)
-        && (state.focus == crate::state::Focus::Chat || state.llm_selection.is_none())
+        && (chatting_with_it || state.llm_selection.is_none())
     {
         state.toggle_section(key, now);
         state.chat_open = false;
@@ -1624,6 +1631,10 @@ fn run_unsandboxed_command(cmd_str: String, state: &mut crate::state::AppState) 
 fn submit_chat_input(state: &mut crate::state::AppState) {
     let text = state.chat_input_text().trim().to_string();
     if text.is_empty() {
+        // The box's title offers this when there is no model.
+        if state.llm_selection.is_none() {
+            start_llm_setup_wizard(state);
+        }
         return;
     }
     state.clear_chat_input();
@@ -1635,6 +1646,12 @@ fn submit_chat_input(state: &mut crate::state::AppState) {
 /// browser's request — whose meaning is the controller's, not the surface's:
 /// a `/` command, a `#` goal, a `!` host command, or a chat turn.
 pub(crate) fn submit_text(state: &mut crate::state::AppState, text: String) {
+    let before = state.chat.end_id();
+    submit_text_unshown(state, text);
+    show_what_was_said(state, before);
+}
+
+fn submit_text_unshown(state: &mut crate::state::AppState, text: String) {
     use crate::state::ChatEntry;
 
     if text.starts_with('/') {
@@ -3511,6 +3528,12 @@ fn refused_command_message(cmd: &str, state: &crate::state::AppState) -> String 
 
 /// Dispatch a `/command` string from the navigator.
 pub(crate) fn dispatch_nav_command(cmd: &str, state: &mut crate::state::AppState) {
+    let before = state.chat.end_id();
+    run_nav_command(cmd, state);
+    show_what_was_said(state, before);
+}
+
+fn run_nav_command(cmd: &str, state: &mut crate::state::AppState) {
     let cmd = cmd.trim();
     if !state.caps.allows_command(cmd) {
         let said = refused_command_message(cmd, state);
@@ -4361,7 +4384,8 @@ fn handle_settings_nav_command(cmd: &str, state: &mut crate::state::AppState) ->
 /// live work for this project — an MCP client (Claude Code, Cursor, …) already
 /// running operations — switch straight to the monitor task tree so the user
 /// sees what is being done on their behalf without pressing anything. Armed
-/// only until the first keystroke, and only fires while still in chat mode.
+/// only until the first keystroke. It opens the section and leaves the
+/// keyboard in the message box (SPEC R24.15.3).
 fn maybe_auto_open_task_view(state: &mut crate::state::AppState) {
     use crate::state::OpStatus;
 
@@ -4386,7 +4410,6 @@ fn maybe_auto_open_task_view(state: &mut crate::state::AppState) {
     // view of everything: a user who opens the TUI mid-build wants that build's
     // output, not a list they then have to click into (SPEC R24.2).
     state.auto_view_pending = false;
-    state.focus = crate::state::Focus::Work;
     let now = crate::ui::wall_ms();
     state.rebuild_work_view(now);
     let live_instance = live.instance_id.clone();
@@ -4403,15 +4426,14 @@ fn maybe_auto_open_task_view(state: &mut crate::state::AppState) {
     }
 }
 
-/// Open or close the chat pane (SPEC R24.9): it is a thing you choose to do,
-/// not the screen the window is for.
+/// Show or hide the conversation. Showing it goes to the message box, which
+/// is what someone who asks for chat wants next; hiding it leaves the keyboard
+/// where it is, because the box does not go with it (SPEC R24.15.3).
 fn toggle_chat_pane(state: &mut crate::state::AppState) {
     state.chat_open = !state.chat_open;
-    state.focus = if state.chat_open {
-        crate::state::Focus::Chat
-    } else {
-        crate::state::Focus::Work
-    };
+    if state.chat_open {
+        state.focus = crate::state::Focus::Chat;
+    }
 }
 
 fn handle_mcp_list(state: &mut crate::state::AppState) {
@@ -5239,10 +5261,17 @@ pub(crate) fn load_granted_scopes(state: &mut crate::state::AppState) {
 }
 
 /// Move the pre-UI startup notices onto the screen: all of them into the log
-/// pane, and the warnings additionally into the chat transcript, which is the
-/// pane that is open by default. A warning the user has to run `/log` to
-/// discover is not much better than one in a file.
+/// pane, and the warnings additionally into the conversation, which opens to
+/// show them. A warning the user has to run `/log` to discover is not much
+/// better than one in a file.
 pub(crate) fn drain_startup_notices(state: &mut crate::state::AppState) {
+    let before = state.chat.end_id();
+    drain_startup_notices_unshown(state);
+    // A warning is written to the conversation to be read.
+    show_what_was_said(state, before);
+}
+
+fn drain_startup_notices_unshown(state: &mut crate::state::AppState) {
     use crate::startup_notices::Level;
 
     for notice in crate::startup_notices::drain() {
@@ -11447,7 +11476,8 @@ mod tests {
         super::handle_mouse_scroll(5, 5, true, &mut state);
         assert_eq!(state.ops_scroll.get(), 0, "and back up");
 
-        // A keyboard move re-engages following.
+        // A keyboard move in the work list re-engages following.
+        state.focus = crate::state::Focus::Work;
         state.operations.push(crate::state::Operation::new(
             "op-1",
             "run_terminal_command",
@@ -11459,6 +11489,169 @@ mod tests {
             state.work_follow_selection.get(),
             "moving the cursor should bring the view with it"
         );
+    }
+
+    // ── the message box (SPEC R24.15) ────────────────────────────────────────
+
+    fn tap(state: &mut AppState, code: crossterm::event::KeyCode) {
+        super::handle_key(key(code, crossterm::event::KeyModifiers::NONE), state);
+    }
+
+    fn type_keys(state: &mut AppState, text: &str) {
+        for c in text.chars() {
+            tap(state, crossterm::event::KeyCode::Char(c));
+        }
+    }
+
+    /// The first screen is somewhere to type (SPEC R24.15.1). It used to be a
+    /// list in which every letter was a command: `q` quit, `i` opened chat,
+    /// and nothing on screen said where a message would go.
+    #[test]
+    fn the_keyboard_starts_in_the_message_box() {
+        use crate::state::Focus;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        assert_eq!(state.focus, Focus::Chat);
+
+        type_keys(&mut state, "quit if j fails");
+        assert_eq!(state.chat_input_text(), "quit if j fails");
+        assert!(!state.should_quit, "q is a letter here");
+        assert!(!state.chat_open, "and typing opens nothing");
+        assert_eq!(state.focus, Focus::Chat);
+    }
+
+    /// What is sent is shown (SPEC R24.15.2): the conversation opens for the
+    /// message and its answer, and the keyboard stays where it was.
+    #[test]
+    fn sending_from_the_box_shows_the_conversation() {
+        use crate::state::Focus;
+        use crossterm::event::KeyCode;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        type_keys(&mut state, "hello");
+        tap(&mut state, KeyCode::Enter);
+
+        assert!(state.chat_open);
+        assert!(!state.chat.is_empty(), "something was said back");
+        assert!(state.chat_input_is_empty());
+        assert_eq!(state.focus, Focus::Chat);
+    }
+
+    /// A command run from the first screen wrote its answer to a pane that
+    /// was not on screen: `/mcp list` appeared to do nothing.
+    #[test]
+    fn a_commands_answer_is_never_written_to_a_hidden_conversation() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::dispatch_nav_command("/mcp list", &mut state);
+        assert!(!state.chat.is_empty());
+        assert!(state.chat_open);
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::dispatch_nav_command("/no-such-command", &mut state);
+        assert!(state.chat_open, "being told it is unknown is an answer");
+
+        // A command that says nothing opens nothing.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::dispatch_nav_command("/tasks", &mut state);
+        assert!(state.chat.is_empty());
+        assert!(!state.chat_open);
+    }
+
+    /// Closing the conversation hides the transcript, not the box, and does
+    /// not take the keyboard out of it (SPEC R24.15.3).
+    #[test]
+    fn closing_the_conversation_leaves_the_keyboard_in_the_box() {
+        use crate::keymap::Action;
+        use crate::state::Focus;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.chat_open = true;
+        super::dispatch_nav_command("/chat", &mut state);
+        assert!(!state.chat_open);
+        assert_eq!(state.focus, Focus::Chat);
+
+        // From the work list, `i` shows the conversation and goes to the box;
+        // pressed there again it hides the conversation and stays.
+        state.focus = Focus::Work;
+        super::handle_action(Action::ToggleChat, &mut state);
+        assert!(state.chat_open);
+        assert_eq!(state.focus, Focus::Chat);
+        state.focus = Focus::Work;
+        super::handle_action(Action::ToggleChat, &mut state);
+        assert!(!state.chat_open);
+        assert_eq!(state.focus, Focus::Work);
+    }
+
+    /// Esc and Tab go between the box and the work list whether or not a
+    /// conversation is open, and the work list's letters are keys only there
+    /// (SPEC R24.15.3, R24.15.4).
+    #[test]
+    fn esc_and_tab_move_between_the_box_and_the_work_list() {
+        use crate::state::Focus;
+        use crossterm::event::KeyCode;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        assert!(!state.chat_open);
+
+        tap(&mut state, KeyCode::Esc);
+        assert_eq!(state.focus, Focus::Work);
+        let all = state.show_all_projects;
+        type_keys(&mut state, "f");
+        assert_ne!(state.show_all_projects, all, "f is a key in the work list");
+        assert!(state.chat_input_is_empty());
+
+        tap(&mut state, KeyCode::Esc);
+        assert_eq!(state.focus, Focus::Chat, "Esc comes back");
+        tap(&mut state, KeyCode::Tab);
+        assert_eq!(state.focus, Focus::Work);
+        tap(&mut state, KeyCode::Tab);
+        assert_eq!(state.focus, Focus::Chat, "and so does Tab");
+
+        type_keys(&mut state, "f");
+        assert_eq!(state.chat_input_text(), "f", "in the box it is a letter");
+    }
+
+    /// The startup auto-open (SPEC R24.2) shows the live work. It took the
+    /// keyboard with it, so what a human typed next was read as commands.
+    #[test]
+    fn the_startup_auto_open_leaves_the_keyboard_in_the_box() {
+        use crate::state::{Focus, OpStatus, Operation};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.active_instances = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "a", "pid": 7, "mode": "stdio", "scope": "/work/proj",
+                "label": "ahma", "client": "claude-code", "session_id": "sess-a",
+            }))
+            .expect("an instance as the hub sends it"),
+        ];
+        let mut running = Operation::new("op-1", "run_terminal_command", OpStatus::Running);
+        running.instance_id = Some("a".into());
+        state.operations = vec![running];
+        state.show_all_projects = true;
+
+        super::maybe_auto_open_task_view(&mut state);
+        assert_eq!(
+            state.open_section.as_deref(),
+            Some("a"),
+            "the work is shown"
+        );
+        assert_eq!(state.focus, Focus::Chat);
+    }
+
+    /// The box's title offers Enter to connect a model when there is none.
+    /// Enter on an empty box did nothing.
+    #[test]
+    fn enter_on_an_empty_box_with_no_model_starts_the_setup_it_offers() {
+        use crate::state::ModalState;
+        use crossterm::event::KeyCode;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.llm_selection = None;
+        tap(&mut state, KeyCode::Enter);
+        assert!(matches!(state.modal, ModalState::LlmSetupProvider(_)));
+        assert!(state.chat.is_empty(), "nothing was sent");
+
+        // With a model there is nothing to offer: an empty Enter is nothing.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.llm_selection = Some(crate::state::LlmSelection::named("p", "m"));
+        tap(&mut state, KeyCode::Enter);
+        assert!(matches!(state.modal, ModalState::None));
+        assert!(state.chat.is_empty());
     }
 
     /// `i` opens chat from the work view; in chat it is a typed character.
@@ -11485,15 +11678,14 @@ mod tests {
         assert_eq!(state.focus, Focus::Chat);
     }
 
-    /// The work view is always on screen, so `/tasks` focuses it — and `/chat`
-    /// is the toggle now, because chat is the thing you choose to do
-    /// (SPEC R24.9).
+    /// The work view is always on screen, so `/tasks` focuses it, and `/chat`
+    /// shows or hides the conversation (SPEC R24.9, R24.15.3).
     #[test]
     fn chat_is_the_toggle_and_tasks_focuses_the_work_view() {
         use crate::state::{AppState, Focus};
         let mut state = AppState::new("http://localhost:3000", "HTTP", true);
-        assert_eq!(state.focus, Focus::Work, "the TUI opens on the work view");
-        assert!(!state.chat_open, "and chat starts closed");
+        assert_eq!(state.focus, Focus::Chat, "the keyboard starts in the box");
+        assert!(!state.chat_open, "with no conversation to show yet");
 
         assert!(super::handle_basic_nav_command("/chat", &mut state));
         assert!(state.chat_open);
@@ -11505,7 +11697,7 @@ mod tests {
 
         assert!(super::handle_basic_nav_command("/chat", &mut state));
         assert!(!state.chat_open);
-        assert_eq!(state.focus, Focus::Work, "closing chat returns focus");
+        assert_eq!(state.focus, Focus::Work, "hiding it moves nothing");
     }
 
     /// Startup notices reach the screen: everything into the log pane, and
@@ -11547,8 +11739,8 @@ mod tests {
         assert!(state.scope_window_open);
         assert_eq!(
             state.focus,
-            Focus::Work,
-            "focus stays where it was — the work view is where the TUI opens"
+            Focus::Chat,
+            "focus stays where it was: in the message box, where it starts"
         );
         assert!(super::handle_basic_nav_command("/scope", &mut state));
         assert!(!state.scope_window_open);
@@ -11823,6 +12015,40 @@ mod tests {
 
         assert_eq!(state.active_target_instance.as_deref(), Some("claude-code"));
         assert!(matches!(state.modal, ModalState::LlmSetupProvider(_)));
+    }
+
+    /// A click on a window's header chats with that window; a second click,
+    /// on the window already chatted with, closes it. The keyboard is in the
+    /// box from the first frame (SPEC R24.15), so "the box has the keyboard"
+    /// no longer means "this window is being chatted with": read that way,
+    /// the first click on a section that opened by itself closed it.
+    #[test]
+    fn a_click_on_an_open_windows_header_chats_with_it_before_it_closes_it() {
+        use crate::state::{AppState, Focus};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.llm_selection = Some(crate::state::LlmSelection::named("p", "m"));
+        // Live work opened the section; nobody has chosen it.
+        state.open_section = Some("win-a".to_string());
+        state.focus = Focus::Chat;
+        assert_eq!(state.active_target_instance, None);
+
+        super::activate_window_chat("win-a", &mut state);
+        assert_eq!(state.active_target_instance.as_deref(), Some("win-a"));
+        assert_eq!(state.open_section.as_deref(), Some("win-a"));
+        assert!(state.chat_open);
+        assert_eq!(state.focus, Focus::Chat);
+
+        // From the work list, Enter on that header goes back to the box.
+        state.focus = Focus::Work;
+        super::activate_window_chat("win-a", &mut state);
+        assert_eq!(state.active_target_instance.as_deref(), Some("win-a"));
+        assert_eq!(state.focus, Focus::Chat);
+
+        // A second click closes it.
+        super::activate_window_chat("win-a", &mut state);
+        assert_eq!(state.active_target_instance, None);
+        assert_eq!(state.open_section, None);
+        assert!(!state.chat_open);
     }
 
     fn wizard_pick(state: &mut AppState, prefix: &str) {

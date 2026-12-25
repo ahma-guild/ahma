@@ -119,7 +119,8 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         keys: &[(KeyCode::Char('c'), CTRL)],
         label: "Ctrl-C",
         action: "cancel the running turn; again to quit",
-        footer: None,
+        // Shown where `q` is a letter: see `ui::footer_keys_for_focus`.
+        footer: Some("quit"),
     },
     KeyDoc {
         scope: KeyScope::Global,
@@ -146,7 +147,7 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         scope: KeyScope::Global,
         keys: &[(KeyCode::Char('i'), NONE)],
         label: "i",
-        action: "open or close chat",
+        action: "show or hide the conversation",
         footer: Some("chat"),
     },
     KeyDoc {
@@ -160,7 +161,7 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         scope: KeyScope::Global,
         keys: &[(KeyCode::Esc, NONE)],
         label: "Esc",
-        action: "back to the chat input",
+        action: "back to the message box",
         footer: None,
     },
     KeyDoc {
@@ -271,14 +272,23 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         keys: &[(KeyCode::Enter, SHIFT)],
         label: "Shift-Enter",
         action: "newline",
-        footer: Some("newline"),
+        // In the help, not the footer: the box is on the first screen now,
+        // and its one line has to say how to leave it and how to quit.
+        footer: None,
     },
     KeyDoc {
         scope: KeyScope::Chat,
         keys: &[(KeyCode::Esc, NONE)],
         label: "Esc",
-        action: "clear input; if empty, cancel the turn or leave chat",
+        action: "clear input; if empty, cancel the turn or go to the work list",
         footer: Some("clear / cancel"),
+    },
+    KeyDoc {
+        scope: KeyScope::Chat,
+        keys: &[(KeyCode::Tab, NONE), (KeyCode::BackTab, SHIFT)],
+        label: "Tab",
+        action: "work list, other panels (Shift-Tab: back)",
+        footer: Some("work list"),
     },
     KeyDoc {
         scope: KeyScope::Chat,

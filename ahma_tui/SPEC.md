@@ -14,8 +14,10 @@
 Criteria specified in §3 or in the root SPEC are cited by id, not restated.
 
 - **Terminal dashboard**: a full-screen ratatui UI with mouse support and Unicode detection.
-- **Unified work view (R24, R24.3, R24.4, R24.9)**: the home view; the mouse wheel scrolls
-  it; chat is a toggle (`i`, `/chat`).
+- **Unified work view (R24, R24.3, R24.4, R24.9)**: what the screen shows until there is a
+  conversation; the mouse wheel scrolls it.
+- **A message box that is always there (R24.15)**: the keyboard starts in it, and what is sent
+  from it is shown.
 - **Current at startup (R24.2)**.
 - **Live streaming**: an operation window appears when the hub reports `OpStarted` and streams
   `OpOutput` end to end; polling is only periodic reconciliation against the store of record
@@ -206,8 +208,9 @@ tree. The view must be correct **at startup**, not only for events that happen a
     identities (R24.7) — and demotes transport, pid, uuid, and scope to a single dim line for
     connection debugging.
 
-- **R24.9 — One section per client session; borderless; animated.** The TUI's home view is the
-  work view; chat is a thing the user then chooses to do (`i` or `/chat`).
+- **R24.9 — One section per client session; borderless; animated.** The work view fills the
+  screen until there is a conversation; the message box is under it from the first frame
+  (R24.15).
   - **A section per client session**, keyed by `session_id` so it keeps its place and its
     open/closed state when its instance re-registers (R-HUB.6). Hooked commands fold into one
     section (a hook is an instance per command), and this TUI's own `!` commands and chat tool
@@ -340,6 +343,26 @@ tree. The view must be correct **at startup**, not only for events that happen a
     cloud model is offered everything. `more_tools` exists only inside ahma's own agent loop —
     it is never listed to MCP clients.
   - **R24.13 — `/setup` is the guided settings view** (root SPEC R-SETUP.4). It is a full-window overlay opened by `/setup` or by `ahma setup` in a terminal. It covers the whole window, so no key of the panels underneath shows beside its own. It opens on the first proposed change, asked as a question with why, its benefit and its risk (a one-sentence introduction above it until the first answer); `Space` shows the exact change, its undo and who found it. `y` and `n` answer it and show the next, nothing is written before the last answer, one result screen then lists what was applied, failed, declined and refused, and a key leaves (`ahma setup` exits with it; typed `/setup` only closes the view). A no from ahma's own detectors is remembered per folder; `r` asks again. `d` opens the reference (Install, Settings, Allow & deny) and `p` returns to the proposals. A high-risk item needs a second `y`; there is no apply-all. `t` (or `/setup <words>`) hands the sentence to the chat model, which can only propose changes as data in an `ahma-proposal` block that is validated before it appears. `/connect` is the model wizard.
+  - **R24.15 — There is always somewhere to type.** A window whose first screen had no visible
+    place to type made talking to ahma something to find out about (`i`, or `/chat`), and made
+    every letter a command.
+    - **R24.15.1 — The message box is on the main screen in every state**, under the work view
+      and whatever panes are open, and under a zoomed pane. The keyboard starts in it. Empty, it
+      says what it is for and names the keys that start something else (`/`, `?`, `!`, `#`).
+    - **R24.15.2 — What is sent is shown.** Sending a message, or running a command whose answer
+      is written to the conversation, opens the conversation, and so does a warning ahma
+      writes there at startup. Before, a command run from the first screen answered into a
+      pane that was not on screen.
+    - **R24.15.3 — Only the human moves the keyboard out of the box.** Esc on an empty box with
+      no reply coming moves to the work list, and Esc or Tab comes back, with the conversation
+      open or closed. The startup auto-open (R24.2) opens a section and leaves the keyboard
+      where it is. Having the keyboard says nothing about which window was chosen: a click on
+      a window's header chats with that window, and closes it only when it is the one already
+      being chatted with. Closing the conversation (`/chat`) hides the transcript, not the box, and
+      leaves the keyboard in it.
+    - **R24.15.4 — A key shown is a key that works where it is shown.** The work list's letter
+      keys act only while the work list has the keyboard; text that names one says how to get
+      there when the keyboard is in the box.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run
