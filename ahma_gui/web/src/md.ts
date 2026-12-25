@@ -10,26 +10,33 @@ const MAX_DEPTH = 16;
 
 export function renderSpans(spans: readonly Span[]): Node[] {
   return spans.map((span): Node => {
-    switch (span.t) {
-      case "text": {
-        let node: Node = document.createTextNode(span.s);
-        if (span.strong === true) node = el("strong", {}, node);
-        if (span.em === true) node = el("em", {}, node);
-        return node;
-      }
-      case "code":
-        return el("code", { class: "md-code" }, span.s);
-      case "link":
-        return el(
-          "span",
-          { class: "md-link" },
-          el("span", { class: "md-link-text" }, span.s),
-          el("span", { class: "md-href" }, ` (${span.href})`),
-        );
-      default:
-        return document.createTextNode("");
-    }
+    const node = renderSpan(span);
+    // Struck-out text is text the writer took back; shown plain it would
+    // read as the opposite.
+    return span.strike === true ? el("s", { class: "md-strike" }, node) : node;
   });
+}
+
+function renderSpan(span: Span): Node {
+  switch (span.t) {
+    case "text": {
+      let node: Node = document.createTextNode(span.s);
+      if (span.strong === true) node = el("strong", {}, node);
+      if (span.em === true) node = el("em", {}, node);
+      return node;
+    }
+    case "code":
+      return el("code", { class: "md-code" }, span.s);
+    case "link":
+      return el(
+        "span",
+        { class: "md-link" },
+        el("span", { class: "md-link-text" }, span.s),
+        el("span", { class: "md-href" }, ` (${span.href})`),
+      );
+    default:
+      return document.createTextNode("");
+  }
 }
 
 export function renderBlocks(blocks: readonly Block[], depth = 0): HTMLElement[] {

@@ -70,6 +70,7 @@ struct Builder {
     spans: Vec<Span>,
     em: bool,
     strong: bool,
+    strike: bool,
     link: Option<String>,
     link_text: String,
     code: Option<(Option<String>, String)>,
@@ -112,6 +113,7 @@ impl Builder {
             s,
             em: self.em,
             strong: self.strong,
+            strike: self.strike,
         });
     }
 
@@ -127,7 +129,10 @@ impl Builder {
                 if self.link.is_some() {
                     self.link_text.push_str(&t);
                 } else {
-                    self.spans.push(Span::Code { s: clean(&t) });
+                    self.spans.push(Span::Code {
+                        s: clean(&t),
+                        strike: self.strike,
+                    });
                 }
             }
             // Markup the page must never interpret is text.
@@ -143,6 +148,7 @@ impl Builder {
         match tag {
             Tag::Emphasis => self.em = true,
             Tag::Strong => self.strong = true,
+            Tag::Strikethrough => self.strike = true,
             Tag::Heading { level, .. } => {
                 self.heading = Some(match level {
                     HeadingLevel::H1 => 1,
@@ -190,6 +196,7 @@ impl Builder {
         match tag {
             TagEnd::Emphasis => self.em = false,
             TagEnd::Strong => self.strong = false,
+            TagEnd::Strikethrough => self.strike = false,
             TagEnd::Paragraph => {
                 let spans = self.flush_spans();
                 if !spans.is_empty() {
@@ -239,7 +246,11 @@ impl Builder {
             TagEnd::Link | TagEnd::Image => {
                 let href = self.link.take().unwrap_or_default();
                 let s = clean(&std::mem::take(&mut self.link_text));
-                self.spans.push(Span::Link { s, href });
+                self.spans.push(Span::Link {
+                    s,
+                    href,
+                    strike: self.strike,
+                });
             }
             TagEnd::Item => {
                 // Text directly in an item (a tight list) has no paragraph.
@@ -1867,9 +1878,13 @@ mod tests {
         assert!(spans.contains(&Span::Text {
             s: "bold".into(),
             em: false,
-            strong: true
+            strong: true,
+            strike: false
         }));
-        assert!(spans.contains(&Span::Code { s: "code".into() }));
+        assert!(spans.contains(&Span::Code {
+            s: "code".into(),
+            strike: false
+        }));
         let Block::List { ordered, items, .. } = &blocks[2] else {
             panic!("{blocks:#?}")
         };
@@ -1901,7 +1916,7 @@ mod tests {
         assert!(
             blocks.iter().any(
                 |b| matches!(b, Block::Para { spans } if spans.iter().any(|s| matches!(s,
-                Span::Link { s, href } if s == "click" && href == "javascript:alert(1)")))
+                Span::Link { s, href, .. } if s == "click" && href == "javascript:alert(1)")))
             ),
             "{json}"
         );
@@ -1926,6 +1941,73 @@ mod tests {
         assert!(markdown("").is_empty());
     }
 
+    /// Text a model strikes out is text it took back. Shown plain, the page
+    /// would say the opposite of what the reply says.
+    #[test]
+    fn struck_out_text_is_marked_as_struck() {
+        let blocks = markdown("use ~~`npm install`~~ ~~the old way~~ and **~~both~~** here\n");
+        let Block::Para { spans } = &blocks[0] else {
+            panic!("{blocks:#?}")
+        };
+        assert!(
+            spans.contains(&Span::Text {
+                s: "the old way".into(),
+                em: false,
+                strong: false,
+                strike: true
+            }),
+            "{spans:#?}"
+        );
+        assert!(
+            spans.contains(&Span::Text {
+                s: "both".into(),
+                em: false,
+                strong: true,
+                strike: true
+            }),
+            "{spans:#?}"
+        );
+        // Code keeps its own look, and says it is struck too.
+        assert!(
+            spans.contains(&Span::Code {
+                s: "npm install".into(),
+                strike: true
+            }),
+            "{spans:#?}"
+        );
+        // What follows the struck text is not struck.
+        let linked = markdown("~~[the guide](https://example.com/old)~~");
+        assert!(
+            matches!(&linked[0], Block::Para { spans } if spans == &[Span::Link {
+                s: "the guide".into(),
+                href: "https://example.com/old".into(),
+                strike: true
+            }]),
+            "{linked:#?}"
+        );
+        assert!(
+            spans.contains(&Span::Text {
+                s: " here".into(),
+                em: false,
+                strong: false,
+                strike: false
+            }),
+            "{spans:#?}"
+        );
+        // A span that is not struck says nothing about it, as before.
+        let json = serde_json::to_string(&markdown("plain `code`")).unwrap();
+        assert!(!json.contains("strike"), "{json}");
+        let json = serde_json::to_string(&blocks).unwrap();
+        assert!(
+            json.contains(r#"{"t":"text","s":"the old way","strike":true}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#"{"t":"code","s":"npm install","strike":true}"#),
+            "{json}"
+        );
+    }
+
     /// A table reaches the page as a table: its header, its rows and how each
     /// column lines up. It used to arrive as one paragraph a row, the cells
     /// run together with two spaces.
@@ -1943,6 +2025,7 @@ mod tests {
             s: s.into(),
             em: false,
             strong: false,
+            strike: false,
         };
         assert_eq!(
             head,
@@ -1954,13 +2037,20 @@ mod tests {
         );
         assert_eq!(rows.len(), 2, "{rows:#?}");
         // A cell keeps its own spans, and an empty cell is still a cell.
-        assert_eq!(rows[0][0], vec![Span::Code { s: "a.rs".into() }]);
+        assert_eq!(
+            rows[0][0],
+            vec![Span::Code {
+                s: "a.rs".into(),
+                strike: false
+            }]
+        );
         assert_eq!(
             rows[0][2],
             vec![Span::Text {
                 s: "hot".into(),
                 em: false,
-                strong: true
+                strong: true,
+                strike: false
             }]
         );
         assert_eq!(rows[1], vec![vec![plain("b.rs")], vec![plain("3")], vec![]]);
@@ -1991,7 +2081,8 @@ mod tests {
             rows[0][1],
             vec![Span::Link {
                 s: "x".into(),
-                href: "javascript:alert(2)".into()
+                href: "javascript:alert(2)".into(),
+                strike: false
             }]
         );
         // What the page reads: one name per column, in lower case.

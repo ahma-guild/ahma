@@ -90,7 +90,7 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   instead* beside it. Each keeps its own conversation. Who you are talking to does not change
   while a reply is coming; the page says so if you ask. A reply's Markdown is drawn as headings,
   lists, quotes, code and tables; a table wider than the conversation scrolls sideways in its
-  own box.
+  own box. Text the writer struck out (`~~like this~~`) is shown with a line through it.
 - **Log**: the ahma log.
 - **Permission questions**: sandbox grants, web egress and tool approvals, pinned where they
   cannot be missed. Deny is always available and acts at once. An answer that grants becomes

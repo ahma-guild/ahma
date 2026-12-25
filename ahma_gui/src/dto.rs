@@ -356,14 +356,21 @@ pub enum Span {
         em: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         strong: bool,
+        /// Struck out by the writer (`~~text~~`): text they took back.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        strike: bool,
     },
     Code {
         s: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        strike: bool,
     },
     /// Shown with its destination; never followed by the page.
     Link {
         s: String,
         href: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        strike: bool,
     },
 }
 
@@ -759,11 +766,16 @@ mod tests {
                         s: "a ".into(),
                         em: false,
                         strong: true,
+                        strike: false,
                     },
-                    Span::Code { s: "b".into() },
+                    Span::Code {
+                        s: "b".into(),
+                        strike: false,
+                    },
                     Span::Link {
                         s: "c".into(),
                         href: "https://example.com".into(),
+                        strike: true,
                     },
                 ],
             }]],
@@ -774,7 +786,7 @@ mod tests {
                 {"t": "para", "spans": [
                     {"t": "text", "s": "a ", "strong": true},
                     {"t": "code", "s": "b"},
-                    {"t": "link", "s": "c", "href": "https://example.com"}
+                    {"t": "link", "s": "c", "href": "https://example.com", "strike": true}
                 ]}
             ]]})
         );
