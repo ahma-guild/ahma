@@ -4710,16 +4710,30 @@ fn handle_picker_nav_command(cmd: &str, state: &mut crate::state::AppState) -> b
 /// - `/provider add <name> <base_url> <model> [num_ctx] [api_key]`
 /// - `/provider numctx <tokens|off>` — set the context window for the *current*
 ///   provider (Ollama only; refused for providers that pin context).
+///
+/// Each is matched as whole words. A session that may not change settings is
+/// refused these by their first argument, read as a word
+/// ([`Capabilities::allows_command`](crate::state::Capabilities::allows_command),
+/// SPEC R-GUI.9), so a bare prefix match here would run `/provider addx …` as
+/// `add`, a line that policy had passed.
 fn handle_provider_admin_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
-    if let Some(rest) = cmd.strip_prefix("/provider add") {
-        provider_add_command(rest.trim(), state);
+    if let Some(args) = arguments_of(cmd, "/provider add") {
+        provider_add_command(args, state);
         return true;
     }
-    if let Some(rest) = cmd.strip_prefix("/provider numctx") {
-        provider_numctx_command(rest.trim(), state);
+    if let Some(args) = arguments_of(cmd, "/provider numctx") {
+        provider_numctx_command(args, state);
         return true;
     }
     false
+}
+
+/// What follows `form` in `cmd`, when `cmd` is that form: the form alone, or
+/// the form, whitespace, and its arguments. `None` when `cmd` only begins
+/// with the same letters.
+fn arguments_of<'a>(cmd: &'a str, form: &str) -> Option<&'a str> {
+    let rest = cmd.strip_prefix(form)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 fn provider_add_command(args: &str, state: &mut crate::state::AppState) {
@@ -10508,6 +10522,74 @@ mod tests {
             "nothing ran, so nothing was answered: {:?}",
             state.chat.entries()
         );
+    }
+
+    /// `/provider add` and `/provider numctx` write `~/.ahma/config.toml`, and a
+    /// session that may not change settings is refused them by their first
+    /// argument, read as a whole word (`Capabilities::allows_command`). The
+    /// handler must read the same word: matching `/provider add` as a bare
+    /// prefix took `/provider addx …` for the `add` form, which the policy had
+    /// passed as some other argument, so a browser session could add a
+    /// provider (SPEC R-GUI.9). Neither line here has enough arguments to
+    /// write anything, whichever way it is read.
+    #[test]
+    fn a_provider_admin_form_is_its_whole_words_not_a_prefix() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        for run_together in [
+            "/provider addx",
+            "/provider numctxzz",
+            "/provider additional",
+        ] {
+            assert!(
+                !super::handle_provider_admin_command(run_together, &mut state),
+                "{run_together} is not a provider admin command"
+            );
+        }
+        assert!(
+            state.chat.entries().is_empty(),
+            "and none of them was answered as one"
+        );
+
+        // The real forms still are, with or without arguments.
+        assert!(super::handle_provider_admin_command(
+            "/provider add",
+            &mut state
+        ));
+        assert!(super::handle_provider_admin_command(
+            "/provider numctx",
+            &mut state
+        ));
+        assert_eq!(
+            state.chat.entries().len(),
+            2,
+            "each answered with its usage or what it needs first"
+        );
+    }
+
+    /// The same through dispatch, as a line typed in any session: it is not
+    /// answered as a provider admin command. (The policy's shape is not used
+    /// here; it passes these lines, which is why the handler must not take
+    /// them.)
+    #[test]
+    fn words_run_together_after_provider_are_not_answered_as_its_admin_forms() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        for typed in ["/provider addx", "/provider numctxzz"] {
+            let before = state.chat.entries().len();
+            super::dispatch_nav_command(typed, &mut state);
+            let said: Vec<String> = state
+                .chat
+                .entries()
+                .iter()
+                .skip(before)
+                .map(|e| format!("{e:?}"))
+                .collect();
+            assert!(
+                !said.iter().any(|m| m.contains("Usage: /provider")
+                    || m.contains("num_ctx")
+                    || m.contains("No current provider")),
+                "{typed} was read as a provider admin command: {said:?}"
+            );
+        }
     }
 
     /// `/provider numctx` works for an Ollama the TUI discovered, with no
