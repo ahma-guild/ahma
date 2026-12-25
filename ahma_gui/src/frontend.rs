@@ -177,6 +177,7 @@ impl WebFrontend {
             ("log", serde_json::to_string(&project::log(state))),
             ("gates", serde_json::to_string(&project::gates(state))),
             ("commands", serde_json::to_string(&project::commands(state))),
+            ("dialog", serde_json::to_string(&project::dialog(state))),
         ];
         let previous = self.published.borrow().clone();
         let mut regions = Vec::with_capacity(fresh.len());
@@ -333,6 +334,8 @@ pub fn to_intent(wire: WireIntent) -> Intent {
             op: op(id, instance),
         },
         WireIntent::ToggleProjectFilter {} => Intent::ToggleProjectFilter,
+        WireIntent::CloseDialog { id } => Intent::CloseDialog { id },
+        WireIntent::ChooseInDialog { id, value } => Intent::ChooseInDialog { id, value },
     }
 }
 
@@ -920,6 +923,48 @@ mod tests {
         assert_eq!(notices, 3, "each was refused where it was parsed");
     }
 
+    /// A dialog a command opened reaches the page as its own region, and the
+    /// page closes it by name: a close meant for another is stale.
+    #[tokio::test]
+    async fn a_dialog_is_published_and_closed_by_the_page() {
+        let mut session = session_with_a_question();
+        session.state.scope_grant = None;
+        session.state.modal = ahma_tui::state::ModalState::Help;
+        let (_, published) = run(&mut session, |d, published| async move {
+            d.open(TAB_A).await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let dialog = |p: &Published| {
+                p.regions
+                    .iter()
+                    .find(|r| r.name == "dialog")
+                    .expect("a dialog region")
+                    .json
+                    .clone()
+            };
+            let open = dialog(&published.borrow());
+            assert!(open.contains(r#""id":"help""#), "{open}");
+
+            assert_eq!(
+                d.intent(TAB_A, WireIntent::CloseDialog { id: "intro".into() })
+                    .await,
+                Err(IntentError::Stale)
+            );
+            assert_eq!(
+                d.intent(TAB_A, WireIntent::CloseDialog { id: "help".into() })
+                    .await,
+                Ok(())
+            );
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            assert_eq!(dialog(&published.borrow()), r#"{"open":null}"#);
+        })
+        .await;
+        assert!(matches!(
+            session.state.modal,
+            ahma_tui::state::ModalState::None
+        ));
+        drop(published);
+    }
+
     /// What is published is the projection, with a revision spent only when a
     /// region differs, and each region says when it last changed.
     #[tokio::test]
@@ -934,7 +979,9 @@ mod tests {
             let names: Vec<_> = first.regions.iter().map(|r| r.name).collect();
             assert_eq!(
                 names,
-                ["header", "work", "chat", "log", "gates", "commands"]
+                [
+                    "header", "work", "chat", "log", "gates", "commands", "dialog"
+                ]
             );
             let gates = &first
                 .regions

@@ -678,6 +678,159 @@ pub fn commands(state: &AppState) -> Commands {
     Commands { items }
 }
 
+/// The dialog a command opened, as data the page draws (SPEC R-GUI.9): the
+/// page's own help and tour, what the sandbox allows, or a picker's rows.
+pub fn dialog(state: &AppState) -> Dialogs {
+    use ahma_tui::controller::Dialog as Open;
+    let Some(open) = ahma_tui::controller::open_dialog(state) else {
+        return Dialogs::default();
+    };
+    let (title, sections, choices) = match open {
+        Open::Help => ("Help".to_string(), help_sections(state), Vec::new()),
+        Open::Intro => (
+            "ahma in one screen".to_string(),
+            tour_sections(),
+            Vec::new(),
+        ),
+        Open::Scope => (
+            "What the sandbox allows".to_string(),
+            scope_sections(state),
+            Vec::new(),
+        ),
+        Open::Provider | Open::Model => {
+            let (title, rows) = ahma_tui::controller::open_picker(state).unwrap_or_default();
+            let choices = rows
+                .into_iter()
+                .map(|row| DialogChoice {
+                    value: clean(&row.value),
+                    current: row.current,
+                })
+                .collect();
+            (clean(&title), Vec::new(), choices)
+        }
+    };
+    Dialogs {
+        open: Some(Dialog {
+            id: open.id().to_string(),
+            title,
+            sections,
+            choices,
+        }),
+    }
+}
+
+fn section(heading: Option<&str>, rows: Vec<DialogRow>) -> DialogSection {
+    DialogSection {
+        heading: heading.map(str::to_string),
+        rows,
+    }
+}
+
+fn line(text: impl AsRef<str>) -> DialogRow {
+    DialogRow {
+        term: None,
+        text: clean(text.as_ref()),
+    }
+}
+
+fn term(term: &str, text: impl AsRef<str>) -> DialogRow {
+    DialogRow {
+        term: Some(term.to_string()),
+        text: clean(text.as_ref()),
+    }
+}
+
+/// `/help` here: the page's controls, then the commands this session runs.
+fn help_sections(state: &AppState) -> Vec<DialogSection> {
+    let controls = crate::guide::HELP
+        .iter()
+        .map(|(key, does)| term(key, does))
+        .collect();
+    let runs_here = commands(state)
+        .items
+        .into_iter()
+        .filter(|command| command.refused.is_none())
+        .map(|command| term(&command.command, command.about))
+        .collect();
+    vec![
+        section(Some("On this page"), controls),
+        section(Some("Commands that run here"), runs_here),
+        section(None, vec![line(crate::guide::HELP_REST)]),
+    ]
+}
+
+/// `/intro` here: every topic open, since a page scrolls.
+fn tour_sections() -> Vec<DialogSection> {
+    crate::guide::TOUR
+        .iter()
+        .map(|topic| {
+            section(
+                Some(topic.title),
+                vec![line(topic.summary), line(topic.detail)],
+            )
+        })
+        .collect()
+}
+
+/// `/scope` here: every root in full. The terminal's window cuts them to fit a
+/// pane; a path cut short is not one a human can check.
+fn scope_sections(state: &AppState) -> Vec<DialogSection> {
+    let sandbox = header(state).sandbox;
+    let scope = state.sandbox_scope.as_ref();
+    let paths = |paths: Vec<String>, none: &str| {
+        if paths.is_empty() {
+            vec![line(none)]
+        } else {
+            paths.into_iter().map(line).collect()
+        }
+    };
+
+    let mut summary = vec![term("Sandbox", &sandbox.label)];
+    if let Some(reason) = &state.sandbox_failed_reason {
+        summary.push(term("Failed", reason));
+        summary.push(line(
+            "Tool calls are refused until a scope locks. Start ahma in a workspace folder, or \
+             pass --sandbox-scope <path>.",
+        ));
+    }
+    if let Some(disclosure) = &sandbox.disclosure {
+        summary.push(line(disclosure));
+    }
+    let mut sections = vec![
+        section(None, summary),
+        section(
+            Some("Writable"),
+            paths(sandbox.write, "(none: waiting for a scope)"),
+        ),
+        section(
+            Some("Readable"),
+            paths(sandbox.read, "(nothing beyond the writable folders)"),
+        ),
+    ];
+    if !state.granted_scopes.is_empty() {
+        let granted = state
+            .granted_scopes
+            .iter()
+            .map(|(path, access)| line(format!("{path} ({access})")))
+            .collect();
+        sections.push(section(Some("Granted by you"), granted));
+    }
+    if let Some(scope) = scope {
+        let mut details = vec![term(
+            "Temporary files",
+            if scope.tmp { "allowed" } else { "not allowed" },
+        )];
+        if let Some(source) = &scope.source {
+            details.push(term("Scope came from", source));
+        }
+        if let Some(note) = &sandbox.note {
+            details.push(term("Note", note));
+        }
+        sections.push(section(Some("Details"), details));
+    }
+    sections
+}
+
 /// Every region.
 pub fn view(state: &AppState, rev: u64) -> View {
     View {
@@ -689,6 +842,7 @@ pub fn view(state: &AppState, rev: u64) -> View {
         log: Some(log(state)),
         gates: Some(gates(state)),
         commands: Some(commands(state)),
+        dialog: Some(dialog(state)),
     }
 }
 
@@ -700,6 +854,177 @@ mod tests {
 
     fn state() -> AppState {
         AppState::new("http://127.0.0.1:9", "HTTP", true)
+    }
+
+    fn browser() -> AppState {
+        let mut state = state();
+        state.caps = crate::policy::capabilities();
+        state
+    }
+
+    // ── dialogs ──────────────────────────────────────────────────────────────
+
+    fn open(state: &AppState) -> Dialog {
+        dialog(state).open.expect("a dialog is open")
+    }
+
+    fn terms(d: &Dialog) -> Vec<&str> {
+        d.sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .filter_map(|r| r.term.as_deref())
+            .collect()
+    }
+
+    fn texts(d: &Dialog) -> Vec<&str> {
+        d.sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .map(|r| r.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn no_dialog_is_open_until_a_command_opens_one() {
+        assert_eq!(dialog(&browser()).open, None);
+        assert_eq!(
+            serde_json::to_string(&dialog(&browser())).unwrap(),
+            r#"{"open":null}"#,
+            "closed is said, so the page takes a dialog down"
+        );
+    }
+
+    /// `/help` in a browser session is about the page: its own controls, the
+    /// commands that run here, and where the rest are run. Not the terminal's
+    /// key reference, which names keys this surface does not have.
+    #[test]
+    fn help_is_the_pages_own_and_lists_what_runs_here() {
+        let mut state = browser();
+        state.modal = ahma_tui::state::ModalState::Help;
+        let help = open(&state);
+        assert_eq!((help.id.as_str(), help.title.as_str()), ("help", "Help"));
+        assert!(help.choices.is_empty(), "nothing to choose");
+
+        let terms = terms(&help);
+        for shown in ["/", "Enter", "/model", "/scope", "/export markdown"] {
+            assert!(terms.contains(&shown), "{shown} is listed: {terms:?}");
+        }
+        for not_here in ["/settings [search]", "/setup", "/quit", "/mcp list"] {
+            assert!(
+                !terms.contains(&not_here),
+                "{not_here} does not run here, so it is not listed as if it did"
+            );
+        }
+        assert!(
+            texts(&help).iter().any(|t| t.contains("ahma tui")),
+            "and it says where the others are run"
+        );
+    }
+
+    #[test]
+    fn the_tour_is_the_pages_own() {
+        let mut state = browser();
+        state.modal = ahma_tui::state::ModalState::Intro {
+            selected: 3,
+            expanded: true,
+        };
+        let tour = open(&state);
+        assert_eq!(tour.id, "intro");
+        let headings: Vec<_> = tour
+            .sections
+            .iter()
+            .map(|s| s.heading.as_deref().unwrap())
+            .collect();
+        let titles: Vec<_> = crate::guide::TOUR.iter().map(|t| t.title).collect();
+        assert_eq!(headings, titles, "every topic, open: a page scrolls");
+        assert_eq!(
+            texts(&tour).len(),
+            2 * titles.len(),
+            "the line and its detail"
+        );
+    }
+
+    /// The terminal's `/scope` window cuts paths to fit a pane. A page has the
+    /// room, and a path cut short is not one a human can check.
+    #[test]
+    fn the_scope_dialog_shows_every_root_in_full() {
+        let long = format!("/Users/someone/{}/project", "deep/".repeat(40));
+        let mut state = browser();
+        state.scope_window_open = true;
+        state.sandbox_scope = Some(ahma_tui::state::SandboxScopeInfo {
+            write: (0..6).map(|i| format!("{long}{i}")).collect(),
+            read: vec!["/opt/read-only".into()],
+            tmp: true,
+            enforced: true,
+            source: Some("roots/list".into()),
+            active: Some("ahma".into()),
+            host: None,
+            disclosure: None,
+            platform_note: Some("Reads are not confined on this platform.".into()),
+        });
+        state.granted_scopes = vec![("/Users/someone/notes".into(), "read-only".into())];
+
+        let scope = open(&state);
+        assert_eq!(scope.id, "scope");
+        let texts = texts(&scope);
+        for i in 0..6 {
+            assert!(texts.contains(&format!("{long}{i}").as_str()), "root {i}");
+        }
+        assert!(texts.contains(&"/opt/read-only"));
+        assert!(texts.contains(&"/Users/someone/notes (read-only)"));
+        assert!(texts.contains(&"Reads are not confined on this platform."));
+        assert!(texts.contains(&"roots/list"));
+    }
+
+    #[test]
+    fn a_scope_that_failed_says_so_first() {
+        let mut state = browser();
+        state.scope_window_open = true;
+        state.sandbox_failed_reason = Some("no workspace folder".into());
+        let scope = open(&state);
+        let first = &scope.sections[0].rows;
+        assert!(
+            first
+                .iter()
+                .any(|r| r.term.as_deref() == Some("Failed") && r.text == "no workspace folder"),
+            "{first:?}"
+        );
+    }
+
+    /// A picker is its rows, the one in use marked. What a row is called is
+    /// external text (a provider's model list), so it is cleaned like the rest.
+    #[test]
+    fn a_picker_is_its_rows_with_the_one_in_use_marked() {
+        use ahma_tui::state::{LlmSelection, ModalState, PickerState};
+        let mut state = browser();
+        state.llm_selection = Some(LlmSelection::named("ollama", "llama3"));
+        state.modal = ModalState::ModelPicker(PickerState::new(
+            "Select model",
+            vec![
+                "ollama / llama3".into(),
+                "ollama / qwen".into(),
+                "ollama / evil\u{202e}txt".into(),
+            ],
+        ));
+        let picker = open(&state);
+        assert_eq!(
+            (picker.id.as_str(), picker.title.as_str()),
+            ("model", "Select model")
+        );
+        let rows: Vec<_> = picker
+            .choices
+            .iter()
+            .map(|c| (c.value.as_str(), c.current))
+            .collect();
+        assert_eq!(rows[0], ("ollama / llama3", true));
+        assert_eq!(rows[1], ("ollama / qwen", false));
+        assert!(!rows[2].0.contains('\u{202e}'), "{:?}", rows[2]);
+
+        state.modal = ModalState::ProviderPicker(PickerState::new(
+            "Select provider",
+            vec!["ollama  http://127.0.0.1:11434".into()],
+        ));
+        assert_eq!(open(&state).id, "provider");
     }
 
     // ── commands ─────────────────────────────────────────────────────────────

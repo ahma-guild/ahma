@@ -100,3 +100,14 @@ test("the command list is a region of its own, kept while the chat changes", () 
   assert.equal(next.commands, first.commands, "a streaming reply does not resend the menu");
   assert.deepEqual(changedRegions(first, next), ["chat"]);
 });
+
+test("a dialog is a region: opened, and taken down when the server says none is open", () => {
+  const open = { id: "help", title: "Help", sections: [], choices: [] };
+  const shown = reduce(initialState, { protocol: 1, rev: 1, dialog: { open } });
+  assert.deepEqual(shown.dialog, { open });
+  const typing = reduce(shown, { protocol: 1, rev: 2, chat: chat([1]) });
+  assert.equal(typing.dialog, shown.dialog, "a reply streaming under it does not redraw it");
+  const closed = reduce(typing, { protocol: 1, rev: 3, dialog: { open: null } });
+  assert.deepEqual(closed.dialog, { open: null });
+  assert.deepEqual(changedRegions(typing, closed), ["dialog"]);
+});

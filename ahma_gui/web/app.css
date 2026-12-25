@@ -278,6 +278,26 @@ textarea.input { resize: vertical; min-height: 64px; max-height: 240px; field-si
 .slash-refused > .slash-cmd, .slash-refused > .slash-about { color: var(--text-3); font-weight: 400; }
 .slash-why { grid-column: 1 / -1; font-size: 12px; color: var(--text-2); }
 
+/* A dialog a command opened. Under the top bar (z-index 10), so a permission
+   question pinned there stays readable and answerable while one is open. */
+.dlg-layer { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; padding: 96px var(--gutter) 24px; background: rgb(16 24 40 / 30%); }
+.dlg { width: min(100%, 680px); max-height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.dlg-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); }
+.dlg-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; }
+.dlg-body { overflow-y: auto; padding: 14px 16px 16px; display: grid; gap: 18px; align-content: start; }
+.dlg-section { display: grid; gap: 6px; }
+.dlg-heading { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.dlg-row { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 2px 12px; font-size: 13px; }
+.dlg-text:only-child { grid-column: 1 / -1; }
+.dlg-term { font-weight: 600; }
+.dlg-text { color: var(--text-2); }
+.dlg-choices { display: grid; gap: 2px; }
+.dlg-choice { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; text-align: left; font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.dlg-choice:hover, .dlg-choice:focus-visible { background: var(--accent-soft); }
+.dlg-choice[aria-current="true"] { border-color: var(--border-strong); }
+.dlg-mark { flex: 0 0 auto; font-size: 12px; color: var(--text-3); }
+@media (max-width: 560px) { .dlg-row { grid-template-columns: minmax(0, 1fr); } }
+
 .md > :first-child { margin-top: 0; }
 .md-p { margin: 0 0 8px; }
 .md-h { font-weight: 650; margin: 12px 0 6px; }

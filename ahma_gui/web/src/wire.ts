@@ -17,6 +17,40 @@ export interface View {
   log?: Log;
   gates?: Gates;
   commands?: Commands;
+  dialog?: Dialogs;
+}
+
+/** The dialog a command opened, or none. */
+export interface Dialogs {
+  open: Dialog | null;
+}
+
+/** A dialog as data: the page draws it, the server decides what a choice does. */
+export interface Dialog {
+  /** Names it in `close_dialog` and `choose_in_dialog`. */
+  id: string;
+  title: string;
+  sections: DialogSection[];
+  /** What can be chosen; empty when it only informs. */
+  choices: DialogChoice[];
+}
+
+export interface DialogSection {
+  heading: string | null;
+  rows: DialogRow[];
+}
+
+/** A sentence, or a term (a key, a command, a label) and what it means. */
+export interface DialogRow {
+  term: string | null;
+  text: string;
+}
+
+/** A row to choose: `value` is shown, and sent back to choose it. */
+export interface DialogChoice {
+  value: string;
+  /** The one in use now. */
+  current: boolean;
 }
 
 /** The slash commands, for the `/` menu. Sent once: it does not change with the chat. */
@@ -233,7 +267,9 @@ export type WireIntent =
   | { type: "open_section"; key: string | null }
   | { type: "chat_with"; key: string }
   | { type: "toggle_op_output"; id: string; instance?: string | null }
-  | { type: "toggle_project_filter" };
+  | { type: "toggle_project_filter" }
+  | { type: "close_dialog"; id: string }
+  | { type: "choose_in_dialog"; id: string; value: string };
 
 export type WireReport =
   | { type: "gate_visible"; decision_id: string }

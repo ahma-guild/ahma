@@ -6,6 +6,7 @@ import { el } from "./dom.js";
 import { startStream } from "./stream.js";
 import { changedRegions, initialState, reduce } from "./store.js";
 import * as chatView from "./view/chat.js";
+import * as dialogView from "./view/dialog.js";
 import * as gateView from "./view/gate.js";
 import * as headerView from "./view/header.js";
 import * as logView from "./view/log.js";
@@ -67,6 +68,7 @@ function mountSession() {
             work: workView.mount(workRoot),
             chat: chatView.mount(chatRoot),
             log: logView.mount(logRoot),
+            dialog: dialogView.mount(app),
         },
     };
 }
@@ -87,7 +89,7 @@ function draw(s) {
     const next = s.state;
     const changed = new Set(changedRegions(s.shown, next));
     s.shown = next;
-    const { header, gate, work, chat, log } = s.views;
+    const { header, gate, work, chat, log, dialog } = s.views;
     if (changed.has("header") || s.link !== s.shownLink)
         drawView(header, { header: next.header, link: s.link });
     s.shownLink = s.link;
@@ -101,6 +103,8 @@ function draw(s) {
         chat.setCommands(next.commands?.items ?? []);
     if (changed.has("log"))
         drawView(log, next.log);
+    if (changed.has("dialog"))
+        drawView(dialog, next.dialog);
 }
 function schedule(s) {
     if (s.pending || s.stopped)
@@ -166,8 +170,8 @@ function startSession() {
     show({
         destroy() {
             end(s);
-            const { toast, header, gate, work, chat, log } = views;
-            for (const view of [toast, header, gate, work, chat, log])
+            const { toast, header, gate, work, chat, log, dialog } = views;
+            for (const view of [toast, header, gate, work, chat, log, dialog])
                 view.destroy?.();
             app.remove();
         },

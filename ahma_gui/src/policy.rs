@@ -26,13 +26,8 @@ pub const COMMANDS: &[CommandRule] = &[
     rule("/?"),
     rule("/intro"),
     rule("/getting-started"),
-    rule("/tasks"),
-    rule("/chat"),
-    // `/log file <path>` starts a log-monitoring tool call on a path.
-    CommandRule {
-        head: "/log",
-        refuse_first_arg: &["file"],
-    },
+    // `/tasks`, `/chat` and `/log` are not here: they move the terminal's panes
+    // and focus, and a page has none to move (see `REFUSED`).
     rule("/scope"),
     rule("/clear"),
     rule("/compact"),
@@ -142,6 +137,14 @@ pub const REFUSED: &[CommandRefusal] = &[
         first_args: &["file"],
         why: in_the_terminal!("it starts a log monitor on a path you name."),
     },
+    // What only moves the terminal's panes. The page shows all three at once,
+    // so the answer is where, not "go to the terminal".
+    refusal(
+        "/log",
+        "ahma's log is always on this page, in the Log panel at the bottom.",
+    ),
+    refusal("/tasks", "the work list is always on this page."),
+    refusal("/chat", "the conversation is always on this page."),
     CommandRefusal {
         head: "/provider",
         first_args: &["add", "numctx"],
@@ -226,7 +229,8 @@ mod tests {
             assert!(
                 r.why.contains("`ahma tui`")
                     || r.why.contains("buttons")
-                    || r.why.contains("closing this"),
+                    || r.why.contains("closing this")
+                    || r.why.contains("on this page"),
                 "{} does not say where: {}",
                 r.head,
                 r.why
@@ -249,13 +253,41 @@ mod tests {
         assert!(Capabilities::terminal().refusal("/setup").is_none());
     }
 
+    /// `/tasks`, `/chat` and `/log` move the terminal's panes and focus. The page
+    /// has no panes to move: run there they changed nothing a human could see.
+    /// So they are refused, each saying where on the page the thing already
+    /// is, and not sent to the terminal for something this page shows.
+    #[test]
+    fn a_command_that_only_moves_the_terminals_panes_says_where_the_page_shows_it() {
+        let caps = capabilities();
+        for (cmd, shows) in [
+            ("/tasks", "work list"),
+            ("/chat", "conversation"),
+            ("/log", "Log panel"),
+        ] {
+            assert!(!caps.allows_command(cmd), "{cmd} does nothing in a page");
+            let why = caps.refusal(cmd).expect(cmd).why;
+            assert!(
+                why.contains(shows) && why.contains("on this page"),
+                "{cmd}: {why}"
+            );
+            assert!(
+                !why.contains("ahma tui"),
+                "{cmd} is not a reason to leave: {why}"
+            );
+        }
+        // The other form of `/log` keeps its own reason.
+        let file = caps.refusal("/log file /var/log/system.log").unwrap().why;
+        assert!(file.contains("log monitor"), "{file}");
+    }
+
     /// The commands that take a dangerous first argument are refused in that
     /// form and allowed in the others.
     #[test]
     fn a_safe_command_is_not_a_way_to_a_dangerous_one() {
         let caps = capabilities();
         for (cmd, ok) in [
-            ("/log", true),
+            ("/log", false),
             ("/log file /var/log/system.log", false),
             ("/doctor", true),
             ("/doctor why is the sandbox off", true),

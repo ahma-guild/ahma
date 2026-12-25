@@ -79,6 +79,17 @@ command the terminal UI has is listed; one a browser session does not run (see b
 greyed, with why and where to run it instead, so the list also tells you what exists. The
 terminal UI is where settings, setup and the doctor's fixes are used.
 
+Five commands open a dialog over the page. Esc, Close or a click outside closes it, and a
+permission question stays above it, answerable.
+
+| Command | Dialog |
+|---|---|
+| `/help` | The page's own controls and the commands that run here. |
+| `/intro` | ahma in one screen, written for the page. |
+| `/scope` | What the sandbox allows: every writable and readable folder in full, your grants, where the scope came from. |
+| `/model` | The models to choose from, the one in use marked. Click one, or move with ↑ ↓ and press Enter. |
+| `/provider` | Where models come from; choosing one lists its models next. |
+
 ## What it will not do
 
 The terminal runs as you, outside the sandbox. A browser tab is reached over a socket, so it is
@@ -88,9 +99,13 @@ trusted with less. A browser session cannot:
 - give an answer that is saved to settings or outlives the session (`always`, a lease,
   always-allow for a tool);
 - change a setting or apply a proposal, or run a slash command that is not on its allow-list.
+  A model chosen with `/model` is used in this workspace; `~/.ahma/settings.toml` is not
+  changed, so the terminal UI and your editors keep the model you set there.
 
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
-refusal says why that command is not run here and to use `ahma tui`. A command that only reads
+refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `/chat` and
+`/log` only move the terminal's panes; the page shows the work list, the conversation and the
+log at once, so they answer with where each is. A command that only reads
 (`/mcp list`) is told that, not that it would change something, and a command ahma does not
 know is called unknown. An Agent Skill runs here as `/skill <name>`; typing `/<name>` answers
 with that line.
