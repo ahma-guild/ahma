@@ -227,10 +227,11 @@ export type Block =
 /** How a table column lines up; `none` is a column that did not say. */
 export type Align = "none" | "left" | "center" | "right";
 
+/** `strike` is text the writer struck out: something they took back. */
 export type Span =
-  | { t: "text"; s: string; em?: boolean; strong?: boolean }
-  | { t: "code"; s: string }
-  | { t: "link"; s: string; href: string };
+  | { t: "text"; s: string; em?: boolean; strong?: boolean; strike?: boolean }
+  | { t: "code"; s: string; strike?: boolean }
+  | { t: "link"; s: string; href: string; strike?: boolean };
 
 export interface Log {
   lines: LogLine[];

@@ -42,6 +42,12 @@ test("a wide table scrolls in its own box and keeps its words whole", () => {
   assert.equal(declarations(".md-table th, .md-table td").get("overflow-wrap"), "break-word");
 });
 
+// Struck-out text is text the writer took back. The page has no reset that
+// would remove an <s>'s line today; this keeps it there if one is added.
+test("struck-out text is drawn with a line through it", () => {
+  assert.equal(declarations(".md-strike").get("text-decoration"), "line-through");
+});
+
 test("the composer's textarea takes the space the button leaves", () => {
   const input = declarations(".composer > .input");
   assert.equal(input.get("flex"), "1 1 auto");

@@ -38,7 +38,9 @@ Criteria in the root SPEC are cited by id, not restated.
   characters are escaped in the server; the wire takes an allow-listed intent set. The tree's
   blocks are paragraph, heading, code, list, quote, table and rule (`dto::Block`); a table is
   its columns' alignment, its header and its rows, each cell a run of spans, and the page
-  turns an alignment into one of two fixed class names, never a style.
+  turns an alignment into one of two fixed class names, never a style. A span is text (plain,
+  emphasised or strong), code or a link, and any of them may be marked struck out; the page
+  must draw that mark, since struck-out text shown plain reads as the opposite.
 - **Dialogs are data (R-GUI.9)**: `project::dialog` sends the dialog a command opened
   (`/help`, `/intro`, `/scope`, `/model`, `/provider`) as its own region: a title, rows of
   text, and for a picker its rows to choose from. The page draws it under the pinned question
