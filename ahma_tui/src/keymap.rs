@@ -150,7 +150,7 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         scope: KeyScope::Log,
         keys: &[(KeyCode::Char('/'), NONE)],
         label: "/",
-        action: "filter the log",
+        action: "filter the log (elsewhere: /log filter)",
         footer: None,
     },
     KeyDoc {
@@ -241,14 +241,14 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         scope: KeyScope::Log,
         keys: &[(KeyCode::Char('w'), NONE)],
         label: "w",
-        action: "toggle line wrap",
+        action: "toggle line wrap (elsewhere: /log wrap)",
         footer: Some("wrap"),
     },
     KeyDoc {
         scope: KeyScope::Log,
         keys: &[(KeyCode::Char('l'), NONE)],
         label: "l",
-        action: "switch log file",
+        action: "switch log file (elsewhere: /log files)",
         footer: Some("files"),
     },
     KeyDoc {

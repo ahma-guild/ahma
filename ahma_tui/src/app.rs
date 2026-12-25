@@ -3615,6 +3615,7 @@ fn run_nav_command(cmd: &str, state: &mut crate::state::AppState) {
         || handle_provider_admin_command(cmd, state)
         || handle_picker_nav_command(cmd, state)
         || handle_run_nav_command(cmd, state)
+        || handle_log_view_nav_command(cmd, state)
         || handle_log_file_nav_command(cmd, state)
         || handle_work_nav_command(cmd, state)
         || handle_analyze_nav_command(cmd, state)
@@ -7290,6 +7291,48 @@ fn parse_monitor_path_and_prompt(rest: &str) -> (String, String) {
         let prompt = parts.get(1).map(|&s| s.to_string()).unwrap_or_default();
         (path, prompt)
     }
+}
+
+/// What the log pane's keys do, as commands (SPEC R24.15.9): `w`, `l` and
+/// `/` need the keyboard in the pane, and these work from the box. Each says
+/// what it did under the box.
+fn handle_log_view_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
+    let Some(rest) = cmd.strip_prefix("/log ") else {
+        return false;
+    };
+    let (word, arg) = match rest.trim().split_once(char::is_whitespace) {
+        Some((word, arg)) => (word, arg.trim()),
+        None => (rest.trim(), ""),
+    };
+    match (word, arg) {
+        ("wrap", "") => {
+            state.log_wrap_enabled = !state.log_wrap_enabled;
+            set_footer_hint(
+                state,
+                if state.log_wrap_enabled {
+                    "Long log lines wrap"
+                } else {
+                    "Long log lines are cut at the edge"
+                },
+            );
+        }
+        ("files", "") => open_log_switcher(state),
+        ("filter", text) => {
+            state.log_filter = text.to_string();
+            state.log_filter_active = false;
+            state.log_scroll = 0;
+            state.sync_log_scroll_to_animation();
+            if text.is_empty() {
+                set_footer_hint(state, "The log shows every line");
+            } else {
+                // A filter nobody can see the effect of did nothing.
+                state.log_window_open = true;
+                set_footer_hint(state, format!("The log shows lines with \"{text}\""));
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn handle_log_file_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
@@ -12231,6 +12274,65 @@ mod tests {
             .as_ref()
             .expect("one tap of `a` saves nothing");
         assert!(gate.confirm_always, "and the offer it made still stands");
+    }
+
+    /// The log pane's keys (`w` `l` `/`) have commands that work from the box
+    /// (SPEC R24.15.9), each saying what it did.
+    #[test]
+    fn the_log_panes_keys_have_commands_that_work_from_the_box() {
+        use crate::state::{Focus, LogEntry, LogLevel};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        for message in ["build started", "ERROR: no such file", "build finished"] {
+            state.push_log(LogEntry {
+                timestamp: ahma_common::timestamp::local_now(),
+                level: LogLevel::Info,
+                message: message.to_string(),
+            });
+        }
+        let run = |state: &mut AppState, cmd: &str| super::submit_text(state, cmd.to_string());
+        let hint = |state: &AppState| {
+            state
+                .footer_hint
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(state.focus, Focus::Chat);
+        assert!(!state.log_window_open);
+        let all = state.filtered_log().len();
+
+        // w
+        let wrapped = state.log_wrap_enabled;
+        run(&mut state, "/log wrap");
+        assert_eq!(state.log_wrap_enabled, !wrapped);
+        assert!(hint(&state).contains("wrap") || hint(&state).contains("cut"));
+        let first = hint(&state);
+        run(&mut state, "/log wrap");
+        assert_eq!(state.log_wrap_enabled, wrapped);
+        assert_ne!(hint(&state), first, "it says which way it went");
+
+        // l
+        assert!(state.log_files_selected().is_none());
+        run(&mut state, "/log files");
+        assert!(state.log_files_selected().is_some(), "the list is open");
+        state.close_modal();
+
+        // /
+        run(&mut state, "/log filter  No Such ");
+        assert_eq!(state.log_filter, "No Such");
+        assert!(!state.log_filter_active, "set, not being typed");
+        assert!(state.log_window_open, "a filter is shown at work");
+        assert_eq!(state.filtered_log().len(), 1, "whatever its case");
+        assert!(hint(&state).contains("No Such"), "{}", hint(&state));
+        run(&mut state, "/log filter");
+        assert!(state.log_filter.is_empty());
+        assert_eq!(state.filtered_log().len(), all);
+        assert!(hint(&state).contains("every line"), "{}", hint(&state));
+
+        // The keyboard never left the box, and `/log` itself is unchanged.
+        assert_eq!(state.focus, Focus::Chat);
+        run(&mut state, "/log");
+        assert_eq!(state.focus, Focus::Log);
     }
 
     /// What a work-list key does, a command does (SPEC R24.15.7). The keys

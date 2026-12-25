@@ -413,6 +413,15 @@ tree. The view must be correct **at startup**, not only for events that happen a
       the box is empty; with a draft in the box they are the draft's next letters, in the list
       as in the box. A full-screen detail view keeps its keys, and names them. The log pane is a viewer with letter
       keys of its own, named on its bottom edge, until they have commands as well.
+    - **R24.15.9 — What the log pane's keys do has a command.** `/log wrap` wraps long lines or
+      cuts them at the edge, `/log files` opens the list of log files to switch to, and
+      `/log filter [text]` shows only the lines that have the text, or every line when no text
+      is given. They work from the box, with the pane open or not; a filter that is set opens
+      the pane, since its effect is otherwise not seen. Each says what it did in a line under
+      the box. These are the pane's `w`, `l` and `/`. Its `a`, which approves reading a log
+      file through a link, has no command: that answer is a key pressed by a person at the
+      terminal (R9.2), and what replaces the letter is not decided. Until it is, the pane keeps
+      its letter keys.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run

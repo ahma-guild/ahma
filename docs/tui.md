@@ -159,6 +159,9 @@ bottom edge. The most useful keys:
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |
 | `/` | Command navigator, when the message box is empty (typed in the box or in the work list) |
 | `/help`, or `?` on an empty box | Help (`?` in the log pane too) |
+| `/log wrap`, or `w` in the log pane | Wrap long log lines, or cut them at the edge |
+| `/log files`, or `l` in the log pane | Choose which log file the pane shows |
+| `/log filter [text]`, or `/` in the log pane | Show only the log lines with the text; with no text, every line |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
 | Click a tool call in chat | Open its full arguments and result |
 
