@@ -134,7 +134,7 @@ function draw(s: Session): void {
   if (changed.has("gates")) drawView(gate, next.gates);
   if (changed.has("work")) drawView(work, next.work);
   if (changed.has("chat")) drawView(chat, next.chat);
-  if (changed.has("commands")) chat.setCommands(next.commands?.items ?? []);
+  if (changed.has("commands")) chat.setCommands(next.commands);
   if (changed.has("log")) drawView(log, next.log);
   if (changed.has("dialog")) drawView(dialog, next.dialog);
 }

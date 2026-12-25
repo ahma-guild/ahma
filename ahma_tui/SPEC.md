@@ -385,9 +385,11 @@ takes is a seam, and these rules keep it.
   command can do, least first: `Shows` (changes nothing), `Session` (changes this session only),
   `Workspace` (a tool call, a model turn or a file, inside the session's workspace and sandbox),
   `Answers` (answers an approval question), `Saves` (writes the human's settings, configuration or
-  profiles, which outlive the session), `Host` (starts a program outside the sandbox). The terminal's
-  navigator, the page's `/` menu and each surface's help read this table, so a command cannot be listed,
-  described or classed in two places that drift. The table describes and `Capabilities` enforces
+  profiles, which outlive the session), `Host` (starts a program outside the sandbox). Choosing a model
+  or a provider is `Session`: the choice is used by this session, and whether it is also remembered in
+  the human's settings is the surface's `persistent_answers` (R-UI.4), as it is for an approval's
+  answer. The terminal's navigator and the page's `/` menu read this table, and each surface's help is
+  held to it by a test, so a command cannot be listed, described or classed in two places that drift. The table describes and `Capabilities` enforces
   (R-UI.4): each restricted surface has a test that holds its allow-list to the classes, so that no
   command above `Workspace` runs there, and every command at or below it that is refused there is named
   with its reason.

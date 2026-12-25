@@ -73,8 +73,14 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
   each naming the `ahma permissions grant open-url … --workspace '<repo>'` or `--all-repos` line
   that gives it ([open-links.md](open-links.md)).
 
-Type `/` in the message box to list the slash commands. Typing narrows the list, ↑ and ↓
-move, Enter or Tab puts the highlighted command in the box, and Esc closes the list. Every
+Type `/` in the message box to list the slash commands, or press **Commands** beside it. The
+list is grouped (Conversation, Model, Tools, Work, Agents, ahma, Help) and shows each command by
+name with what you would type. Typing narrows the list, ↑ and ↓ move, Enter or Tab puts the
+highlighted command in the box, and Esc closes the list. Opened with the button, choosing a
+command that needs nothing more runs it at once and leaves a message you are writing alone; one
+that needs an argument, such as `/run`, is put in the box for you to finish. Because a choice
+there runs, nothing is highlighted until you press ↑ or ↓ or click a row, Enter runs only a row
+you moved to, and Tab chooses nothing. Every
 command the terminal UI has is listed; one a browser session does not run (see below) is shown
 greyed, with why and where to run it instead, so the list also tells you what exists. The
 terminal UI is where settings, setup and the doctor's fixes are used.

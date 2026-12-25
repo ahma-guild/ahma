@@ -660,11 +660,17 @@ fn truncate(s: &str, max: usize) -> String {
 /// settings exist or where they are changed. What the menu shows decides
 /// nothing; the controller refuses the text wherever it came from.
 pub fn commands(state: &AppState) -> Commands {
-    let items = ahma_tui::commands::COMMANDS
+    use ahma_tui::commands::{COMMANDS, Category, get};
+    let items = COMMANDS
         .iter()
+        // An alias takes its title and category from the command it names.
+        .map(|row| get(row.usage).unwrap_or(*row))
         .map(|c| Command {
             command: c.usage.to_string(),
+            title: c.title.to_string(),
             about: c.about.to_string(),
+            category: c.category.title().to_string(),
+            alias: c.alias_of.is_some(),
             refused: (!state.caps.allows_command(c.usage)).then(|| {
                 let why = state
                     .caps
@@ -675,7 +681,11 @@ pub fn commands(state: &AppState) -> Commands {
             }),
         })
         .collect();
-    Commands { items }
+    let categories = Category::ALL
+        .iter()
+        .map(|c| c.title().to_string())
+        .collect();
+    Commands { items, categories }
 }
 
 /// The dialog a command opened, as data the page draws (SPEC R-GUI.9): the
@@ -1076,6 +1086,36 @@ mod tests {
         // A session that may run everything is told nothing is refused.
         let everything = commands(&state());
         assert!(everything.items.iter().all(|c| c.refused.is_none()));
+    }
+
+    /// A menu needs more than a list: where each command belongs, what to call
+    /// it, and which rows are only another spelling. All three are the command
+    /// table's (`ahma_tui/SPEC.md` R-UI.7), so the page cannot invent a
+    /// grouping the terminal does not have.
+    #[test]
+    fn the_menu_carries_the_tables_categories_titles_and_aliases() {
+        use ahma_tui::commands::{COMMANDS, Category, get};
+        let menu = commands(&state());
+
+        let categories: Vec<&str> = Category::ALL.iter().map(|c| c.title()).collect();
+        assert_eq!(
+            menu.categories, categories,
+            "in the order a menu shows them"
+        );
+
+        for (item, row) in menu.items.iter().zip(COMMANDS) {
+            let shown = get(row.usage).unwrap();
+            assert_eq!(item.title, shown.title, "{}", row.usage);
+            assert_eq!(item.category, shown.category.title(), "{}", row.usage);
+            assert_eq!(item.alias, row.alias_of.is_some(), "{}", row.usage);
+            assert!(!item.title.is_empty() && menu.categories.contains(&item.category));
+        }
+        let help = menu.items.iter().find(|c| c.command == "/?").unwrap();
+        assert!(help.alias);
+        assert_eq!(
+            (help.title.as_str(), help.category.as_str()),
+            ("Keyboard reference", "Help")
+        );
     }
 
     // ── clean ────────────────────────────────────────────────────────────────

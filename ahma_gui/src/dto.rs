@@ -90,13 +90,23 @@ pub struct DialogChoice {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Commands {
     pub items: Vec<Command>,
+    /// The headings a menu groups them under, in the order it shows them
+    /// (`ahma_tui/SPEC.md` R-UI.7).
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Command {
     /// As advertised, with its argument placeholders: `/mcp add http <url> [name]`.
     pub command: String,
+    /// What a menu calls it: `Add an HTTP MCP server`.
+    pub title: String,
     pub about: String,
+    /// One of `Commands::categories`.
+    pub category: String,
+    /// Another spelling of a command also listed (`/?` for `/help`). A menu
+    /// shows a command once; what can be typed lists every spelling.
+    pub alias: bool,
     /// Why this session does not run it, and where it is done (SPEC R-GUI.9).
     /// `None`: it runs here. The page shows a refused command, disabled, with
     /// this beside it; whether it runs is decided where the text is parsed.
