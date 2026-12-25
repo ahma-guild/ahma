@@ -2659,9 +2659,10 @@ fn footer_keys_for_focus(focus: Focus) -> Vec<(&'static str, &'static str)> {
         Focus::Chat => KeyScope::Chat,
     };
     // In the message box a plain key is text, so of the global keys only the
-    // chords apply there; a pane shows the plain ones, which say the same in
-    // fewer columns (`q`, not Ctrl-C). A key shown is a key that works where
-    // it is shown (SPEC R24.15.4).
+    // chords apply there. The work list shows both: its plain keys move in
+    // it, and a letter there is text too, so Ctrl-C is how it is left (SPEC
+    // R24.15.8). The log pane has `q`, which says the same in fewer columns.
+    // A key shown is a key that works where it is shown (SPEC R24.15.4).
     let in_the_box = focus == Focus::Chat;
     let is_chord = |doc: &crate::keymap::KeyDoc| {
         doc.keys
@@ -2669,7 +2670,13 @@ fn footer_keys_for_focus(focus: Focus) -> Vec<(&'static str, &'static str)> {
             .all(|(_, mods)| mods.contains(crossterm::event::KeyModifiers::CONTROL))
     };
     key_docs(own)
-        .chain(key_docs(KeyScope::Global).filter(|doc| is_chord(doc) == in_the_box))
+        .chain(key_docs(KeyScope::Global).filter(|doc| {
+            if is_chord(doc) {
+                focus != Focus::Log
+            } else {
+                !in_the_box
+            }
+        }))
         .filter_map(|d| d.footer.map(|short| (d.label, short)))
         .collect()
 }
@@ -3367,9 +3374,9 @@ fn ops_dag_border_style(state: &AppState, theme: &Theme) -> Style {
 
 fn ops_dag_title(state: &AppState) -> &'static str {
     if state.show_all_projects {
-        " Tasks · all projects — [f] this project "
+        " Tasks · all projects — /projects here "
     } else {
-        " Tasks · this project — [f] all "
+        " Tasks · this project — /projects all "
     }
 }
 
@@ -3378,7 +3385,7 @@ fn draw_empty_ops_hint(frame: &mut Frame, state: &AppState, theme: &Theme, inner
     let hint = if state.show_all_projects {
         "  No tasks yet — connected clients appear here as they work"
     } else {
-        "  No tasks in this project yet — [f] shows all projects"
+        "  No tasks in this project yet — /projects all shows every project"
     };
     frame.render_widget(Paragraph::new(Span::styled(hint, theme.dim())), inner);
 }
@@ -3808,13 +3815,13 @@ fn tree_row_sel_symbol(is_selected: bool, unicode: bool) -> &'static str {
 /// without a code is not actionable; `exit 101` is (SPEC R24.7). Operations that
 /// are not processes have no code, and say nothing rather than inventing one.
 /// A denial is not a failure and must not read as one: name the path the
-/// kernel refused, and the key that asks for it (SPEC R-PERM.7/.7.1). This
+/// kernel refused, and the command that asks for it (SPEC R-PERM.7/.7.1). This
 /// is the row a user acts on, so the affordance belongs on the row.
 fn format_op_elapsed_part(op: &crate::state::Operation) -> String {
     match (&op.denial, op.exit_code) {
         (Some((path, access)), _) if op.status == crate::state::OpStatus::Denied => {
             format!(
-                "  denied: {} ({}) · [a] ask",
+                "  denied: {} ({}) · /access asks again",
                 shorten_path(path, 28),
                 access.short()
             )
@@ -4715,7 +4722,7 @@ fn wrap_indented(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
 fn gate_typing_note(state: &AppState, theme: &Theme) -> Option<Line<'static>> {
     state.typing_in_chat().then(|| {
         Line::from(Span::styled(
-            "  You are typing — press Esc to clear the input, then answer.",
+            "  You are typing — clear the message box (Esc), then answer.",
             theme.pending(),
         ))
     })

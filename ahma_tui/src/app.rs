@@ -247,6 +247,17 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
         Action::ToggleHelp => state.toggle_help(),
         Action::ToggleChat => toggle_chat_pane(state),
         Action::FocusChat => focus_chat_or_unzoom(state),
+        // Typing in the work list is typing a message (SPEC R24.15.8). The
+        // key is the box's from here on, so what the box does with a first
+        // `/` or `?` it does with this one.
+        Action::TypeInBox(c, modifiers) => {
+            state.focus = crate::state::Focus::Chat;
+            let key =
+                crossterm::event::KeyEvent::new(crossterm::event::KeyCode::Char(c), modifiers);
+            if !handle_chat_input_key(key, state) {
+                insert_chat_character(c, state);
+            }
+        }
         Action::Enter if state.focus == crate::state::Focus::Work => enter_work_selection(state),
         Action::ToggleNode if state.focus == crate::state::Focus::Work => {
             // Space: inline accordion-expand the selected task into its
@@ -255,9 +266,6 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
             state.toggle_selected_tree_node(crate::ui::wall_ms());
         }
         Action::DetailClose => state.close_modal(),
-        Action::ToggleProjectFilter if state.focus == crate::state::Focus::Work => {
-            state.show_all_projects = !state.show_all_projects;
-        }
         Action::Unknown | Action::Enter => {}
         _ => {}
     }
@@ -1309,27 +1317,15 @@ pub(crate) fn resolve_approval_always(state: &mut crate::state::AppState) {
     resolve_approval(state, true);
 }
 
-/// Ask again for the path a selected denied operation was refused (SPEC
-/// R-PERM.7.1). This is the escape hatch a denial never had: the row that
-/// records the refusal is the place you answer it from.
+/// Ask again for the access a denied operation needed (SPEC R-PERM.7.1),
+/// naming the operation rather than relying on what is selected. This is the
+/// escape hatch a denial never had: the row that records the refusal is the
+/// place you answer it from.
 ///
 /// The question is re-raised *through the instance's own broker* rather than
 /// faked locally, so the modal the user answers is the same one the automatic
 /// flow raises, resolves through the same coordinator, and persists through the
 /// same preview-and-approve path.
-fn reraise_grant_for_selected_op(state: &mut crate::state::AppState) {
-    // Inside the detail overlay, act on the operation being viewed rather than
-    // whatever the tree selection happens to be behind it — same rule as `c`.
-    let op = match state.detail_op_key() {
-        Some(key) => state.find_op(&key).cloned(),
-        None => state.selected_op().cloned(),
-    };
-    let Some(op) = op else { return };
-    reraise_grant_for(state, op);
-}
-
-/// Ask again for the access a denied operation needed, naming the operation
-/// rather than relying on what is selected.
 pub(crate) fn reraise_grant(
     state: &mut crate::state::AppState,
     key: &crate::state::OpKey,
@@ -1350,7 +1346,8 @@ fn reraise_grant_for(state: &mut crate::state::AppState, op: crate::state::Opera
         state.push_log(LogEntry {
             timestamp: ahma_common::timestamp::local_now(),
             level: LogLevel::Info,
-            message: "[a] asks for sandbox access — select a denied operation first.".to_string(),
+            message: "/access asks for sandbox access again: select a denied operation first."
+                .to_string(),
         });
         return;
     };
@@ -1429,8 +1426,6 @@ fn handle_operation_action(
 
     match action {
         Action::CancelOp => request_cancel_selected_op(state),
-        Action::PinOp => toggle_selected_op_pin(state),
-        Action::ReRaiseGrant => reraise_grant_for_selected_op(state),
         _ => return false,
     }
 
@@ -1477,14 +1472,6 @@ pub(crate) fn cancel_op(state: &mut crate::state::AppState, key: crate::state::O
                 );
             }
         }
-    }
-}
-
-fn toggle_selected_op_pin(state: &mut crate::state::AppState) {
-    if let Some(idx) = state.selected_op_index()
-        && let Some(op) = state.operations.get_mut(idx)
-    {
-        op.pinned = !op.pinned;
     }
 }
 
@@ -2367,7 +2354,6 @@ fn handle_navigator_action(
     use crate::keymap::Action;
 
     match action {
-        Action::OpenNavigator => open_navigator(state),
         Action::NavEsc => {
             if state.navigator().is_some() {
                 state.close_modal();
@@ -11942,6 +11928,98 @@ mod tests {
         }
     }
 
+    /// A draft in the box makes a letter text wherever the keyboard is (SPEC
+    /// R24.15.8). With the keyboard in the work list, an open question took
+    /// the `n` of "now" as "no"; and a shifted key was handed to the box
+    /// without its Shift, so it did there what an unshifted one does.
+    #[test]
+    fn with_a_draft_in_the_box_a_letter_typed_in_the_list_answers_nothing() {
+        use crate::state::{ApprovalGate, Focus, ModalState};
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        type_keys(&mut state, "fix the ");
+        state.focus = Focus::Work;
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+
+        type_keys(&mut state, "now");
+        assert!(state.approval.is_some(), "the n of \"now\" is a letter");
+        assert_eq!(state.chat_input_text(), "fix the now");
+
+        // With nothing in the box the question's keys answer, from the list too.
+        state.clear_chat_input();
+        state.focus = Focus::Work;
+        type_keys(&mut state, "n");
+        assert!(state.approval.is_none(), "answered");
+        assert!(state.chat_input_is_empty());
+
+        // A shifted character reaches the box as it was pressed.
+        let shifted = |focus| {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.focus = focus;
+            super::handle_key(key(KeyCode::Char('/'), KeyModifiers::SHIFT), &mut state);
+            (
+                state.chat_input_text(),
+                matches!(state.modal, ModalState::Navigator(_)),
+                state.focus,
+            )
+        };
+        assert_eq!(shifted(Focus::Work), shifted(Focus::Chat));
+    }
+
+    /// A letter typed in the work list starts a message (SPEC R24.15.8). It
+    /// used to be a command: `c` cancelled the selected command, `q` quit, `i`
+    /// hid the conversation.
+    #[test]
+    fn a_letter_typed_in_the_work_list_starts_a_message() {
+        use crate::state::{Focus, ModalState, OpStatus, Operation};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.operations.push(Operation::new(
+            "op_1",
+            "run_terminal_command",
+            OpStatus::Running,
+        ));
+        state.focus = Focus::Work;
+        let chat_was_open = state.chat_open;
+
+        type_keys(&mut state, "c");
+        assert_eq!(state.focus, Focus::Chat, "the keyboard goes to the box");
+        assert_eq!(state.chat_input_text(), "c");
+        assert!(
+            !state.log.iter().any(|l| l.message.contains("Cancel")),
+            "nothing was cancelled"
+        );
+
+        // Each of the old keys, typed from the list: all of it is text.
+        for c in "qifpajkg?".chars() {
+            state.focus = Focus::Work;
+            type_keys(&mut state, &c.to_string());
+        }
+        assert_eq!(state.chat_input_text(), "cqifpajkg?");
+        assert!(!state.should_quit && state.quit_armed_at.is_none());
+        assert_eq!(state.chat_open, chat_was_open);
+        assert!(!state.show_all_projects);
+        assert!(!state.operations[0].pinned);
+        assert!(!state.is_help_open());
+
+        // On an empty box `/` is the command menu and `?` is help, from the
+        // list as from the box.
+        state.clear_chat_input();
+        state.focus = Focus::Work;
+        type_keys(&mut state, "?");
+        assert!(state.is_help_open());
+        assert!(state.chat_input_is_empty());
+        state.close_modal();
+        state.focus = Focus::Work;
+        type_keys(&mut state, "/");
+        assert_eq!(state.focus, Focus::Chat);
+        assert!(matches!(state.modal, ModalState::Navigator(_)));
+    }
+
     /// One tap is one key (SPEC R24.15.6). A Windows terminal reports the key
     /// coming up as well as going down; taken as a second press, every letter
     /// was typed twice and one `a` on a tool approval saved always-allow.
@@ -12153,8 +12231,8 @@ mod tests {
     }
 
     /// Esc and Tab go between the box and the work list whether or not a
-    /// conversation is open, and the work list's letters are keys only there
-    /// (SPEC R24.15.3, R24.15.4).
+    /// conversation is open, and a letter is a letter in both (SPEC R24.15.3,
+    /// R24.15.8).
     #[test]
     fn esc_and_tab_move_between_the_box_and_the_work_list() {
         use crate::state::Focus;
@@ -12164,9 +12242,6 @@ mod tests {
 
         tap(&mut state, KeyCode::Esc);
         assert_eq!(state.focus, Focus::Work);
-        let all = state.show_all_projects;
-        type_keys(&mut state, "f");
-        assert_ne!(state.show_all_projects, all, "f is a key in the work list");
         assert!(state.chat_input_is_empty());
 
         tap(&mut state, KeyCode::Esc);
@@ -12227,16 +12302,17 @@ mod tests {
         assert!(state.chat.is_empty());
     }
 
-    /// `i` opens chat from the work view; in chat it is a typed character.
+    /// `i` opens chat from the log pane; where typing is writing, in the box
+    /// and in the work list, it is a typed character (SPEC R24.15.8).
     #[test]
-    fn i_opens_chat_from_the_work_view() {
+    fn i_opens_chat_from_the_log_pane() {
         use crate::keymap::{Action, map_key};
         use crate::state::{AppState, Focus, ModalState};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
         let key = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE);
         assert_eq!(
-            map_key(key, Focus::Work, &ModalState::None, false),
+            map_key(key, Focus::Log, &ModalState::None, false),
             Action::ToggleChat
         );
         assert_eq!(

@@ -132,8 +132,8 @@ tree. The view must be correct **at startup**, not only for events that happen a
 
 - **R24.3 — Project-scoped by default.** The view shows instances whose **committed** sandbox
   scope (R-HUB.6) covers, or lives inside, the directory the TUI was started in; an instance
-  whose scope is not established yet reads *no scope yet* rather than being filtered out. `f`
-  toggles all projects. Matching is component-boundary path containment in either direction.
+  whose scope is not established yet reads *no scope yet* rather than being filtered out.
+  `/projects` toggles all projects (R24.15.7). Matching is component-boundary path containment in either direction.
   Instances with no operations still render.
 
 - **R24.4 — Compact tree with accordion drill-in.** Inside the open section (R24.9), one line
@@ -275,8 +275,10 @@ tree. The view must be correct **at startup**, not only for events that happen a
     unread from the moment that question leaves, and in a session that waits for a surface
     to report what it shows (root R-GUI.6) it is unread until one reports it. The rules are
     the controller's (`answer_tool_approval`), so they hold for a click as for a key.
-  - **R24.10.5 — Quitting never surprises.** `q` and `/quit` quit at once when nothing is
-    running; while operations or a turn are running they warn and quit on a second press.
+  - **R24.10.5 — Quitting never surprises.** Ctrl-C, `/quit` and the log pane's `q` quit at
+    once when nothing is running; while operations or a turn are running they warn and quit on
+    a second press. No bare letter quits where a letter can be the start of a message
+    (R24.15.8).
   - **R24.10.6 — An operation is named by its instance and id.** Operation ids are unique only
     per instance, so cancel, pin, detail and live output resolve `(instance, id)`; cancel is
     routed through the hub (`CancelOperation`) to the owning instance, since the TUI's own MCP
@@ -383,21 +385,34 @@ tree. The view must be correct **at startup**, not only for events that happen a
       is over, else the pane with the keyboard. The message box stands for the conversation; with
       no conversation open they page the work view. A zoomed pane is the only one shown, so they
       page it wherever the pointer was left. They never scroll a pane that is not shown.
-    - **R24.15.4 — A key shown is a key that works where it is shown.** The work list's letter
-      keys act only while the work list has the keyboard; text that names one says how to get
-      there when the keyboard is in the box.
+    - **R24.15.4 — A key shown is a key that works where it is shown.** A hint on screen names
+      a key only where pressing it does what the hint says with the keyboard where it is. What
+      the work list offers is named by its command (R24.15.7), which works with the keyboard in
+      the box or in the list (R24.15.8).
     - **R24.15.6 — A key acts when it goes down.** A terminal that reports a key coming up
       (Windows always does) reports one tap as two events. Only the press, and a repeat while
       it is held, is a key: a release types nothing and answers nothing. Read as a second
       press, the release of one `a` would be the second `a` that saves "always allow"
       (R24.10.4).
-    - **R24.15.7 — What a work-list key does, a command does.** The work list's letters need
-      the keyboard in the list (R24.15.4), and the box is where it starts. Each has a command
-      that works from the box: `/projects [all|here]` (`f`), `/cancel [op_id]` (`c`),
-      `/pin [op_id]` (`p`) and `/access [op_id]` (`a`). With an id they act on the operation
-      named, wherever it runs; without one, on the selected operation, as the key does. One
-      that did something says so in a line under the box; one that could not says why in the
-      conversation (no such operation, not running, not denied), and never does nothing.
+    - **R24.15.7 — What the work list does has a command.** `/projects [all|here]` shows this
+      project's work or every project's, `/cancel [op_id]` cancels a running command,
+      `/pin [op_id]` pins or unpins one, and `/access [op_id]` asks again for the access a
+      denied one needed. With an id they act on the operation named, wherever it runs; without
+      one, on the selected operation. One that did something says so in a line under the box;
+      one that could not says why in the conversation (no such operation, not running, not
+      denied), and never does nothing. These were the letters `f`, `c`, `p` and `a` of the
+      work list until R24.15.8.
+    - **R24.15.8 — In the work list, a letter is the start of a message.** The work list has no
+      letter keys. A character typed while it has the keyboard moves the keyboard to the box
+      and is typed there as the box takes it (on an empty box `/` opens the commands and `?`
+      the help), so nothing typed on the first screen does anything the box would not do. The list is moved in with keys that are not text (↑ ↓, Home, End, PgUp, PgDn,
+      Enter, Space, Tab, Esc), acted on with the commands of R24.15.7 or the pointer, and left
+      with Ctrl-C or `/quit`. This retires `q`, `i`, `?`, `j`, `k`, `g`, `G`, `f`, `c`, `p`
+      and `a` there: each made a word typed a moment after the keyboard moved quit ahma, cancel
+      a command or hide the conversation. An open question keeps its own keys (R24.10) while
+      the box is empty; with a draft in the box they are the draft's next letters, in the list
+      as in the box. A full-screen detail view keeps its keys, and names them. The log pane is a viewer with letter
+      keys of its own, named on its bottom edge, until they have commands as well.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run

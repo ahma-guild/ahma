@@ -8,8 +8,9 @@ runtime, and is where approval gates are answered.
 The screen you open into shows what is being done for you, with a message box
 under it. The keyboard starts in the box: type and press Enter to talk to ahma,
 `/` for commands, `?` for help. The conversation opens when there is something
-in it. `Esc` on an empty box moves to the work list, where the letter keys
-below act, and `Esc` or `Tab` comes back. The log pane (`/log`) and sandbox
+in it. `Esc` on an empty box moves to the work list, and `Esc` or `Tab` comes
+back. The work list has no letter keys: a letter typed there starts a message
+in the box, as it does anywhere on this screen. The log pane (`/log`) and sandbox
 scope panel (`/scope`) are toggles.
 
 ## Quickstart
@@ -33,7 +34,7 @@ there is live work for this project, its section opens by itself; any keystroke
 takes over.
 
 ```
- ahma · work · this project [f] 3 clients 2⟳ 1◷ 14✓   async ● ahma ● hub · Unix socket · sandbox: …/github/ahma [ENFORCED]
+ ahma · work · this project (/projects) 3 clients 2⟳ 1◷ 14✓   async ● ahma ● hub · Unix socket · sandbox: …/github/ahma [ENFORCED]
 ▶─ claude-code (1) · …/github/ahma · qwen2.5-coder · ctx 38% (49k/128k) · ↑52k ↓6.1k ── ⢷⡪ ─── 2⟳ 1◷ 14✓ ──
    ⟳ cargo nextest run              [op_41]  1m12s        [P] [X]
    │ Compiling ahma_core v0.15.4
@@ -88,7 +89,7 @@ takes over.
   one task at a time expands into its output: the live tail if it is running,
   the retained tail or result if it has finished. Enter opens the full-screen
   detail view instead.
-- **Project-scoped by default**; `f` shows every project. A session that has not
+- **Project-scoped by default**; `/projects all` shows every project. A session that has not
   established its scope yet reads *no scope yet* rather than disappearing.
 - **Recent work survives.** Finished work stays for an hour — including work
   from a session that has since closed, and from a hub that has since exited,
@@ -128,32 +129,36 @@ than showing a fabricated `exit 0`.
 
 ## Key bindings
 
-The in-app help (`?`) and the footer are generated from the same table the key
-bindings are tested against, so what they say is what the keys do. The most
-useful ones:
+The in-app help (`/help`, or `?` on an empty box) and the footer are
+generated from the same table the key bindings are tested against, so what they
+say is what the keys do. No letter is a key in the message box or in the work
+list: there a letter is the start of a message, and what the list does is a
+command. The log pane is a viewer with letter keys of its own, shown on its
+bottom edge. The most useful keys:
 
 | Key | Action |
 |-----|--------|
 | Ctrl-C | Cancel the running chat turn; press again (within 2 s) to quit |
-| `q` (in a pane) | Quit — asks you to press it again while operations or a turn are still running |
+| `/quit`, or `q` in the log pane | Quit — asks again while operations or a turn are still running |
 | `Esc` (message box) | Clear the box; on an empty box, cancel the running turn, or move to the work list |
 | `Esc` (in a pane) | Back to the message box |
 | `Enter` (empty box, no model) | Connect a model, step by step |
-| `↑`/`↓` (`j`/`k`) | Move the selection |
+| `↑`/`↓`, `Home`/`End` | Move the selection; top and bottom (in the log pane also `j`/`k`, `g`/`G`) |
 | `Enter` / click a header | Open that section and chat with that window; click it again to close it |
 | `Space` / click a task | Expand it into its output (one at a time) |
 | `Enter` on a task | Full-screen operation detail |
 | Wheel | Scroll the view |
-| `i` (in a pane) or `/chat` | Show or hide the conversation. The message box stays |
-| `f` or `/projects [all\|here]` | This project / all projects |
-| `c` or `/cancel [op_id]` | Cancel the selected operation, or the one named |
-| `p` or `/pin [op_id]` | Pin the selected operation, or the one named |
-| `a` or `/access [op_id]` | Ask for access again, on a denied operation |
+| A letter (in the work list) | Starts a message: the keyboard goes to the box and the letter is typed |
+| `/chat`, or `i` in the log pane | Show or hide the conversation. The message box stays |
+| `/projects [all\|here]` | This project / all projects |
+| `/cancel [op_id]` | Cancel the selected operation, or the one named |
+| `/pin [op_id]` | Pin the selected operation, or the one named |
+| `/access [op_id]` | Ask for access again, on a denied operation |
 | `Tab` | Cycle the message box, the work list and the log |
 | `PgUp` / `PgDn` | Page the pane the pointer is over, else the one with the keyboard. From the message box that is the conversation, or the work view when no conversation is open |
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |
-| `/` | Command navigator (from an empty input) |
-| `?` | Help |
+| `/` | Command navigator, when the message box is empty (typed in the box or in the work list) |
+| `/help`, or `?` on an empty box | Help (`?` in the log pane too) |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
 | Click a tool call in chat | Open its full arguments and result |
 
@@ -301,7 +306,7 @@ The TUI is the primary surface for approving or rejecting actions that require u
 - **Web links** — a command run through the terminal hooks (Claude Code's Bash tool) was refused a link to a site you have not allowed ([open-links.md](open-links.md)). The TUI asks first, before Claude Code's dialog would when the agent runs the command again: the site on its own line, the address, the guidance, then `[n]` deny, `[s]` this site for this session (until Claude Code exits, not saved), `[r]` always for this site in this repo only (the usual lasting answer), `[a]` in all repos, `[d]` the site's domain and its subdomains in this repo only (`github.com` and `*.github.com`; only where one owner holds the domain, never for `someone.github.io`), and `[*]` any site in this repo only, where that would cover the link; each lasting answer names the site it saves. `[r]`, `[a]`, `[d]` and `[*]` first show the exact line they add to `[open_url]`, and a second press saves it. There is no "this time": the command was not paused, so the agent runs it again to open the link. Whatever you answer, Claude Code's dialog does not ask it too, and a deny is not asked again in that Claude Code session.
 - **Web egress** — a blocked outbound domain raises the "allow egress?" modal, with three tiers: `[o]` once, `[s]` this session, `[a]` always. `[a]` first shows the exact line it writes to `[web].always_allow`, and a second `[a]` saves it. As with grant questions, granting keys pressed in the first moment are ignored, and a second question waits its turn with the title saying how many are waiting. Cleartext `http://` is flagged rather than blocked.
 
-When a command is blocked by the sandbox, the operation row says so — `denied: /etc (rw) · [a] ask` — rather than a bare "failed". Pressing `a` on it re-raises the grant question for exactly that path, even if you declined it earlier in the session: that suppression exists so ahma does not nag you, and deliberately choosing the row is not ahma nagging.
+When a command is blocked by the sandbox, the operation row says so — `denied: /etc (rw) · /access asks again` — rather than a bare "failed". `/access` with that row selected (or `/access <op_id>`) re-raises the grant question for exactly that path, even if you declined it earlier in the session: that suppression exists so ahma does not nag you, and deliberately choosing the row is not ahma nagging.
 
 Persistent grants and revocations are appended to `~/.ahma/permissions-audit.jsonl`; see [docs/permissions.md](permissions.md).
 
