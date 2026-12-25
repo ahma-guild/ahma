@@ -428,6 +428,13 @@ takes is a seam, and these rules keep it.
   human asked. A surface shows who the next message goes to beside where it is typed, by the name its
   work list gives that window, with the way back next to it. The terminal's own keys still open and close
   a window's chat with one key (R24); they do not go through `Intent::ChatWith`.
+- **R-UI.9 — Asking about an operation names it, and asks ahma.** `Intent::AskAbout` names the operation
+  by its instance and id (R-UI.3, R24.10.6): ids are unique only per instance, so an id alone can ask
+  about another window's command. The question carries what ahma knows of that operation (its tool,
+  status, arguments, alerts and the tail of its output) and goes to ahma, not to a window: chat is
+  pointed back at ahma first, so the answer is read where the next message will go. What is written to
+  the conversation names the operation by its title as well as its id. It is not taken while a reply
+  is coming (`TurnRunning`), and an operation that is no longer listed is answered `Nothing`.
 
 ### R25: Tool-call session reuse (TUI chat)
 

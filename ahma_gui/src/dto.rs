@@ -468,6 +468,11 @@ pub enum WireIntent {
         id: String,
         instance: Option<String>,
     },
+    /// "Ask about this" on a work row (`ahma_tui/SPEC.md` R-UI.9).
+    AskAbout {
+        id: String,
+        instance: Option<String>,
+    },
     OpenSection {
         key: Option<String>,
     },
@@ -552,6 +557,15 @@ mod tests {
             WireIntent::ChatWithAhma {}
         );
         assert!(ok(json!({"type": "chat_with_ahma", "key": "w"})).is_err());
+        // Asking about an operation names it as cancelling does.
+        assert_eq!(
+            ok(json!({"type": "ask_about", "id": "op_1", "instance": "a"})).unwrap(),
+            WireIntent::AskAbout {
+                id: "op_1".into(),
+                instance: Some("a".into())
+            }
+        );
+        assert!(ok(json!({"type": "ask_about"})).is_err());
         assert_eq!(
             ok(json!({"type": "submit", "text": "hello"})).unwrap(),
             WireIntent::Submit {

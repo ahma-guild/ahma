@@ -715,11 +715,7 @@ pub(crate) fn chat_with(
     state: &mut crate::state::AppState,
     key: &str,
 ) -> Result<(), crate::controller::Refused> {
-    if state.llm_selection.is_none() && !state.caps.persistent_answers {
-        push_assistant_message(
-            state,
-            "No model is configured. Connect one in `ahma tui` (/connect), then chat here.",
-        );
+    if has_no_model_and_cannot_set_one(state) {
         return Err(crate::controller::Refused::NotAllowed);
     }
     if state.active_target_instance.as_deref() == Some(key) {
@@ -729,6 +725,43 @@ pub(crate) fn chat_with(
         return Err(crate::controller::Refused::TurnRunning);
     }
     point_chat_at(key, state);
+    Ok(())
+}
+
+/// With no model configured, a session that cannot show the model-setup
+/// wizard says in the conversation where one is configured, and the caller
+/// refuses what was asked. The terminal's own paths start the wizard instead.
+fn has_no_model_and_cannot_set_one(state: &mut crate::state::AppState) -> bool {
+    if state.llm_selection.is_some() || state.caps.persistent_answers {
+        return false;
+    }
+    push_assistant_message(
+        state,
+        "No model is configured. Connect one in `ahma tui` (/connect), then chat here.",
+    );
+    true
+}
+
+/// Ask ahma about the operation `op` (SPEC R-UI.9): the request a surface
+/// makes for a row it shows, naming the instance as well as the id.
+pub(crate) fn ask_about(
+    state: &mut crate::state::AppState,
+    op: &crate::state::OpKey,
+) -> Result<(), crate::controller::Refused> {
+    use crate::controller::Refused;
+    if state.find_op(op).is_none() {
+        return Err(Refused::Nothing);
+    }
+    if state.turn.is_some() {
+        return Err(Refused::TurnRunning);
+    }
+    if has_no_model_and_cannot_set_one(state) {
+        return Err(Refused::NotAllowed);
+    }
+    // The question goes to ahma, so chat is pointed there first: the answer
+    // is read where the next message will go.
+    chat_with_ahma(state)?;
+    analyze_operation(state, op);
     Ok(())
 }
 
@@ -7239,6 +7272,7 @@ fn analyze_operation(state: &mut crate::state::AppState, key: &crate::state::OpK
         let alerts_str = op.alerts.join("\n");
         Some((
             op.id.clone(),
+            op.title.clone().filter(|t| !t.trim().is_empty()),
             op.tool_name.clone(),
             op.status.clone(),
             op.args.clone(),
@@ -7247,7 +7281,7 @@ fn analyze_operation(state: &mut crate::state::AppState, key: &crate::state::OpK
         ))
     };
 
-    let Some((id, tool_name, status, args, alerts_str, stdout_str)) = extracted else {
+    let Some((id, title, tool_name, status, args, alerts_str, stdout_str)) = extracted else {
         return;
     };
 
@@ -7272,7 +7306,12 @@ fn analyze_operation(state: &mut crate::state::AppState, key: &crate::state::OpK
     }
 
     state.chat.push(crate::state::ChatEntry::User {
-        text: format!("Analyze operation {}", id),
+        // An id means nothing to the human who pressed a row: its title is
+        // what they recognise (SPEC R-UI.9).
+        text: match &title {
+            Some(title) => format!("Analyze operation {id}: {title}"),
+            None => format!("Analyze operation {id}"),
+        },
         payload: None,
         started_at: Some(std::time::Instant::now()),
         duration_ms: None,
