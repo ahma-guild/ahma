@@ -3011,8 +3011,11 @@ impl AppState {
     /// `n`, Enter) are text then, not answers: a word starting with `a` must
     /// not persist "always allow", and Enter must send the message, not deny a
     /// grant. Esc clears the input, after which the gate keys answer again.
+    ///
+    /// The work list counts: a letter typed there goes to the box (SPEC
+    /// R24.15.8), so with a draft in the box it is the next letter of it.
     pub fn typing_in_chat(&self) -> bool {
-        self.focus == Focus::Chat && !self.chat_input_is_empty()
+        matches!(self.focus, Focus::Chat | Focus::Work) && !self.chat_input_is_empty()
     }
 
     /// True when a text-entry overlay (navigator or an inline picker) is open.

@@ -345,13 +345,9 @@ fn draw_empty_state(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
     } else {
         "this project"
     };
-    // A key shown is a key that works where it is shown (SPEC R24.15.4): `f`
-    // is a letter while the keyboard is in the message box.
-    let keys = if state.focus == crate::state::Focus::Work {
-        "[f] all projects   ? help"
-    } else {
-        "Esc, then f: all projects   ? help"
-    };
+    // Named by command: a command works wherever the keyboard is (SPEC
+    // R24.15.4, R24.15.8).
+    let keys = "/projects all: every project   /help: keys and commands";
     let lines = vec![
         Line::from(Span::styled(
             format!("Nothing has run in {filter} yet."),
@@ -365,9 +361,9 @@ fn draw_empty_state(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
 /// The left half of the status header: project filter, clients, tallies.
 pub fn work_header_spans(state: &AppState, theme: &Theme) -> Vec<Span<'static>> {
     let filter = if state.show_all_projects {
-        "all projects [f]"
+        "all projects (/projects)"
     } else {
-        "this project [f]"
+        "this project (/projects)"
     };
     let sections = state.work_sections.borrow();
     let clients = sections
@@ -677,21 +673,20 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_view_says_so_and_names_the_keys() {
-        // A key shown is a key that works where it is shown (SPEC R24.15.4):
-        // with the keyboard in the message box `f` is a letter, so the hint
-        // says how to get to where it is a key.
+    fn an_empty_view_says_so_and_names_what_to_type() {
+        // What the list offers is named by its command, which works wherever
+        // the keyboard is (SPEC R24.15.4, R24.15.8). It used to name `f`,
+        // which is a letter in the box and is one in the list now.
         let mut state = AppState::new("http://localhost:3000", "HTTP", true);
-        state.focus = crate::state::Focus::Chat;
-        let screen = render(&state, 80, 6);
-        assert!(screen.contains("Nothing has run"), "{screen}");
-        assert!(screen.contains("Esc, then f: all projects"), "{screen}");
-        assert!(!screen.contains("[i] chat"), "the box is already there");
-
-        state.focus = crate::state::Focus::Work;
-        let screen = render(&state, 80, 6);
-        assert!(screen.contains("[f] all projects"), "{screen}");
-        assert!(screen.contains("? help"), "{screen}");
+        for focus in [crate::state::Focus::Chat, crate::state::Focus::Work] {
+            state.focus = focus;
+            let screen = render(&state, 80, 6);
+            assert!(screen.contains("Nothing has run"), "{screen}");
+            assert!(screen.contains("/projects all: every project"), "{screen}");
+            assert!(screen.contains("/help"), "{screen}");
+            assert!(!screen.contains("[f]"), "{screen}");
+            assert!(!screen.contains("[i] chat"), "the box is already there");
+        }
     }
 
     /// R24.8.1: the gutter appears only when there is something to scroll.

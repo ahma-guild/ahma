@@ -21,17 +21,11 @@ pub enum Action {
     Reject,
     // Op actions
     CancelOp,
-    PinOp,
-    /// Ask for access to the path a selected *denied* operation was refused —
-    /// re-raises the grant question through the same broker (SPEC R-PERM.7.1).
-    ReRaiseGrant,
     /// Fold/unfold the selected task-tree node inline (Space) — Enter drills
     /// into the full-screen detail view instead.
     ToggleNode,
     /// Close the full-screen operation detail overlay.
     DetailClose,
-    /// Toggle the task tree between this project's instances and all projects.
-    ToggleProjectFilter,
     /// Open (or close) the chat pane. Chat is a thing you choose to do, so it
     /// has a key rather than being the screen (SPEC R24.9).
     ToggleChat,
@@ -46,6 +40,9 @@ pub enum Action {
     FocusChat,
     /// A printable character typed into the chat input box.
     InputChar(char),
+    /// A character typed while the work list has the keyboard: the keyboard
+    /// goes to the box and the character is typed there (SPEC R24.15.8).
+    TypeInBox(char, crossterm::event::KeyModifiers),
     /// Backspace in the chat input box.
     InputBackspace,
     /// Submit the chat input (Enter without Shift).
@@ -55,7 +52,6 @@ pub enum Action {
     /// Clear the chat input (Esc when non-empty, or double-Esc).
     InputClear,
     // `/` command navigator
-    OpenNavigator,
     NavChar(char),
     NavBackspace,
     NavComplete,
@@ -123,7 +119,7 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         footer: Some("quit"),
     },
     KeyDoc {
-        scope: KeyScope::Global,
+        scope: KeyScope::Log,
         keys: &[(KeyCode::Char('q'), NONE)],
         label: "q",
         action: "quit (asks again while work runs)",
@@ -137,24 +133,24 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         footer: Some("panels"),
     },
     KeyDoc {
-        scope: KeyScope::Global,
+        scope: KeyScope::Log,
         keys: &[(KeyCode::Char('?'), NONE)],
         label: "?",
-        action: "help",
+        action: "help (elsewhere: /help)",
         footer: Some("help"),
     },
     KeyDoc {
-        scope: KeyScope::Global,
+        scope: KeyScope::Log,
         keys: &[(KeyCode::Char('i'), NONE)],
         label: "i",
-        action: "show or hide the conversation",
+        action: "show or hide the conversation (elsewhere: /chat)",
         footer: Some("chat"),
     },
     KeyDoc {
-        scope: KeyScope::Global,
+        scope: KeyScope::Log,
         keys: &[(KeyCode::Char('/'), NONE)],
         label: "/",
-        action: "commands (in the log pane: filter)",
+        action: "filter the log",
         footer: None,
     },
     KeyDoc {
@@ -166,21 +162,28 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
     },
     KeyDoc {
         scope: KeyScope::Global,
-        keys: &[
-            (KeyCode::Up, NONE),
-            (KeyCode::Down, NONE),
-            (KeyCode::Char('k'), NONE),
-            (KeyCode::Char('j'), NONE),
-        ],
-        label: "↑↓ j k",
+        keys: &[(KeyCode::Up, NONE), (KeyCode::Down, NONE)],
+        label: "↑↓",
         action: "move / scroll",
         footer: Some("move"),
     },
     KeyDoc {
         scope: KeyScope::Global,
-        keys: &[(KeyCode::Char('g'), NONE), (KeyCode::Char('G'), SHIFT)],
-        label: "g G",
+        keys: &[(KeyCode::Home, NONE), (KeyCode::End, NONE)],
+        label: "Home End",
         action: "top / bottom",
+        footer: None,
+    },
+    KeyDoc {
+        scope: KeyScope::Log,
+        keys: &[
+            (KeyCode::Char('k'), NONE),
+            (KeyCode::Char('j'), NONE),
+            (KeyCode::Char('g'), NONE),
+            (KeyCode::Char('G'), SHIFT),
+        ],
+        label: "j k g G",
+        action: "move / scroll, top / bottom",
         footer: None,
     },
     KeyDoc {
@@ -204,33 +207,28 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         action: "fold/unfold; expand a task's output",
         footer: Some("expand"),
     },
+    // No letter is a key here (SPEC R24.15.8): these rows say what a letter
+    // does instead, and what took the letters' place.
     KeyDoc {
         scope: KeyScope::Work,
-        keys: &[(KeyCode::Char('f'), NONE)],
-        label: "f",
-        action: "this project / all projects (/projects)",
-        footer: Some("all projects"),
+        keys: &[],
+        label: "a-z",
+        action: "typing starts a message: the keyboard goes to the box",
+        footer: Some("write a message"),
     },
     KeyDoc {
         scope: KeyScope::Work,
-        keys: &[(KeyCode::Char('c'), NONE)],
-        label: "c",
-        action: "cancel the selected operation (/cancel)",
-        footer: Some("cancel op"),
-    },
-    KeyDoc {
-        scope: KeyScope::Work,
-        keys: &[(KeyCode::Char('p'), NONE)],
-        label: "p",
-        action: "pin the selected operation (/pin)",
+        keys: &[],
+        label: "/cancel",
+        action: "cancel the selected operation · also /pin, /access, /projects",
         footer: None,
     },
     KeyDoc {
         scope: KeyScope::Work,
-        keys: &[(KeyCode::Char('a'), NONE)],
-        label: "a",
-        action: "ask for access again, on a denied operation (/access)",
-        footer: None,
+        keys: &[],
+        label: "/help",
+        action: "keys and commands",
+        footer: Some("keys"),
     },
     KeyDoc {
         scope: KeyScope::Log,
@@ -497,6 +495,17 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
     use KeyCode::*;
     use KeyModifiers as KM;
 
+    // The work list has no letter keys: what is typed there is for the box
+    // (SPEC R24.15.8). Space is not the start of a message; it unfolds a row.
+    // Every letter arm below is therefore the log pane's.
+    if focus == Focus::Work
+        && let Char(c) = key.code
+        && c != ' '
+        && (key.modifiers == KM::NONE || key.modifiers == KM::SHIFT)
+    {
+        return Action::TypeInBox(c, key.modifiers);
+    }
+
     match (key.code, key.modifiers) {
         // Universal quit
         (Char('q'), KM::NONE) => Action::Quit,
@@ -505,8 +514,8 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
         // Navigation
         (Up, _) | (Char('k'), KM::NONE) => Action::Up,
         (Down, _) | (Char('j'), KM::NONE) => Action::Down,
-        (Char('g'), KM::NONE) => Action::Top,
-        (Char('G'), KM::SHIFT) | (Char('G'), KM::NONE) => Action::Bottom,
+        (Home, _) | (Char('g'), KM::NONE) => Action::Top,
+        (End, _) | (Char('G'), KM::SHIFT) | (Char('G'), KM::NONE) => Action::Bottom,
         (Tab, KM::NONE) => Action::Tab,
         (BackTab, _) => Action::BackTab,
 
@@ -523,15 +532,9 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
         (Char('y'), KM::NONE) => Action::Approve,
         (Char('n'), KM::NONE) => Action::Reject,
 
-        // Op actions (only meaningful when OpsDag is focused)
-        (Char('c'), KM::NONE) if focus == Focus::Work => Action::CancelOp,
-        (Char('p'), KM::NONE) if focus == Focus::Work => Action::PinOp,
-        (Char('a'), KM::NONE) if focus == Focus::Work => Action::ReRaiseGrant,
-        (Char('f'), KM::NONE) if focus == Focus::Work => Action::ToggleProjectFilter,
-        // `i` is the documented global chat toggle ("Open or close the chat
-        // pane") — it must not fire while `Focus::Chat` is reading literal
-        // characters, but should work from any other pane, not just Work.
-        (Char('i'), KM::NONE) if focus != Focus::Chat => Action::ToggleChat,
+        // Shows or hides the conversation from the log pane. Where typing is
+        // writing (the box, the work list) it is `/chat`.
+        (Char('i'), KM::NONE) if focus == Focus::Log => Action::ToggleChat,
         (Char(' '), KM::NONE) if focus == Focus::Work => Action::ToggleNode,
 
         // Zoom the focused pane to full screen and back.
@@ -539,9 +542,6 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
 
         // Toggles
         (Char('?'), _) => Action::ToggleHelp,
-
-        // Navigator via `/` in non-filter context
-        (Char('/'), KM::NONE) if focus != Focus::Log => Action::OpenNavigator,
 
         // Log filter (`/` when Log pane is focused)
         (Char('/'), KM::NONE) if focus == Focus::Log => Action::StartFilter,
@@ -615,7 +615,9 @@ mod tests {
         for (focus, scope) in [(Focus::Work, KeyScope::Work), (Focus::Log, KeyScope::Log)] {
             for key in &universe {
                 let action = map_key(*key, focus, &ModalState::None, false);
-                if action == Action::Unknown {
+                // Typed in the work list, a character is text for the box,
+                // which the table says once, not once a letter.
+                if matches!(action, Action::Unknown | Action::TypeInBox(..)) {
                     continue;
                 }
                 assert!(
@@ -1172,7 +1174,7 @@ mod tests {
     #[test]
     fn global_quit_q() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('q')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('q')), Focus::Log, &none_modal(), false),
             Action::Quit
         );
     }
@@ -1197,7 +1199,7 @@ mod tests {
             Action::Up
         );
         assert_eq!(
-            map_key(kn(KeyCode::Char('k')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('k')), Focus::Log, &none_modal(), false),
             Action::Up
         );
     }
@@ -1209,7 +1211,7 @@ mod tests {
             Action::Down
         );
         assert_eq!(
-            map_key(kn(KeyCode::Char('j')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('j')), Focus::Log, &none_modal(), false),
             Action::Down
         );
     }
@@ -1217,7 +1219,7 @@ mod tests {
     #[test]
     fn global_top_g() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('g')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('g')), Focus::Log, &none_modal(), false),
             Action::Top
         );
     }
@@ -1227,14 +1229,14 @@ mod tests {
         assert_eq!(
             map_key(
                 k(KeyCode::Char('G'), KeyModifiers::SHIFT),
-                Focus::Work,
+                Focus::Log,
                 &none_modal(),
                 false
             ),
             Action::Bottom
         );
         assert_eq!(
-            map_key(kn(KeyCode::Char('G')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('G')), Focus::Log, &none_modal(), false),
             Action::Bottom
         );
     }
@@ -1294,7 +1296,7 @@ mod tests {
     #[test]
     fn global_approve_y() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('y')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('y')), Focus::Log, &none_modal(), false),
             Action::Approve
         );
     }
@@ -1302,16 +1304,8 @@ mod tests {
     #[test]
     fn global_reject_n() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('n')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('n')), Focus::Log, &none_modal(), false),
             Action::Reject
-        );
-    }
-
-    #[test]
-    fn global_opsdag_cancel_c() {
-        assert_eq!(
-            map_key(kn(KeyCode::Char('c')), Focus::Work, &none_modal(), false),
-            Action::CancelOp
         );
     }
 
@@ -1321,32 +1315,76 @@ mod tests {
     #[test]
     fn removed_noop_binding_falls_through() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('d')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('d')), Focus::Log, &none_modal(), false),
             Action::Unknown
         );
     }
 
-    /// `a` on the tasks pane asks for access to a denied operation's path.
+    /// The work list has no letter keys (SPEC R24.15.8): whatever is typed
+    /// there is for the box. `q` quit ahma, `c` cancelled a command and `i`
+    /// hid the conversation for anyone who typed a moment after the keyboard
+    /// had moved.
     #[test]
-    fn opsdag_a_reraises_the_grant_question() {
+    fn in_the_work_list_every_character_is_for_the_box() {
+        let plain = ('a'..='z').chain('0'..='9').chain("/?!#.,-'\"".chars());
+        for c in plain {
+            assert_eq!(
+                map_key(kn(KeyCode::Char(c)), Focus::Work, &none_modal(), false),
+                Action::TypeInBox(c, KeyModifiers::NONE),
+                "{c:?}"
+            );
+        }
+        for c in ('A'..='Z').chain("?!#".chars()) {
+            assert_eq!(
+                map_key(
+                    k(KeyCode::Char(c), KeyModifiers::SHIFT),
+                    Focus::Work,
+                    &none_modal(),
+                    false
+                ),
+                Action::TypeInBox(c, KeyModifiers::SHIFT),
+                "Shift {c:?}"
+            );
+        }
+        // Space is not the start of a message: it unfolds the selected row.
         assert_eq!(
-            map_key(kn(KeyCode::Char('a')), Focus::Work, &none_modal(), false),
-            Action::ReRaiseGrant
+            map_key(kn(KeyCode::Char(' ')), Focus::Work, &none_modal(), false),
+            Action::ToggleNode
+        );
+        // Ctrl-C is not text.
+        assert_eq!(
+            map_key(
+                k(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                Focus::Work,
+                &none_modal(),
+                false
+            ),
+            Action::Quit
         );
     }
 
+    /// With no letters, the ends of a list are reached by the keys named for
+    /// it, in the log pane as well.
     #[test]
-    fn global_opsdag_pin_p() {
-        assert_eq!(
-            map_key(kn(KeyCode::Char('p')), Focus::Work, &none_modal(), false),
-            Action::PinOp
-        );
+    fn home_and_end_go_to_the_top_and_the_bottom() {
+        for focus in [Focus::Work, Focus::Log] {
+            assert_eq!(
+                map_key(kn(KeyCode::Home), focus, &none_modal(), false),
+                Action::Top,
+                "{focus:?}"
+            );
+            assert_eq!(
+                map_key(kn(KeyCode::End), focus, &none_modal(), false),
+                Action::Bottom,
+                "{focus:?}"
+            );
+        }
     }
 
     #[test]
     fn global_toggle_help() {
         assert_eq!(
-            map_key(kn(KeyCode::Char('?')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('?')), Focus::Log, &none_modal(), false),
             Action::ToggleHelp
         );
     }
@@ -1356,16 +1394,8 @@ mod tests {
     /// mode that swallowed keys and only ever logged "Command: <text>".
     fn global_colon_no_longer_opens_palette() {
         assert_eq!(
-            map_key(kn(KeyCode::Char(':')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char(':')), Focus::Log, &none_modal(), false),
             Action::Unknown
-        );
-    }
-
-    #[test]
-    fn global_slash_opens_navigator_when_not_log() {
-        assert_eq!(
-            map_key(kn(KeyCode::Char('/')), Focus::Work, &none_modal(), false),
-            Action::OpenNavigator
         );
     }
 
@@ -1385,19 +1415,18 @@ mod tests {
         );
     }
 
+    /// `i` shows or hides the conversation from the log pane only. In the
+    /// work list and in the box it is a letter (SPEC R24.15.8); `/chat` does
+    /// the same from either.
     #[test]
-    fn global_i_toggles_chat_from_work_and_log_but_not_from_chat() {
-        // `i` is the documented global chat toggle — it must work from Work
-        // and Log focus. From Chat focus it never reaches `map_global_key`
-        // at all (map_key routes Focus::Chat to map_chat_input_key first),
-        // where a literal 'i' must be typed instead.
-        assert_eq!(
-            map_key(kn(KeyCode::Char('i')), Focus::Work, &none_modal(), false),
-            Action::ToggleChat
-        );
+    fn i_toggles_chat_from_the_log_pane_and_is_a_letter_elsewhere() {
         assert_eq!(
             map_key(kn(KeyCode::Char('i')), Focus::Log, &none_modal(), false),
             Action::ToggleChat
+        );
+        assert_eq!(
+            map_key(kn(KeyCode::Char('i')), Focus::Work, &none_modal(), false),
+            Action::TypeInBox('i', KeyModifiers::NONE)
         );
         assert_eq!(
             map_key(kn(KeyCode::Char('i')), Focus::Chat, &none_modal(), false),
@@ -1409,16 +1438,7 @@ mod tests {
     fn global_unknown_fallthrough() {
         // 'x' with no modifier matches no global arm ('z' is now zoom).
         assert_eq!(
-            map_key(kn(KeyCode::Char('x')), Focus::Work, &none_modal(), false),
-            Action::Unknown
-        );
-    }
-
-    #[test]
-    fn global_w_off_log_is_unknown() {
-        // 'w' only special on Log focus; elsewhere falls through.
-        assert_eq!(
-            map_key(kn(KeyCode::Char('w')), Focus::Work, &none_modal(), false),
+            map_key(kn(KeyCode::Char('x')), Focus::Log, &none_modal(), false),
             Action::Unknown
         );
     }
