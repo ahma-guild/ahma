@@ -417,7 +417,12 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
-            commands: CommandPolicy::Only(&[]),
+            // Nothing runs, and what is refused is told why in the page's own
+            // words, so a test here reads the message a tab would.
+            commands: CommandPolicy::Only {
+                allow: &[],
+                refused: crate::policy::REFUSED,
+            },
         }
     }
 

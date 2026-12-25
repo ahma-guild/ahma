@@ -827,7 +827,10 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
-            commands: ahma_tui::state::CommandPolicy::Only(&[]),
+            commands: ahma_tui::state::CommandPolicy::Only {
+                allow: &[],
+                refused: &[],
+            },
         };
         scope_gate(&mut gui);
         let Some(Gate::Scope { options, .. }) = gates(&gui).top else {
@@ -895,7 +898,10 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
-            commands: ahma_tui::state::CommandPolicy::Only(&[]),
+            commands: ahma_tui::state::CommandPolicy::Only {
+                allow: &[],
+                refused: &[],
+            },
         };
         gui
     }

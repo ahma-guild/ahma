@@ -87,7 +87,10 @@ trusted with less. A browser session cannot:
 - change a setting or apply a proposal, or run a slash command that is not on its allow-list.
 
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
-refusal says to use `ahma tui`.
+refusal says why that command is not run here and to use `ahma tui`. A command that only reads
+(`/mcp list`) is told that, not that it would change something, and a command ahma does not
+know is called unknown. An Agent Skill runs here as `/skill <name>`; typing `/<name>` answers
+with that line.
 
 Decisions made in the browser are recorded in the audit log under the surface `web` (records
 written before the rename say `gui`, and are read as `web`).
