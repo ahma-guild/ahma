@@ -151,7 +151,7 @@ useful ones:
 | `a` | Ask for access again (on a denied operation) |
 | `Tab` | Cycle the message box, the work list and the log |
 | `PgUp` / `PgDn` | Page the pane the pointer is over, else the one with the keyboard. From the message box that is the conversation, or the work view when no conversation is open |
-| `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first |
+| `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |
 | `/` | Command navigator (from an empty input) |
 | `?` | Help |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
@@ -286,7 +286,7 @@ If chat is using an MCP client's own model and that client disconnects, chat swi
 The TUI is the primary surface for approving or rejecting actions that require user sign-off:
 
 - **Trust this folder?** — asked once, the first time you open a folder. **Yes** lets every tool that runs *inside* the folder's kernel sandbox — reads, edits, builds, tests — run without asking. Still asked every time: paths outside the folder, network access, `!` commands, tools on other MCP servers, and settings changes. **No** (or Enter/Esc) keeps per-tool questions. Never offered for your home directory or a filesystem root. Undo with `ahma permissions revoke tool '*' --workspace <dir>`.
-- **Tool approval** — a chat tool call awaiting your `y`/`a`/`n` in the banner above the input. Several calls to the same tool share one question, and `a` (always allow) covers the ones already queued.
+- **Tool approval** — a chat tool call awaiting your `y`/`a`/`n` in the banner above the input. Several calls to the same tool share one question, and `a` (always allow) covers the ones already queued. `a` is saved to settings, so the first press only says what it would save and a second saves it; any other key takes the offer back, so a message that starts with `a` saves nothing. `y` and `a` are ignored for the first moment after the banner appears, because a key pressed then was typed for something else; `n` rejects at once.
 - **Sandbox scope grants**: a sandboxed command was blocked on an out-of-scope path. The modal shows who asks, what was blocked, the agent's stated need (labelled as its claim), the minimum that would work, what a grant lets later commands do, and the risk. `[?]` adds the evidence and the exact settings line. With a model selected, an `advisor:` line recommends an answer from the evidence alone (never the agent's words); it changes nothing, and the audit records whether you followed it.
 
   | Keys | Grants | Lasts |

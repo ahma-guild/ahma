@@ -227,7 +227,7 @@ function present(p, top, previous, waiting) {
     setText(p.count, waiting > 1 ? `1 of ${waiting} waiting` : "");
     setHidden(p.panel, false);
     document.title = TITLE_PREFIX + BASE_TITLE;
-    p.reporter.show(top.kind === "tool" ? null : idOf(top));
+    p.reporter.show(idOf(top));
 }
 function updatePanel(p, gates) {
     const top = gates?.top ?? null;

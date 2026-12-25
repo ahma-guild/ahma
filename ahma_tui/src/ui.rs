@@ -1420,11 +1420,14 @@ fn draw_chat_layout(frame: &mut Frame, state: &AppState, theme: &Theme) {
 /// yes/no gate, or 14 when a diff is attached (+2 for the rounded border,
 /// 2 content lines normally, or 2 + blank + up to 9 diff lines).
 fn compute_approval_height(state: &AppState) -> u16 {
-    match &state.approval {
-        Some(gate) if gate.diff.is_some() => 14,
-        Some(_) => 4,
-        None => 0,
-    }
+    let Some(gate) = &state.approval else {
+        return 0;
+    };
+    // The border, what is asked and the keys; then a row for each line the
+    // question adds, which must never be the row that is cut off.
+    let notes = u16::from(gate.confirm_always) + u16::from(state.typing_in_chat());
+    let diff = if gate.diff.is_some() { 10 } else { 0 };
+    4 + notes + diff
 }
 
 /// Work view on top, then whichever panes are open beneath it.
@@ -5062,12 +5065,25 @@ fn draw_approval(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect)
             Span::styled(" reject", theme.normal()),
         ]),
     ];
+    if gate.confirm_always {
+        // What a second press saves, before it saves it (SPEC R24.10.4).
+        lines.push(Line::from(vec![
+            Span::styled("  [a] again", theme.approval_key()),
+            Span::styled(
+                format!(
+                    " always allows `{}` in this workspace (saved in ~/.ahma/settings.toml)",
+                    gate.tool
+                ),
+                theme.pending(),
+            ),
+        ]));
+    }
     lines.extend(gate_typing_note(state, theme));
 
     if let Some(diff) = &gate.diff {
         lines.push(Line::from(""));
-        // Two prompt lines plus the blank separator are already spoken for.
-        let budget = inner.height.saturating_sub(3) as usize;
+        // The prompt lines above plus the blank separator are already spoken for.
+        let budget = inner.height.saturating_sub(lines.len() as u16) as usize;
         lines.extend(approval_diff_lines(diff, theme, budget));
     }
 
@@ -6218,6 +6234,22 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
+    }
+
+    /// After the first `a`, the approval says what a second press saves, and
+    /// that line is on screen with the keys (SPEC R24.10.4).
+    #[test]
+    fn a_tool_approval_says_what_a_second_a_saves() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        let mut gate = crate::state::ApprovalGate::new("op_1", "write_file", "write a file");
+        gate.confirm_always = true;
+        state.request_approval(gate.clone(), None);
+        state.approval = Some(gate);
+        let screen = render_full_screen(&state, 100, 24).join("\n");
+        assert!(screen.contains("[a] again"), "{screen}");
+        assert!(screen.contains("write_file"), "{screen}");
+        assert!(screen.contains("settings.toml"), "{screen}");
+        assert!(screen.contains("[n]"), "the keys are still shown: {screen}");
     }
 
     fn navigator_screen(state: &AppState) -> String {

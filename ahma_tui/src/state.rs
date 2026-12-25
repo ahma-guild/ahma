@@ -1443,6 +1443,14 @@ pub struct ApprovalGate {
     pub note: Option<String>,
     pub deadline: Option<Instant>,
     pub diff: Option<String>,
+    /// When the question took the screen. Granting keys in the first
+    /// [`GRANT_ARMING_DELAY`] after it answer nothing (SPEC R24.10.4).
+    pub shown_at: Instant,
+    /// No surface has reported showing it yet, in a session that waits for
+    /// that report (SPEC R-GUI.6): nothing granting is taken until one does.
+    pub awaiting_presentation: bool,
+    /// `a` was pressed once: the question says what a second press saves.
+    pub confirm_always: bool,
 }
 
 impl ApprovalGate {
@@ -1464,6 +1472,33 @@ impl ApprovalGate {
             note: None,
             deadline: None,
             diff: None,
+            shown_at: Instant::now(),
+            awaiting_presentation: false,
+            confirm_always: false,
+        }
+    }
+
+    /// Whether a granting answer may be taken yet: a surface has shown the
+    /// question, [`GRANT_ARMING_DELAY`] ago or longer.
+    pub fn armed(&self) -> bool {
+        !self.awaiting_presentation && self.shown_at.elapsed() >= GRANT_ARMING_DELAY
+    }
+
+    /// The question takes the screen, unread, however long ago it was raised
+    /// (see [`ScopeGrantGate::restart_arming`]). An offer to save is gone
+    /// with whatever it was made under.
+    pub fn restart_arming(&mut self, wait_for_presentation: bool) {
+        self.shown_at = Instant::now();
+        self.awaiting_presentation = wait_for_presentation;
+        self.confirm_always = false;
+    }
+
+    /// A surface reports having shown the question (see
+    /// [`ScopeGrantGate::presented`]).
+    pub fn presented(&mut self) {
+        if self.awaiting_presentation {
+            self.awaiting_presentation = false;
+            self.shown_at = Instant::now();
         }
     }
 
@@ -2755,8 +2790,29 @@ impl AppState {
             // Auto-reject the superseded gate so the waiter is not left hanging.
             let _ = old_tx.send(false);
         }
+        // It takes the screen now, unread, however long ago it was built.
+        let mut gate = gate;
+        gate.restart_arming(self.caps.wait_for_presentation);
         self.approval = Some(gate);
         self.approval_tx = tx;
+    }
+
+    /// A question that sat above the tool approval left the screen, so the
+    /// approval is unread from this moment (SPEC R-PERM.3.5): a key or click
+    /// meant for the one that left must not approve the call beneath it.
+    pub fn approval_uncovered(&mut self) {
+        let wait = self.caps.wait_for_presentation;
+        if let Some(gate) = self.approval.as_mut() {
+            gate.restart_arming(wait);
+        }
+    }
+
+    /// Take back the offer a first `a` made on a tool approval (SPEC
+    /// R24.10.4): whatever came next was not the second press.
+    pub fn withdraw_always_offer(&mut self) {
+        if let Some(gate) = self.approval.as_mut() {
+            gate.confirm_always = false;
+        }
     }
 }
 

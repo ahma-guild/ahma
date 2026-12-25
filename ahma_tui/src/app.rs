@@ -187,7 +187,7 @@ impl crate::session::Frontend for TerminalFrontend {
                 // it does not trigger a send; the user must press Enter themselves.
                 // Interior newlines are kept, so a multi-line paste appears as
                 // multiple lines in one input rather than many separate requests.
-                state.handle_paste(&text);
+                paste(state, &text);
             }
             _ => {}
         }
@@ -266,12 +266,26 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
 /// One key press, in the order that decides who gets it: Ctrl-C, paging, the
 /// topmost overlay, a question waiting for an answer, the message box, and
 /// then the key map for whichever pane has the keyboard.
+/// A paste goes to whatever takes text. It is input like any key, so it is
+/// not the second press an offer to save was waiting for (SPEC R24.10.4).
+fn paste(state: &mut crate::state::AppState, text: &str) {
+    state.withdraw_always_offer();
+    state.handle_paste(text);
+}
+
 fn handle_key(key: crossterm::event::KeyEvent, state: &mut crate::state::AppState) {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     // Any keystroke disarms the startup auto-open: the user has taken the
     // wheel.
     state.auto_view_pending = false;
+    // Only a plain `a` can be the second press of "always allow" (SPEC
+    // R24.10.4). Every other key takes the offer back here, whichever handler
+    // it goes on to; an `a` that turns out to be text does so where that is
+    // known (`handle_approval_key`).
+    if (key.code, key.modifiers) != (KeyCode::Char('a'), KeyModifiers::NONE) {
+        state.withdraw_always_offer();
+    }
     if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
         // One meaning everywhere, ahead of every overlay: cancel the turn,
         // else quit.
@@ -1243,13 +1257,17 @@ fn handle_approval_action(
 ) -> bool {
     use crate::keymap::Action;
 
-    match action {
-        Action::Approve => resolve_approval(state, true),
-        Action::ApproveAlways => resolve_approval_always(state),
-        Action::Reject => resolve_approval(state, false),
+    let answer = match action {
+        Action::Approve => crate::controller::ToolAnswer::Once,
+        Action::ApproveAlways => crate::controller::ToolAnswer::Always,
+        Action::Reject => crate::controller::ToolAnswer::Reject,
         _ => return false,
+    };
+    // The rules for taking an answer are the controller's, shared with every
+    // other surface (SPEC R24.10.4). A key it did not take is still consumed.
+    if let Some(op_id) = state.approval.as_ref().map(|g| g.op_id.clone()) {
+        let _ = crate::controller::answer_tool_approval(state, &op_id, answer);
     }
-
     true
 }
 
@@ -2677,11 +2695,12 @@ fn handle_approval_key(
 ) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.approval.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.approval.is_none() {
+        return false;
+    }
+    if state.text_entry_modal_open() || state.log_filter_active || state.typing_in_chat() {
+        // The key is text, not an answer, and not the second press of one.
+        state.withdraw_always_offer();
         return false;
     }
 
@@ -2698,7 +2717,12 @@ fn handle_approval_key(
             handle_action(crate::keymap::Action::Reject, state);
             true
         }
-        _ => false,
+        _ => {
+            // Any other key takes back the offer a first `a` made: the `a`
+            // was the start of a word, and its next letter is typed.
+            state.withdraw_always_offer();
+            false
+        }
     }
 }
 
@@ -2932,6 +2956,7 @@ fn show_next_scope_grant(state: &mut crate::state::AppState) {
         gate.restart_arming(wait);
         gate
     });
+    state.approval_uncovered();
 }
 
 /// Bring the terminal-hook questions in the grant queue in line with the
@@ -3025,6 +3050,7 @@ fn show_next_link_ask(state: &mut crate::state::AppState) {
         gate.restart_arming(wait);
         gate
     });
+    state.approval_uncovered();
 }
 
 /// Apply `choice` to the open link question and log what it did: nothing
@@ -3320,6 +3346,7 @@ fn show_next_web_approval(state: &mut crate::state::AppState) {
         gate.restart_arming(wait);
         gate
     });
+    state.approval_uncovered();
 }
 
 pub(crate) fn resolve_web_approval(
@@ -9259,6 +9286,144 @@ mod tests {
         assert!(state.approval.is_none());
     }
 
+    /// The box has the keyboard and is empty when a message is about to be
+    /// typed (SPEC R24.15), so a message that starts with `a` must not save
+    /// "always allow": the first `a` only says what a second would save, and
+    /// the next letter of the word takes that offer back and is typed.
+    #[test]
+    fn a_message_that_starts_with_a_never_saves_always_allow() {
+        use crate::state::{AppState, ApprovalGate};
+        let workspace = tempfile::tempdir().expect("a workspace");
+        let saved = || {
+            ahma_core::approvals::grant_status(workspace.path(), "write_file")
+                == ahma_core::approvals::GrantStatus::ApprovedHere
+        };
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = workspace.path().display().to_string();
+        let mut gate = ApprovalGate::new("op_1", "write_file", "write a file");
+        gate.shown_at = std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        state.request_approval(gate, None);
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+
+        type_keys(&mut state, "add a test");
+        assert!(state.approval.is_some(), "the question is still asked");
+        assert!(!saved(), "and nothing was saved");
+        assert!(
+            !state.approval.as_ref().unwrap().confirm_always,
+            "the next letter took the offer back"
+        );
+        assert_eq!(
+            state.chat_input_text(),
+            "dd a test",
+            "the rest is the message"
+        );
+
+        // On purpose: an empty box, `a`, and `a` again.
+        state.clear_chat_input();
+        type_keys(&mut state, "a");
+        assert!(state.approval.as_ref().is_some_and(|g| g.confirm_always));
+        assert!(!saved());
+        type_keys(&mut state, "a");
+        assert!(state.approval.is_none());
+        assert!(saved(), "the second press saved it");
+    }
+
+    /// "Any other key takes that offer back" (SPEC R24.10.4) is every key and
+    /// a paste, not only the ones the approval is asked about: `a`, PgDn, `a`
+    /// saved always-allow, and so did `a`, a paste, Esc, `a`.
+    #[test]
+    fn paging_and_pasting_take_back_the_always_offer() {
+        use crate::state::{AppState, ApprovalGate};
+        use crossterm::event::KeyCode;
+        let offered = |state: &AppState| state.approval.as_ref().is_some_and(|g| g.confirm_always);
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+
+        type_keys(&mut state, "a");
+        assert!(offered(&state));
+        tap(&mut state, KeyCode::PageDown);
+        assert!(!offered(&state), "PgDn took it back");
+
+        type_keys(&mut state, "a");
+        assert!(offered(&state));
+        super::paste(&mut state, "pasted");
+        assert!(!offered(&state), "a paste took it back");
+        assert_eq!(state.chat_input_text(), "pasted");
+
+        // An `a` typed into a message is text, and takes it back as well.
+        state.clear_chat_input();
+        type_keys(&mut state, "a");
+        assert!(offered(&state));
+        state.handle_paste("x");
+        type_keys(&mut state, "a");
+        assert!(!offered(&state), "an `a` typed into a message is text");
+        assert!(state.approval.is_some(), "and nothing was approved");
+    }
+
+    /// A tool approval that waited under another question is unread from the
+    /// moment that question leaves (root R-PERM.3.5): the second `y` of a
+    /// double press meant for the question on top must not approve the call
+    /// beneath it.
+    #[test]
+    fn a_tool_approval_uncovered_by_another_question_is_unread() {
+        use crate::state::{AppState, ApprovalGate, ScopeGrantGate};
+        let long_ago = || std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        state.approval.as_mut().unwrap().shown_at = long_ago();
+        let mut gate = ScopeGrantGate::from_request(ahma_common::scope_grant::ScopeGrantRequest {
+            decision_id: "q".into(),
+            path: std::path::PathBuf::from("/opt/cache"),
+            access: ahma_common::config::ScopeAccess::Rw,
+            reason: ahma_common::scope_grant::GrantReason::StderrHeuristic,
+            tool: Some("cargo".into()),
+            context: Default::default(),
+        });
+        gate.shown_at = long_ago();
+        state.scope_grant = Some(gate);
+
+        assert_eq!(
+            crate::controller::answer_scope_grant(&mut state, "q", "deny"),
+            Ok(())
+        );
+        assert!(state.scope_grant.is_none());
+        assert!(
+            !state.approval.as_ref().unwrap().armed(),
+            "the approval is on screen from now, not from when it was raised"
+        );
+        type_keys(&mut state, "y");
+        assert!(state.approval.is_some(), "not approved");
+    }
+
+    /// A `y` typed as a tool approval appears was the start of a message, not
+    /// an answer: it approves nothing.
+    #[test]
+    fn a_key_typed_as_a_tool_approval_appears_approves_nothing() {
+        use crate::state::{AppState, ApprovalGate};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        type_keys(&mut state, "y");
+        assert!(state.approval.is_some(), "not approved");
+        assert!(
+            state.chat_input_is_empty(),
+            "and the key is not typed either"
+        );
+        type_keys(&mut state, "n");
+        assert!(state.approval.is_none(), "rejecting is always taken");
+    }
+
     /// Enter while typing sends the message; it must not deny a scope grant.
     #[test]
     fn enter_while_typing_does_not_answer_a_scope_grant() {
@@ -9341,6 +9506,9 @@ mod tests {
             crate::state::ApprovalGate::new("op_test", "list_dir", "list_dir"),
             Some(tx),
         );
+        // On screen long enough to have been read (SPEC R24.10.4).
+        state.approval.as_mut().unwrap().shown_at =
+            std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
 
         let handled = super::handle_approval_key(
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),

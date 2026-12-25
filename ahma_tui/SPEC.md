@@ -264,7 +264,17 @@ tree. The view must be correct **at startup**, not only for events that happen a
     reply and is sent back to the model on later turns.
   - **R24.10.4 — Typing is not answering.** While the chat input holds text, gate keys
     (`y`/`a`/`n`, Enter) are text, and every gate says so; they answer once the input is empty.
-    A word starting with `a` must never persist "always allow".
+    A word starting with `a` must never persist "always allow". The message box has the
+    keyboard from the first frame (R24.15), so an empty box is where a message is about to be
+    typed, and a tool approval is answered as every other question is (root R-PERM.3.5): a
+    granting key (`y`, `a`) pressed in the first moment after it appears
+    (`GRANT_ARMING_DELAY`) answers nothing, because it was typed for something else; `a`
+    first says what it would save and is pressed again to save it, and anything else takes
+    that offer back (every other key, whichever handler takes it, a paste, and an `a` that is
+    typed as text); `n` rejects at once. An approval that waited under another question is
+    unread from the moment that question leaves, and in a session that waits for a surface
+    to report what it shows (root R-GUI.6) it is unread until one reports it. The rules are
+    the controller's (`answer_tool_approval`), so they hold for a click as for a key.
   - **R24.10.5 — Quitting never surprises.** `q` and `/quit` quit at once when nothing is
     running; while operations or a turn are running they warn and quit on a second press.
   - **R24.10.6 — An operation is named by its instance and id.** Operation ids are unique only
