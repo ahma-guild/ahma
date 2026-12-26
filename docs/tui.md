@@ -160,7 +160,7 @@ bottom edge. The most useful keys:
 | `/` | Command navigator, when the message box is empty (typed in the box or in the work list) |
 | `/help`, or `?` on an empty box | Help (`?` in the log pane too) |
 | `/log wrap`, or `w` in the log pane | Wrap long log lines, or cut them at the edge |
-| `/log files`, or `l` in the log pane | Choose which log file the pane shows |
+| `/log files`, or `l` in the log pane | Choose which log file the pane shows. Choosing one that is a link to a file outside the workspace asks "Read this log file?", answered with `y` or `n` |
 | `/log filter [text]`, or `/` in the log pane | Show only the log lines with the text; with no text, every line |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
 | Click a tool call in chat | Open its full arguments and result |

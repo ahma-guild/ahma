@@ -376,76 +376,138 @@ fn submit_log_switcher(state: &mut crate::state::AppState) {
         let _ = tx.try_send(crate::mcp_source::McpSourceCommand::SetActiveFile(new_file));
     }
     state.close_modal();
+    // Choosing a blocked log is asking to read it.
+    state.log_link_ask = None;
+    ask_about_blocked_log(state, true);
 }
 
-/// `a` on a blocked log: the human at the TUI approves reading the file the
-/// link points at, which the banner shows (SPEC R9.2).
+/// Ask whether to read the log on screen, when it is a link to a file outside
+/// the scope (SPEC R9.2, R24.15.9).
 ///
-/// The key press is the human's decision, so it is recorded here, straight
-/// into the ledger through the one `log-target` write path
-/// (`ahma_mcp::sandbox::approve_log_link`, denylisted and audited, surface
-/// `tui`) — not by calling `logs_approve`. That tool only *asks*: over MCP
-/// every caller is the model's word, and no argument a client could send
-/// may stand in for a human. An MCP client cannot press a TUI key. The link is
-/// re-resolved at the press and must still point at the file that was shown.
-///
-/// Blocking ledger write on a key press, like "Trust this folder?".
-fn approve_symlink(state: &mut crate::state::AppState) {
-    use crate::state::LogEntry;
-
-    let Some(active_file) = state.active_log_file.clone() else {
+/// Raised by what the human does (choosing the log in the list, opening the
+/// pane on it), never by the list of logs arriving: `chosen` says the human
+/// picked this file just now, which asks again after an earlier no. A session
+/// that may not save an answer is not asked, because a yes here is saved.
+pub(crate) fn ask_about_blocked_log(state: &mut crate::state::AppState, chosen: bool) {
+    if !state.caps.persistent_answers || state.log_link_ask.is_some() {
         return;
-    };
+    }
     let Some(info) = state
-        .log_files
-        .iter()
-        .find(|f| f.name == active_file)
+        .active_log_file
+        .as_ref()
+        .and_then(|active| state.log_files.iter().find(|f| &f.name == active))
+        .filter(|info| !info.is_approved)
         .cloned()
     else {
         return;
     };
-    if info.is_approved {
+    let refused = (info.name.clone(), info.symlink_target.clone());
+    if chosen {
+        state.log_links_refused.retain(|r| r != &refused);
+    } else if state.log_links_refused.contains(&refused) {
         return;
     }
-    let (level, message) = try_approve_log_link(state, &active_file, &info);
+    state.log_link_ask = Some(crate::state::LogLinkAsk {
+        file: info.name,
+        path: info.path,
+        target: info.symlink_target,
+        shown_at: std::time::Instant::now(),
+    });
+}
+
+/// Keys for the blocked-log question. **Enter-safe** like every gate: only
+/// `y` reads the file, and not in the question's first moment (SPEC
+/// R-PERM.3.5); `n`, Enter and Esc leave it blocked at once.
+///
+/// `y` is the human's decision, so it is recorded here, straight into the
+/// ledger through the one `log-target` write path
+/// (`ahma_mcp::sandbox::approve_log_link`, denylisted and audited), not by
+/// calling `logs_approve`. That tool only *asks*: over MCP every caller is
+/// the model's word, and no argument a client could send may stand in for a
+/// human. An MCP client cannot press a key here. The link is resolved again
+/// at the press and must still point at the file the question named.
+///
+/// Blocking ledger write on a key press, like "Trust this folder?".
+fn handle_log_link_key(
+    key: crossterm::event::KeyEvent,
+    state: &mut crate::state::AppState,
+) -> bool {
+    use crate::state::{LogEntry, LogLevel};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    if state.log_link_ask.is_none()
+        || state.text_entry_modal_open()
+        || state.log_filter_active
+        || state.typing_in_chat()
+    {
+        return false;
+    }
+    let read = match (key.code, key.modifiers) {
+        (KeyCode::Char('y'), KeyModifiers::NONE) => true,
+        (KeyCode::Char('n'), KeyModifiers::NONE) | (KeyCode::Esc, _) | (KeyCode::Enter, _) => false,
+        _ => return false,
+    };
+    if read && !state.log_link_ask.as_ref().is_some_and(|ask| ask.armed()) {
+        // Typed before the question could be read: it answers nothing.
+        return true;
+    }
+    let Some(ask) = state.log_link_ask.take() else {
+        return false;
+    };
+    let (level, message) = if read {
+        try_approve_log_link(state, &ask)
+    } else {
+        state
+            .log_links_refused
+            .push((ask.file.clone(), ask.target.clone()));
+        (
+            LogLevel::Info,
+            format!(
+                "{} stays blocked. Choose it in the log file list (/log files) to be asked again.",
+                ask.file
+            ),
+        )
+    };
     set_footer_hint(state, message.clone());
     state.push_log(LogEntry {
         timestamp: ahma_common::timestamp::local_now(),
         level,
         message,
     });
+    true
 }
 
 fn try_approve_log_link(
     state: &mut crate::state::AppState,
-    active_file: &str,
-    info: &crate::state::LogFileInfo,
+    ask: &crate::state::LogLinkAsk,
 ) -> (crate::state::LogLevel, String) {
     use crate::state::LogLevel;
     if state.workspace.is_empty() {
         return (
             LogLevel::Warn,
             format!(
-                "Could not approve {}: this TUI has no workspace to record it for.",
-                info.name
+                "Could not approve {}: this session has no workspace to record it for.",
+                ask.file
             ),
         );
     }
     let workspace = std::path::PathBuf::from(&state.workspace);
     match ahma_mcp::sandbox::approve_log_link(
         &workspace,
-        std::path::Path::new(&info.path),
-        info.symlink_target.as_deref().map(std::path::Path::new),
+        std::path::Path::new(&ask.path),
+        ask.target.as_deref().map(std::path::Path::new),
         "ahma tui",
-        &ahma_common::approver::ApproverSurface::Tui,
+        &ahma_common::approver::ApproverSurface::from(state.surface),
     ) {
         Ok((target, _newly)) => {
-            if let Some(pos) = state.log_files.iter().position(|f| f.name == active_file) {
-                state.log_files[pos].is_approved = true;
+            if let Some(file) = state.log_files.iter_mut().find(|f| f.name == ask.file) {
+                file.is_approved = true;
             }
-            if let Some(ref src_tx) = state.mcp_source_tx {
+            if state.active_log_file.as_deref() == Some(ask.file.as_str())
+                && let Some(ref src_tx) = state.mcp_source_tx
+            {
                 let _ = src_tx.try_send(crate::mcp_source::McpSourceCommand::SetActiveFile(Some(
-                    active_file.to_string(),
+                    ask.file.clone(),
                 )));
             }
             (
@@ -462,7 +524,7 @@ fn try_approve_log_link(
         }
         Err(why) => (
             LogLevel::Warn,
-            format!("Could not approve {}: {why}", info.name),
+            format!("Could not approve {}: {why}", ask.file),
         ),
     }
 }
@@ -530,7 +592,6 @@ fn handle_log_monitor_action(
         Action::Down if state.log_files_selected().is_some() => {
             move_log_files_selection(state, true)
         }
-        Action::ApproveSymlink => approve_symlink(state),
         _ => return false,
     }
     true
@@ -2579,6 +2640,7 @@ fn handle_overlay_key(key: crossterm::event::KeyEvent, state: &mut crate::state:
         Overlay::ScopeGrant => handle_scope_grant_key(key, state),
         Overlay::WebApproval => handle_web_approval_key(key, state),
         Overlay::LinkAsk => handle_link_ask_key(key, state),
+        Overlay::LogLink => handle_log_link_key(key, state),
         Overlay::Setup => handle_setup_key(key, state),
         Overlay::Settings => handle_settings_key(key, state),
         Overlay::Modal => {
@@ -4055,6 +4117,7 @@ fn handle_basic_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bo
             if !state.log_window_open {
                 state.log_window_open = true;
                 state.focus = crate::state::Focus::Log;
+                ask_about_blocked_log(state, false);
             } else if state.focus == crate::state::Focus::Log {
                 state.log_window_open = false;
                 state.focus = crate::state::Focus::Chat;
@@ -6506,6 +6569,16 @@ fn handle_event_log_files_updated(
     state: &mut crate::state::AppState,
 ) {
     state.log_files = files;
+    // A question about a log that is gone, or whose link now points somewhere
+    // else, is about nothing: take it back.
+    if let Some(ask) = &state.log_link_ask
+        && !state
+            .log_files
+            .iter()
+            .any(|f| ask.is_about(f) && !f.is_approved)
+    {
+        state.log_link_ask = None;
+    }
     if state.active_log_file.is_none() && !state.log_files.is_empty() {
         // Default to first file
         let first = state.log_files[0].name.clone();
@@ -13353,58 +13426,272 @@ mod tests {
         assert_eq!(state.settings_editor.selected_item, 2);
     }
 
-    /// `a` on a blocked log is the human's decision at the TUI (SPEC R9.2):
-    /// it records the target as a `log-target` grant straight away, with the
-    /// TUI as its surface — not through `logs_approve`, which only asks.
+    /// A workspace whose `.ahma/logs/app.log` is a link to a file outside it,
+    /// with that log on screen: the state, the home holding settings, the
+    /// workspace, the link and what it points at.
+    #[cfg(unix)]
+    struct BlockedLog {
+        state: AppState,
+        home: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        link: std::path::PathBuf,
+        target: std::path::PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl BlockedLog {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let workspace = dir.path().join("ws");
+            let logs = workspace.join(".ahma").join("logs");
+            let outside = dir.path().join("outside");
+            for d in [&home, &logs, &outside] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let target = outside.join("app.log");
+            std::fs::write(&target, "line").unwrap();
+            let link = logs.join("app.log");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.workspace = dunce::canonicalize(&workspace)
+                .unwrap()
+                .display()
+                .to_string();
+            state.log_files = vec![crate::state::LogFileInfo {
+                name: "app.log".into(),
+                path: link.display().to_string(),
+                size_bytes: 4,
+                modified: None,
+                is_symlink: true,
+                symlink_target: Some(target.display().to_string()),
+                is_approved: false,
+            }];
+            state.active_log_file = Some("app.log".into());
+            Self {
+                state,
+                home,
+                workspace,
+                link,
+                target,
+                _dir: dir,
+            }
+        }
+
+        /// Press `code` with the settings home pointed at this fixture's.
+        fn press(&mut self, code: crossterm::event::KeyCode) -> bool {
+            // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+            unsafe { std::env::set_var("AHMA_TEST_HOME", &self.home) };
+            let taken = super::handle_overlay_key(
+                crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
+                &mut self.state,
+            );
+            unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+            taken
+        }
+
+        /// Make the question on screen old enough for `y` to answer it.
+        fn let_the_question_be_read(&mut self) {
+            self.state.log_link_ask.as_mut().unwrap().shown_at =
+                std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+        }
+
+        fn saved_targets(&self) -> Vec<std::path::PathBuf> {
+            let settings = ahma_common::config::AhmaSettings::load_from(
+                &self.home.join(".ahma").join("settings.toml"),
+            );
+            let key = ahma_common::permissions::workspace_key(&self.workspace);
+            settings.log_targets.approved_targets(&key)
+        }
+    }
+
+    /// A blocked log is a question, answered with `y` like any other (SPEC
+    /// R9.2, R24.15.9): `y` is the human's decision at the TUI, so it records
+    /// the file the question named as a `log-target` grant straight away, with
+    /// the TUI as its surface, not through `logs_approve`, which only asks.
+    /// A `y` in the question's first moment was typed for something else.
     #[cfg(unix)]
     #[test]
-    fn pressing_a_on_a_blocked_log_records_it_as_the_humans_approval() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_blocked_log_is_a_question_and_y_saves_the_humans_yes() {
+        use crossterm::event::KeyCode;
         let _home = crate::HOME_SEAM_GUARD.lock();
-        let home = dir.path().join("home");
-        let workspace = dir.path().join("ws");
-        let logs = workspace.join(".ahma").join("logs");
-        let outside = dir.path().join("outside");
-        for d in [&home, &logs, &outside] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let target = outside.join("app.log");
-        std::fs::write(&target, "line").unwrap();
-        let link = logs.join("app.log");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
-        unsafe { std::env::set_var("AHMA_TEST_HOME", &home) };
+        let mut log = BlockedLog::new();
 
-        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
-        state.workspace = dunce::canonicalize(&workspace)
-            .unwrap()
-            .display()
-            .to_string();
-        state.log_files = vec![crate::state::LogFileInfo {
-            name: "app.log".into(),
-            path: link.display().to_string(),
-            size_bytes: 4,
-            modified: None,
-            is_symlink: true,
-            symlink_target: Some(target.display().to_string()),
-            is_approved: false,
-        }];
-        state.active_log_file = Some("app.log".into());
-
-        super::approve_symlink(&mut state);
-        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
-
-        assert!(state.log_files[0].is_approved);
-        let settings =
-            ahma_common::config::AhmaSettings::load_from(&home.join(".ahma").join("settings.toml"));
-        let key = ahma_common::permissions::workspace_key(&workspace);
+        super::ask_about_blocked_log(&mut log.state, true);
+        let ask = log.state.log_link_ask.clone().expect("it is asked");
+        assert_eq!(ask.file, "app.log");
         assert_eq!(
-            settings.log_targets.approved_targets(&key),
-            vec![dunce::canonicalize(&target).unwrap()]
+            ask.target.as_deref(),
+            Some(log.target.display().to_string().as_str())
+        );
+        assert_eq!(
+            log.state.top_overlay(),
+            Some(crate::state::Overlay::LogLink)
+        );
+
+        assert!(log.press(KeyCode::Char('y')), "the key is the question's");
+        assert!(
+            log.state.log_link_ask.is_some() && !log.state.log_files[0].is_approved,
+            "a yes before the question could be read answers nothing"
+        );
+        assert!(log.saved_targets().is_empty());
+
+        log.let_the_question_be_read();
+        assert!(log.press(KeyCode::Char('y')));
+        assert!(log.state.log_link_ask.is_none());
+        assert!(log.state.log_files[0].is_approved);
+        assert_eq!(
+            log.saved_targets(),
+            vec![dunce::canonicalize(&log.target).unwrap()]
+        );
+        let settings = ahma_common::config::AhmaSettings::load_from(
+            &log.home.join(".ahma").join("settings.toml"),
         );
         assert_eq!(
             settings.log_targets.approvals[0].surface.as_deref(),
             Some("tui")
         );
+    }
+
+    /// `n`, Enter and Esc leave it blocked, at once. A no is remembered: the
+    /// log is not asked about again until the human chooses it again.
+    #[cfg(unix)]
+    #[test]
+    fn no_leaves_a_blocked_log_blocked_until_it_is_chosen_again() {
+        use crossterm::event::KeyCode;
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+
+        for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
+            super::ask_about_blocked_log(&mut log.state, true);
+            assert!(
+                log.state.log_link_ask.is_some(),
+                "{code:?}: chosen, so asked"
+            );
+            assert!(log.press(code), "{code:?}");
+            assert!(log.state.log_link_ask.is_none(), "{code:?} answers");
+            assert!(
+                !log.state.log_files[0].is_approved,
+                "{code:?} must not read"
+            );
+            assert!(log.saved_targets().is_empty(), "{code:?} saves nothing");
+
+            super::ask_about_blocked_log(&mut log.state, false);
+            assert!(
+                log.state.log_link_ask.is_none(),
+                "{code:?}: a no is not asked again unprompted"
+            );
+        }
+    }
+
+    /// While a message is being written, `y` is its next letter (R24.10.4).
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_in_the_box_is_not_an_answer_to_the_log_question() {
+        use crossterm::event::KeyCode;
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+        super::ask_about_blocked_log(&mut log.state, true);
+        log.let_the_question_be_read();
+        log.state.focus = crate::state::Focus::Chat;
+        log.state.chat_input.insert_str("wh");
+
+        log.press(KeyCode::Char('y'));
+        assert!(log.state.log_link_ask.is_some(), "still asked");
+        assert!(!log.state.log_files[0].is_approved);
+        assert!(log.saved_targets().is_empty());
+        assert_eq!(log.state.chat_input_text(), "why");
+    }
+
+    /// A yes is for the file the question named. A link pointed somewhere else
+    /// after the question was raised is not read, and nothing is saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_yes_is_for_the_file_the_log_question_named() {
+        use crossterm::event::KeyCode;
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+        super::ask_about_blocked_log(&mut log.state, true);
+        log.let_the_question_be_read();
+
+        let other = log.target.with_file_name("secret.txt");
+        std::fs::write(&other, "secret").unwrap();
+        std::fs::remove_file(&log.link).unwrap();
+        std::os::unix::fs::symlink(&other, &log.link).unwrap();
+
+        assert!(log.press(KeyCode::Char('y')));
+        assert!(log.state.log_link_ask.is_none(), "the question is answered");
+        assert!(!log.state.log_files[0].is_approved);
+        assert!(log.saved_targets().is_empty());
+    }
+
+    /// A list of logs that no longer has the file as it was asked about takes
+    /// the question back: there is nothing left that a yes would be about.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_question_is_withdrawn_when_what_it_asked_about_changes() {
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+        super::ask_about_blocked_log(&mut log.state, true);
+
+        let same = log.state.log_files.clone();
+        super::handle_event_log_files_updated(same, &mut log.state);
+        assert!(
+            log.state.log_link_ask.is_some(),
+            "an unchanged list keeps it"
+        );
+
+        let mut moved = log.state.log_files.clone();
+        moved[0].symlink_target = Some("/somewhere/else.log".into());
+        super::handle_event_log_files_updated(moved, &mut log.state);
+        assert!(
+            log.state.log_link_ask.is_none(),
+            "a moved link withdraws it"
+        );
+
+        super::ask_about_blocked_log(&mut log.state, true);
+        super::handle_event_log_files_updated(Vec::new(), &mut log.state);
+        assert!(log.state.log_link_ask.is_none(), "a file that is gone too");
+    }
+
+    /// The question is raised by what the human does: choosing a blocked log in
+    /// the list, or opening the log pane on one. Never by the list arriving.
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_log_is_asked_about_when_the_human_shows_it() {
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+
+        let files = log.state.log_files.clone();
+        log.state.active_log_file = None;
+        super::handle_event_log_files_updated(files, &mut log.state);
+        assert_eq!(log.state.active_log_file.as_deref(), Some("app.log"));
+        assert!(
+            log.state.log_link_ask.is_none(),
+            "the first log is shown by itself, and that asks nothing"
+        );
+
+        super::run_nav_command("/log", &mut log.state);
+        assert!(log.state.log_window_open);
+        assert!(log.state.log_link_ask.is_some(), "opening the pane asks");
+
+        log.state.log_link_ask = None;
+        log.state.open_log_files_modal(1);
+        super::submit_log_switcher(&mut log.state);
+        assert!(log.state.log_link_ask.is_some(), "choosing it asks");
+    }
+
+    /// A yes here is saved to settings, so a session that may not save an
+    /// answer (a browser tab) is never asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_saves_no_answers_is_not_asked_about_a_log() {
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+        log.state.caps.persistent_answers = false;
+        super::ask_about_blocked_log(&mut log.state, true);
+        assert!(log.state.log_link_ask.is_none());
     }
 }

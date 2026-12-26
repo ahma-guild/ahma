@@ -418,10 +418,20 @@ tree. The view must be correct **at startup**, not only for events that happen a
       `/log filter [text]` shows only the lines that have the text, or every line when no text
       is given. They work from the box, with the pane open or not; a filter that is set opens
       the pane, since its effect is otherwise not seen. Each says what it did in a line under
-      the box. These are the pane's `w`, `l` and `/`. Its `a`, which approves reading a log
-      file through a link, has no command: that answer is a key pressed by a person at the
-      terminal (R9.2), and what replaces the letter is not decided. Until it is, the pane keeps
-      its letter keys.
+      the box. These are the pane's `w`, `l` and `/`. Its `a`, which approved reading a log
+      file through a link, is gone, and the pane has no key that approves. A log that is a
+      link to a file outside the scope is a question, "Read this log file?", over the panes
+      like every other (R24.10): it names the link and the file it points at, and says that
+      a yes is saved for this folder in `~/.ahma/settings.toml`. It is raised by what the
+      human does, choosing that log in the list or opening the pane on it, and never by the
+      list of logs arriving. Only `y` reads the file, and not in the question's first moment
+      (root R-PERM.3.5); `n`, Enter and Esc leave it blocked at once, and a no is not asked
+      again until the human chooses that log again. A yes is for the file the question
+      named: the link is resolved again at the answer, and a question whose log is gone or
+      whose link now points elsewhere is taken back. The answer is a key pressed by a person
+      at the terminal (root R9.2), so it has no command, and a session that may not save an
+      answer (a browser tab, root R-GUI.9) is not asked. In place of a blocked log the pane
+      says where to be asked.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run

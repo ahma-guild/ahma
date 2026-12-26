@@ -150,11 +150,13 @@ added later grants nothing until the server restarts.
    is recorded and the next call asks again. A target on the hard denylist (credential
    directories such as `~/.ssh`, `~/.ahma`, system directories) is refused before anyone is
    asked.
-3. In `ahma tui`, pressing `a` on a blocked log (the banner shows where the link points)
-   is the same decision made by you directly: it records the `log-target` grant at once,
-   with `tui` as its surface, provided the link still points at the file shown. A
-   sandboxed log monitor picks it up from the next session; `logs_list` shows it as
-   approved straight away.
+3. In `ahma tui`, choosing a blocked log in the log file list (`/log files`), or opening
+   the log pane on one, asks "Read this log file?" and shows where the link points.
+   `y` is the same decision made by you directly: it records the `log-target` grant at
+   once, with `tui` as its surface, provided the link still points at the file the
+   question named. `n`, Enter and Esc leave it blocked, and it is not asked about again
+   until you choose it again. A sandboxed log monitor picks a yes up from the next
+   session; `logs_list` shows it as approved straight away.
 4. Review and withdraw it like any other permission:
 
 ```bash

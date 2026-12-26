@@ -65,7 +65,6 @@ pub enum Action {
     OpenLogSwitcher,
     CloseLogSwitcher,
     SubmitLogSwitcher,
-    ApproveSymlink,
     Unknown,
 }
 
@@ -250,13 +249,6 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         label: "l",
         action: "switch log file (elsewhere: /log files)",
         footer: Some("files"),
-    },
-    KeyDoc {
-        scope: KeyScope::Log,
-        keys: &[(KeyCode::Char('a'), NONE)],
-        label: "a",
-        action: "approve a pending symlink",
-        footer: None,
     },
     KeyDoc {
         scope: KeyScope::Chat,
@@ -526,7 +518,6 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
         // Log monitor specific hotkeys
         (Char('w'), KM::NONE) if focus == Focus::Log => Action::ToggleWrap,
         (Char('l'), KM::NONE) if focus == Focus::Log => Action::OpenLogSwitcher,
-        (Char('a'), KM::NONE) if focus == Focus::Log => Action::ApproveSymlink,
 
         // Approval
         (Char('y'), KM::NONE) => Action::Approve,
@@ -1285,11 +1276,13 @@ mod tests {
         );
     }
 
+    /// The log pane has no key that approves (SPEC R24.15.9): a blocked log is
+    /// a question, answered with `y` as every other one is.
     #[test]
-    fn global_log_approve_symlink_a() {
+    fn the_log_pane_has_no_key_that_approves() {
         assert_eq!(
             map_key(kn(KeyCode::Char('a')), Focus::Log, &none_modal(), false),
-            Action::ApproveSymlink
+            Action::Unknown
         );
     }
 
