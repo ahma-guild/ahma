@@ -28,11 +28,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+pub mod browse;
 pub mod drift;
 pub mod edit;
 pub mod egress_guard;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DirEntryInfo {
     pub name: String,
     pub is_dir: bool,

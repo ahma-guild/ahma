@@ -33,6 +33,49 @@ fn bool_arg(args: &Map<String, Value>, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The absolute path `key` names, for a tool one of ahma's own surfaces calls
+/// (SPEC R26.7). A relative path is refused, not resolved: the worker's own
+/// directory is not the workspace the surface shows, so resolving it would
+/// read some other file of the same name.
+fn absolute_arg(args: &Map<String, Value>, key: &str) -> Result<PathBuf, McpError> {
+    let text = args
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| mcp_invalid_params(format!("'{key}' is required")))?;
+    let path = PathBuf::from(text);
+    if !path.is_absolute() {
+        return Err(mcp_invalid_params(format!(
+            "'{key}' must be an absolute path, got '{text}'"
+        )));
+    }
+    Ok(path)
+}
+
+/// Whether team policy forbids reading `path` (SPEC R-POLICY.4), which is
+/// already resolved.
+fn policy_forbids_read(path: &Path) -> bool {
+    use ahma_common::policy::{self, Action, DefaultAnswer, Facts, Resource};
+    matches!(
+        policy::decide(
+            &policy::Request::new(Action::Read, Resource::Path(path)),
+            &Facts::new(DefaultAnswer::Allow),
+        ),
+        policy::Decision::Deny { .. }
+    )
+}
+
+/// Leave out of `listing` every entry `forbidden` says may not be read: a
+/// panel does not name a file it would refuse to open.
+fn drop_forbidden(
+    listing: &mut ahma_harness_tools::browse::Listing,
+    forbidden: impl Fn(&Path) -> bool,
+) {
+    let folder = PathBuf::from(&listing.path);
+    listing
+        .entries
+        .retain(|entry| !forbidden(&folder.join(&entry.name)));
+}
+
 impl AhmaMcpService {
     /// Remember what `path` looks like now (after a read or a write).
     async fn stamp(&self, path: &Path) {
@@ -160,6 +203,68 @@ impl AhmaMcpService {
         let body = serde_json::to_string_pretty(&entries)
             .map_err(|e| mcp_internal(format!("Failed to serialize list_dir result: {e}")))?;
         Ok(text_result(body))
+    }
+
+    /// `files_list`: a folder, or files found by name, for a panel a person
+    /// looks at (SPEC R26.7). What team policy forbids reading is refused as
+    /// a folder and left out as an entry.
+    pub async fn handle_files_list(
+        &self,
+        args: Map<String, Value>,
+    ) -> Result<CallToolResult, McpError> {
+        use ahma_harness_tools::browse;
+        let path = absolute_arg(&args, "path")?;
+        let root = absolute_arg(&args, "root")?;
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        self.ensure_policy_allows(ahma_common::policy::Action::Read, &path)?;
+        let scopes = self.adapter.sandbox().scopes().to_vec();
+        // The walk is a synchronous third-party API (`ignore`): keep it off
+        // the async workers.
+        let mut listing = tokio::task::spawn_blocking(move || match query {
+            Some(query) => browse::find_files(&scopes, &root, &path, &query),
+            None => browse::list_folder(&scopes, &root, &path),
+        })
+        .await
+        .map_err(|e| mcp_internal(e.to_string()))?
+        .map_err(|e| mcp_internal(e.to_string()))?;
+        // The canonical path without Windows' `\\?\` prefix: the form a person
+        // reads, a surface compares with its root, and policy is asked about.
+        listing.path = dunce::simplified(Path::new(&listing.path))
+            .display()
+            .to_string();
+        drop_forbidden(&mut listing, policy_forbids_read);
+
+        let body = serde_json::to_string(&listing)
+            .map_err(|e| mcp_internal(format!("Failed to serialize files_list result: {e}")))?;
+        Ok(text_result(body))
+    }
+
+    /// `files_read`: one whole text file, for a panel a person looks at
+    /// (SPEC R26.7). Unlike `read_file` it leaves no read stamp: a person
+    /// opening a file has shown the model nothing, so the model may still not
+    /// edit it unseen (SPEC R26.1).
+    pub async fn handle_files_read(
+        &self,
+        args: Map<String, Value>,
+    ) -> Result<CallToolResult, McpError> {
+        let path = absolute_arg(&args, "path")?;
+        let root = absolute_arg(&args, "root")?;
+
+        self.ensure_policy_allows(ahma_common::policy::Action::Read, &path)?;
+        let scopes = self.adapter.sandbox().scopes().to_vec();
+        // Whether the file is shown is decided by the same synchronous walk
+        // as a listing, so the read rides on the blocking pool with it.
+        let text = tokio::task::spawn_blocking(move || {
+            ahma_harness_tools::browse::read_document(&scopes, &root, &path)
+        })
+        .await
+        .map_err(|e| mcp_internal(e.to_string()))?
+        .map_err(|e| mcp_internal(e.to_string()))?;
+        Ok(text_result(text))
     }
 
     pub async fn handle_file_search(
@@ -836,6 +941,42 @@ pub fn list_dir_schema() -> Arc<Map<String, Value>> {
         schema::string_property("Directory path. Defaults to current scope root."),
     );
     schema::object_input_schema(props, &[])
+}
+
+pub fn files_list_schema() -> Arc<Map<String, Value>> {
+    let mut props = Map::new();
+    props.insert(
+        "path".to_string(),
+        schema::string_property("Absolute path of the folder to list, or to search below."),
+    );
+    props.insert(
+        "root".to_string(),
+        schema::string_property(
+            "Absolute path of the folder the panel is rooted at. `path` must be it, or inside it once links are followed, and nothing below it that is hidden or left out by .gitignore is shown.",
+        ),
+    );
+    props.insert(
+        "query".to_string(),
+        schema::string_property(
+            "Find files below `path` whose path has every word of this, whatever the case, in place of listing one level.",
+        ),
+    );
+    schema::object_input_schema(props, &["path", "root"])
+}
+
+pub fn files_read_schema() -> Arc<Map<String, Value>> {
+    let mut props = Map::new();
+    props.insert(
+        "path".to_string(),
+        schema::string_property("Absolute path of the file."),
+    );
+    props.insert(
+        "root".to_string(),
+        schema::string_property(
+            "Absolute path of the folder the panel is rooted at. `path` must be it, or inside it once links are followed, and nothing below it that is hidden or left out by .gitignore is shown.",
+        ),
+    );
+    schema::object_input_schema(props, &["path", "root"])
 }
 
 pub fn file_search_schema() -> Arc<Map<String, Value>> {

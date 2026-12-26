@@ -179,7 +179,11 @@ async fn test_no_ahma_fallback_to_builtin_tools() -> anyhow::Result<()> {
     let tools = tools_result.tools;
 
     // Verify only built-in tools are present
-    let builtins = ahma_mcp::builtin_tool::BuiltinTool::ALL.len();
+    // The tools for ahma's own surfaces are offered to no client (SPEC R26.7).
+    let builtins = ahma_mcp::builtin_tool::BuiltinTool::ALL
+        .iter()
+        .filter(|tool| !tool.is_for_surfaces_only())
+        .count();
     assert_eq!(
         tools.len(),
         builtins,

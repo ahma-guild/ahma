@@ -71,6 +71,8 @@ builtin_tools! {
     LogMonitor => "log_monitor",
     AhmaHelp => "ahma_help",
     AhmaCommand => "ahma_command",
+    FilesList => "files_list",
+    FilesRead => "files_read",
 }
 
 impl BuiltinTool {
@@ -120,8 +122,29 @@ impl BuiltinTool {
             | BuiltinTool::ApplyPatch
             | BuiltinTool::Agent
             | BuiltinTool::LogMonitor
-            | BuiltinTool::AhmaCommand => false,
+            | BuiltinTool::AhmaCommand
+            | BuiltinTool::FilesList
+            | BuiltinTool::FilesRead => false,
         }
+    }
+
+    /// Whether this tool is for ahma's own surfaces and is offered to no
+    /// model (SPEC R26.7).
+    ///
+    /// The Files panel of `ahma web`, `ahma desktop` and `ahma tui` shows a
+    /// person a folder or a document, and reads it through the session's
+    /// worker by calling these by name. `tools/list` leaves them out for every
+    /// client, and ahma's own agent loop is not given them: a model already
+    /// has `list_dir`, `file_search` and `read_file`, and every schema it is
+    /// offered is read again on every turn. A model that calls one by name
+    /// anyway gets nothing those three would not give it, and less: these are
+    /// capped, skip hidden files and check team policy on every path.
+    ///
+    /// Their results are also not where a finished operation is delivered
+    /// (SPEC R2.7.5): that text is for the model, and a panel would both
+    /// swallow it and fail to parse what it asked for.
+    pub const fn is_for_surfaces_only(self) -> bool {
+        matches!(self, BuiltinTool::FilesList | BuiltinTool::FilesRead)
     }
 
     /// Whether ahma's own agent loop is denied this tool.
@@ -164,7 +187,9 @@ impl BuiltinTool {
             | BuiltinTool::Agent
             | BuiltinTool::LogMonitor
             | BuiltinTool::AhmaHelp
-            | BuiltinTool::AhmaCommand => false,
+            | BuiltinTool::AhmaCommand
+            | BuiltinTool::FilesList
+            | BuiltinTool::FilesRead => false,
         }
     }
 
@@ -197,7 +222,9 @@ impl BuiltinTool {
             | BuiltinTool::Agent
             | BuiltinTool::TodoWrite
             | BuiltinTool::LogMonitor
-            | BuiltinTool::AhmaCommand => false,
+            | BuiltinTool::AhmaCommand
+            | BuiltinTool::FilesList
+            | BuiltinTool::FilesRead => false,
         }
     }
 
@@ -251,7 +278,9 @@ impl BuiltinTool {
             | BuiltinTool::Agent
             | BuiltinTool::TodoWrite
             | BuiltinTool::LogMonitor
-            | BuiltinTool::AhmaHelp => false,
+            | BuiltinTool::AhmaHelp
+            | BuiltinTool::FilesList
+            | BuiltinTool::FilesRead => false,
         }
     }
 }
@@ -314,7 +343,9 @@ impl BuiltinTool {
             | BuiltinTool::ListDir
             | BuiltinTool::FileSearch
             | BuiltinTool::GrepSearch
-            | BuiltinTool::AhmaHelp => ToolHints::new(true, false, true, false),
+            | BuiltinTool::AhmaHelp
+            | BuiltinTool::FilesList
+            | BuiltinTool::FilesRead => ToolHints::new(true, false, true, false),
             // Change ahma's own state, only after a human said yes (the grant
             // tools), or only its checklist (`todo_write`).
             BuiltinTool::TodoWrite
@@ -397,6 +428,8 @@ impl BuiltinTool {
             | BuiltinTool::AhmaHelp
             | BuiltinTool::AhmaCommand => Some("sandbox"),
             BuiltinTool::Agent => Some("agent"),
+            // Never offered to a model, small or large (`is_for_surfaces_only`).
+            BuiltinTool::FilesList | BuiltinTool::FilesRead => Some("surface"),
         }
     }
 }
@@ -413,7 +446,7 @@ mod tests {
         // (read_only, destructive, idempotent, open_world)
         let expected = |t: BuiltinTool| match t {
             Await | Status | LogsList | LogsRead | LogsSearch | ReadFile | ListDir | FileSearch
-            | GrepSearch | AhmaHelp => (true, false, true, false),
+            | GrepSearch | AhmaHelp | FilesList | FilesRead => (true, false, true, false),
             TodoWrite | SandboxGrant | NetworkGrant | LogsApprove => (false, false, true, false),
             FetchWebpage => (false, false, true, true),
             LogMonitor => (false, false, false, true),
@@ -501,6 +534,28 @@ mod tests {
             BuiltinTool::ReadFile,
         ] {
             assert!(!tool.crosses_sandbox_boundary(), "{}", tool.name());
+        }
+    }
+
+    /// SPEC R26.7: the tools a panel calls for a person are exactly these two,
+    /// and neither can change anything or reach outside the sandbox.
+    #[test]
+    fn the_surface_tools_only_read() {
+        let surface: Vec<_> = BuiltinTool::ALL
+            .iter()
+            .filter(|t| t.is_for_surfaces_only())
+            .map(|t| t.name())
+            .collect();
+        assert_eq!(surface, ["files_list", "files_read"]);
+        for tool in BuiltinTool::ALL.iter().filter(|t| t.is_for_surfaces_only()) {
+            assert!(!tool.is_mutating(), "{}", tool.name());
+            assert!(!tool.crosses_sandbox_boundary(), "{}", tool.name());
+            assert!(
+                !tool.is_sandbox_exempt(),
+                "{} waits for the scope",
+                tool.name()
+            );
+            assert!(tool.hints().read_only, "{}", tool.name());
         }
     }
 

@@ -481,9 +481,14 @@ impl AhmaMcpService {
 
     /// Construct the builtin `Tool` values. Only called once per service, via
     /// the [`Self::builtin_tools`] cache.
+    ///
+    /// The tools for ahma's own surfaces are left out here, at the one place
+    /// every offered list is made from (SPEC R26.7): `tools/list` for any
+    /// client and the agent loop's own toolset both start from this.
     fn build_builtin_tools(&self) -> Vec<Tool> {
         BuiltinTool::ALL
             .iter()
+            .filter(|tool| !tool.is_for_surfaces_only())
             .map(|tool| self.build_builtin_tool(*tool))
             .collect()
     }
@@ -550,6 +555,14 @@ impl AhmaMcpService {
             BuiltinTool::ListDir => (
                 "List entries in a scoped directory with basic metadata.",
                 handlers::harness_tools::list_dir_schema(),
+            ),
+            BuiltinTool::FilesList => (
+                "For ahma's own Files panel, not offered to models: one folder as a person browsing sees it (what .gitignore leaves out and hidden entries are not listed, folders first, at most 2000 entries), or with `query` the files below it found by name (at most 50). JSON: {path, entries: [{name, is_dir, size_bytes}], truncated}.",
+                handlers::harness_tools::files_list_schema(),
+            ),
+            BuiltinTool::FilesRead => (
+                "For ahma's own Files panel, not offered to models: the whole text of one file exactly as it is on disk, up to 1 MiB. A larger file, a binary file, a folder, and a file a listing would not show (hidden, or left out by .gitignore) are refused.",
+                handlers::harness_tools::files_read_schema(),
             ),
             BuiltinTool::FileSearch => (
                 "Find files by glob pattern (e.g. `**/*.rs`), most recently modified first. Respects .gitignore and skips hidden files, like ripgrep.",
@@ -1724,11 +1737,21 @@ impl ServerHandler for AhmaMcpService {
         );
         let span = tracing::info_span!("call_tool", tool = &*params.name);
         async move {
-            let is_guard_active = self
-                .harness_guard
-                .try_lock()
-                .map(|g| g.enabled)
-                .unwrap_or(false);
+            // A call one of ahma's own surfaces makes for a person is not a
+            // model's (SPEC R26.7). The harness guard does not heal it or
+            // count it: a person who opens the same unreadable file three
+            // times is not in a loop, and their successful read must not
+            // clear the count of a model that is. Nor is its result where the
+            // model is told what finished: the text would be lost to the
+            // model and would break what the panel parses.
+            let for_a_person = BuiltinTool::from_name(params.name.as_ref())
+                .is_some_and(BuiltinTool::is_for_surfaces_only);
+            let is_guard_active = !for_a_person
+                && self
+                    .harness_guard
+                    .try_lock()
+                    .map(|g| g.enabled)
+                    .unwrap_or(false);
 
             let mut tool_name = params.name;
             let mut tool_args = params.arguments;
@@ -1775,7 +1798,11 @@ impl ServerHandler for AhmaMcpService {
             let result = self
                 .dispatch_tool_call(tool_name.as_ref(), run_params, context)
                 .await;
-            let result = self.deliver_finished_operations(result).await;
+            let result = if for_a_person {
+                result
+            } else {
+                self.deliver_finished_operations(result).await
+            };
 
             if is_guard_active {
                 self.record_result_in_loop_detector(
@@ -1924,6 +1951,14 @@ impl AhmaMcpService {
             }
             BuiltinTool::ListDir => {
                 self.handle_list_dir(run_params.arguments.unwrap_or_default())
+                    .await
+            }
+            BuiltinTool::FilesList => {
+                self.handle_files_list(run_params.arguments.unwrap_or_default())
+                    .await
+            }
+            BuiltinTool::FilesRead => {
+                self.handle_files_read(run_params.arguments.unwrap_or_default())
                     .await
             }
             BuiltinTool::FileSearch => {
@@ -2638,7 +2673,11 @@ impl AhmaMcpService {
         // builtin's JSON schema just to list them, and cannot disagree with
         // what `builtin_tools()` constructs — both are driven by the same
         // `BuiltinTool::ALL`.
-        let mut names: Vec<String> = BuiltinTool::names().map(str::to_string).collect();
+        let mut names: Vec<String> = BuiltinTool::ALL
+            .iter()
+            .filter(|tool| !tool.is_for_surfaces_only())
+            .map(|tool| tool.name().to_string())
+            .collect();
 
         let configs_lock = self.configs.read();
         for config in configs_lock.values() {
@@ -3603,13 +3642,18 @@ mod tests {
     async fn every_builtin_is_advertised_once_and_titled_with_its_name() {
         let service = make_service().await;
         let advertised: Vec<Tool> = service.builtin_tools();
+        // All but the tools for ahma's own surfaces (SPEC R26.7).
+        let offered: Vec<&BuiltinTool> = BuiltinTool::ALL
+            .iter()
+            .filter(|tool| !tool.is_for_surfaces_only())
+            .collect();
 
         assert_eq!(
             advertised.len(),
-            BuiltinTool::ALL.len(),
-            "one advertised tool per variant"
+            offered.len(),
+            "one advertised tool per offered variant"
         );
-        for (tool, builtin) in advertised.iter().zip(BuiltinTool::ALL) {
+        for (tool, builtin) in advertised.iter().zip(offered) {
             assert_eq!(
                 &*tool.name,
                 builtin.name(),

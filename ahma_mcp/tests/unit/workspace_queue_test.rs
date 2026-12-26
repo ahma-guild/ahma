@@ -62,6 +62,16 @@ fn echo_cmd(word: &str) -> String {
     }
 }
 
+/// A command slow enough to come back as an operation id, that prints `word`
+/// when it ends.
+fn echo_after_sleep(word: &str) -> String {
+    if cfg!(windows) {
+        format!("Start-Sleep -Seconds 2; Write-Output {word}")
+    } else {
+        format!("sleep 2; echo {word}")
+    }
+}
+
 /// The operation id in an `AHMA ID: <id>` answer.
 fn op_id(text: &str) -> String {
     text.split("AHMA ID: ")
@@ -181,12 +191,7 @@ async fn an_uncollected_result_is_delivered_with_the_next_call() -> Result<()> {
     let wd = temp.path().join("ws");
 
     let marker = "piggybacked-result";
-    let command = if cfg!(windows) {
-        format!("Start-Sleep -Seconds 2; Write-Output {marker}")
-    } else {
-        format!("sleep 2; echo {marker}")
-    };
-    let started = run(&mcp, &command, &wd).await?;
+    let started = run(&mcp, &echo_after_sleep(marker), &wd).await?;
     let id = op_id(&started);
     // Let it finish without awaiting it through the tool.
     mcp.service.operation_monitor.wait_for_operation(&id).await;
@@ -202,6 +207,51 @@ async fn an_uncollected_result_is_delivered_with_the_next_call() -> Result<()> {
     assert!(
         !after.contains("Finished since your last call"),
         "a result is delivered once, got: {after}"
+    );
+
+    let _ = mcp.client.cancel().await;
+    Ok(())
+}
+
+/// R26.7: a result is delivered to the model, not to a panel. A read one of
+/// ahma's own surfaces makes for a person comes back as the file alone, and
+/// the model's next call still carries what finished.
+#[tokio::test]
+async fn a_panels_read_does_not_take_what_finished_from_the_model() -> Result<()> {
+    init_test_logging();
+    let (mcp, temp) = server().await?;
+    let wd = dunce::canonicalize(temp.path().join("ws"))?;
+    tokio::fs::write(wd.join("note.md"), "# Note\n").await?;
+
+    let marker = "kept-for-the-model";
+    let started = run(&mcp, &echo_after_sleep(marker), &wd).await?;
+    let id = op_id(&started);
+    mcp.service.operation_monitor.wait_for_operation(&id).await;
+
+    let read = call(
+        &mcp,
+        "files_read",
+        json!({ "path": wd.join("note.md").to_string_lossy(), "root": wd.to_string_lossy() }),
+    )
+    .await?;
+    assert_eq!(result_text(&read), "# Note\n", "the file and nothing else");
+
+    let listed = result_text(
+        &call(
+            &mcp,
+            "files_list",
+            json!({ "path": wd.to_string_lossy(), "root": wd.to_string_lossy() }),
+        )
+        .await?,
+    );
+    let listing: Value = serde_json::from_str(&listed)
+        .unwrap_or_else(|e| panic!("a listing must parse as JSON ({e}): {listed}"));
+    assert!(listing["entries"].is_array(), "{listing}");
+
+    let next = result_text(&call(&mcp, "status", json!({})).await?);
+    assert!(
+        next.contains("Finished since your last call") && next.contains(marker),
+        "the model's next call still carries the result, got: {next}"
     );
 
     let _ = mcp.client.cancel().await;
