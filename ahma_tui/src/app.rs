@@ -383,9 +383,10 @@ fn submit_log_switcher(state: &mut crate::state::AppState) {
 /// Raised by what the human does (choosing the log in the list, opening the
 /// pane on it), never by the list of logs arriving: `chosen` says the human
 /// picked this file just now, which asks again after an earlier no. A session
-/// that may not save an answer is not asked, because a yes here is saved.
+/// that may not save an answer is not asked, because a yes here is saved; nor
+/// is one whose surface does not draw the question (SPEC R-UI.4).
 pub(crate) fn ask_about_blocked_log(state: &mut crate::state::AppState, chosen: bool) {
-    if !state.caps.persistent_answers || state.log_link_ask.is_some() {
+    if !state.caps.asks_in_terminal_views() || state.log_link_ask.is_some() {
         return;
     }
     let Some(info) = state
@@ -809,7 +810,7 @@ pub(crate) fn chat_with(
 /// wizard says in the conversation where one is configured, and the caller
 /// refuses what was asked. The terminal's own paths start the wizard instead.
 fn has_no_model_and_cannot_set_one(state: &mut crate::state::AppState) -> bool {
-    if state.llm_selection.is_some() || state.caps.persistent_answers {
+    if state.llm_selection.is_some() || state.caps.asks_in_terminal_views() {
         return false;
     }
     push_assistant_message(
@@ -2889,6 +2890,17 @@ fn handle_approval_key(
             state.withdraw_always_offer();
             false
         }
+    }
+}
+
+/// What a session is asked and shown when it starts: whether to trust a new
+/// folder, and the tour on the very first run. Both write to the user's
+/// files and both are drawn only by the terminal, so only a surface that
+/// may save answers (SPEC R-GUI.9) and draws these (SPEC R-UI.4) gets them.
+pub(crate) fn greet_a_new_session(state: &mut crate::state::AppState) {
+    if state.caps.asks_in_terminal_views() {
+        offer_folder_trust(state);
+        maybe_show_intro_on_first_run(state);
     }
 }
 
@@ -8960,6 +8972,7 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
+            terminal_views: false,
             commands: crate::state::CommandPolicy::Only {
                 allow: RULES,
                 refused: REFUSED,
@@ -12492,6 +12505,70 @@ mod tests {
         assert_eq!(state.turn_retries, 0);
     }
 
+    /// What a surface can draw is a capability of its own, apart from what
+    /// it may save (SPEC R-UI.4). A session that saves answers but draws
+    /// none of the terminal's own views is never asked the folder-trust
+    /// question, never shown the first-run tour, and never opened onto the
+    /// model wizard: each would wait behind a screen that shows nothing. The
+    /// terminal, which has both, is asked as before.
+    #[test]
+    fn a_session_is_never_put_in_a_state_its_surface_cannot_draw() {
+        use crate::state::{AppState, Capabilities, ModalState};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let in_the_project = |caps: Capabilities| {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.workspace = dunce::canonicalize(&project)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            state.caps = caps;
+            state
+        };
+
+        let mut saves_but_cannot_draw = Capabilities::terminal();
+        saves_but_cannot_draw.terminal_views = false;
+        assert!(saves_but_cannot_draw.persistent_answers);
+        let mut state = in_the_project(saves_but_cannot_draw);
+        super::greet_a_new_session(&mut state);
+        assert!(state.trust_prompt.is_none(), "no trust question");
+        assert!(matches!(state.modal, ModalState::None), "no tour");
+        assert!(
+            !home.path().join(".ahma").join("intro-shown").exists(),
+            "and the tour is not marked as shown"
+        );
+        state.llm_selection = None;
+        assert!(
+            super::has_no_model_and_cannot_set_one(&mut state),
+            "it is told where a model is configured"
+        );
+        assert!(matches!(state.modal, ModalState::None), "no model wizard");
+
+        // Drawing without saving is not enough either: each of these saves.
+        let mut draws_but_cannot_save = Capabilities::terminal();
+        draws_but_cannot_save.persistent_answers = false;
+        let mut state = in_the_project(draws_but_cannot_save);
+        super::greet_a_new_session(&mut state);
+        assert!(state.trust_prompt.is_none());
+        assert!(matches!(state.modal, ModalState::None));
+
+        // The terminal is asked, and shown the tour once.
+        let mut state = in_the_project(Capabilities::terminal());
+        super::greet_a_new_session(&mut state);
+        assert!(state.trust_prompt.is_some(), "a new folder is asked about");
+        assert!(matches!(state.modal, ModalState::Intro { .. }));
+        state.llm_selection = None;
+        assert!(!super::has_no_model_and_cannot_set_one(&mut state));
+
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
     /// The trust question: Enter/Esc/`n` never trust; only `y` does, and it
     /// persists so the next start does not ask again (SPEC R-PERM.1.3).
     #[test]
@@ -14735,6 +14812,20 @@ mod tests {
         let _home = crate::HOME_SEAM_GUARD.lock();
         let mut log = BlockedLog::new();
         log.state.caps.persistent_answers = false;
+        super::ask_about_blocked_log(&mut log.state, true);
+        assert!(log.state.log_link_ask.is_none());
+    }
+
+    /// Nor is a session that may save but cannot draw the question (SPEC
+    /// R-UI.4): it would wait unanswered behind a screen that does not show
+    /// it.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_that_cannot_draw_the_question_is_not_asked_about_a_log() {
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut log = BlockedLog::new();
+        log.state.caps.terminal_views = false;
+        assert!(log.state.caps.persistent_answers);
         super::ask_about_blocked_log(&mut log.state, true);
         assert!(log.state.log_link_ask.is_none());
     }

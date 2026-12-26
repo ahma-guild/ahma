@@ -525,7 +525,12 @@ takes is a seam, and these rules keep it.
 - **R-UI.4 — Capabilities say what a session may do.** `Capabilities` are enforced where text is parsed
   (`submit_text`, `dispatch_nav_command`), not by what a surface offers: a `!` or a `/setup` typed into
   chat reaches the same parser. The terminal has every capability; a restricted session has the commands
-  it is named for and no more, so a command added later is refused until it is opened.
+  it is named for and no more, so a command added later is refused until it is opened. What a surface
+  can draw is a capability of its own (`terminal_views`), apart from what it may save
+  (`persistent_answers`): the folder-trust question, the first-run tour, a blocked log's question and the
+  model wizard are drawn only by the terminal, and each saves its answer, so a session gets them only
+  when its surface has both (`Capabilities::asks_in_terminal_views`). A session is never put in a state
+  its surface cannot show.
 - **R-UI.5 — Attendance.** A session subscribes to the hub only while a human is attached and leaves when
   they are not (root R-PERM.3.6, R-GUI.8); `Session::set_attended` is the one place that happens.
 - **R-UI.7 — One command table.** Every slash command a surface advertises is one row of
