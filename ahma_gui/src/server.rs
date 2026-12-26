@@ -133,30 +133,6 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// The one place a request's body becomes a typed request (`ahma_gui/SPEC.md`,
-/// Routes). Whatever a page sends is untrusted until it has passed here:
-///
-/// - it is at most [`MAX_BODY`] long. The router refuses a longer one before a
-///   handler runs; the length is checked again here so the rule is stated
-///   beside the parse and holds for a caller the router's layer does not cover;
-/// - it parses as `T`, whose type refuses a field it does not name
-///   (`deny_unknown_fields`), so nothing a page adds is carried along;
-/// - a body that does not is answered, never unwrapped: `shape` is the
-///   sentence the page is given for it.
-///
-/// Every route that reads a body calls this, and nothing else in this file
-/// parses one (pinned by `one_function_parses_a_request_body`).
-fn parse_body<T: DeserializeOwned>(body: &[u8], shape: &str) -> Result<T, Response> {
-    if body.len() > MAX_BODY {
-        return Err(error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            "That is more than this page ever sends.",
-        ));
-    }
-    serde_json::from_slice(body).map_err(|_| error(StatusCode::BAD_REQUEST, "bad_request", shape))
-}
-
 fn busy() -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -175,6 +151,36 @@ fn json<T: Serialize>(body: &T) -> Response {
             "ahma could not write its answer.",
         ),
     }
+}
+
+/// The one place a request's body becomes a typed request (`ahma_gui/SPEC.md`,
+/// Routes). Whatever a page sends is untrusted until it has passed here:
+///
+/// - it is at most [`MAX_BODY`] long. The router refuses a longer one before a
+///   handler runs; the length is checked again here so the rule is stated
+///   beside the parse and holds for a caller the router's layer does not cover;
+/// - it parses as `T`, whose type refuses a field it does not name
+///   (`deny_unknown_fields`), so nothing a page adds is carried along;
+/// - a body that does not is answered, never unwrapped: `shape` is the
+///   sentence the page is given for it.
+///
+/// Every route that reads a body calls this, and nothing else in this file
+/// parses one (pinned by `one_function_parses_a_request_body`).
+///
+/// A new helper goes above this function, not directly below it. The code
+/// scanner's finding on the parse (`rust/unsafe-deserialization`, dismissed
+/// with these checks as the written reason) is identified by that line and
+/// the few characters after it, so a function put straight after this one
+/// raises the same finding again under a new number.
+fn parse_body<T: DeserializeOwned>(body: &[u8], shape: &str) -> Result<T, Response> {
+    if body.len() > MAX_BODY {
+        return Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "That is more than this page ever sends.",
+        ));
+    }
+    serde_json::from_slice(body).map_err(|_| error(StatusCode::BAD_REQUEST, "bad_request", shape))
 }
 
 fn intent_error(e: IntentError) -> Response {
