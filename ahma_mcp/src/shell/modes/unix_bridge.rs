@@ -38,8 +38,6 @@ pub async fn run_unix_bridge_mode(config: AppConfig) -> Result<()> {
 
     let server_args = super::build_stdio_server_args(&config, "--tools", false);
 
-    let enable_colored_output = true;
-
     match (&explicit_fallback_scope, config.use_scratch_dir) {
         (Some(scope), false) => tracing::info!(
             "Unix socket bridge mode - explicit fallback sandbox scope: {}",
@@ -74,7 +72,7 @@ pub async fn run_unix_bridge_mode(config: AppConfig) -> Result<()> {
         bind_addr,
         server_command,
         server_args,
-        enable_colored_output,
+        enable_colored_output: config.echo_frames,
         default_sandbox_scope: explicit_fallback_scope,
         worker_resolves_empty_roots: config.container_root.is_some(),
         handshake_timeout_secs: config.handshake_timeout_secs,

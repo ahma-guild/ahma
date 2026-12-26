@@ -227,6 +227,8 @@ pub struct AppConfig {
     pub http_port: u16,
     /// Disable HTTP/3 QUIC (AHMA_DISABLE_QUIC=1).
     pub no_quic: bool,
+    /// Write every MCP message to standard error (`--echo-frames`, SPEC R-LOG.12).
+    pub echo_frames: bool,
     /// Require HTTP/2+ only (AHMA_DISABLE_HTTP1_1=1).
     pub disable_http1_1: bool,
     /// Handshake timeout for HTTP mode in seconds (AHMA_HANDSHAKE_TIMEOUT, default 45).
@@ -346,6 +348,7 @@ impl Default for AppConfig {
             http_host: "127.0.0.1".to_string(),
             http_port: 3000,
             no_quic: false,
+            echo_frames: false,
             disable_http1_1: false,
             handshake_timeout_secs: 45,
             unix_socket_path: String::new(),
@@ -2601,6 +2604,10 @@ pub struct HttpArgs {
     /// Port to bind the HTTP server on.
     #[arg(long, default_value_t = 3000)]
     pub port: u16,
+
+    /// Write every MCP message, in both directions, to the server's standard error, for debugging a client or a tool. Off by default, because the messages hold prompts, file contents and command output, and whatever collects this server's output (a journal, a container log) would keep them. Values that look like secrets are removed first; everything else is written in full.
+    #[arg(long = "echo-frames")]
+    pub echo_frames: bool,
 }
 
 /// Arguments for `ahma serve stdio`.
@@ -2625,6 +2632,10 @@ pub struct UnixArgs {
     /// (`AHMA_UNIX_SOCKET` is retired and ignored, R-CFG1.2.)
     #[arg(long = "socket-path")]
     pub socket_path: Option<String>,
+
+    /// Write every MCP message, in both directions, to the server's standard error, for debugging a client or a tool. Off by default, because the messages hold prompts, file contents and command output, and whatever collects this server's output (a journal, a container log) would keep them. Values that look like secrets are removed first; everything else is written in full.
+    #[arg(long = "echo-frames")]
+    pub echo_frames: bool,
 }
 
 // ── run ──────────────────────────────────────────────────────────────────────
@@ -3137,6 +3148,7 @@ fn unix_socket_path_from_cli(cli: &Cli, s: &ahma_common::config::AhmaSettings) -
 struct ServeFields {
     http_host: String,
     http_port: u16,
+    echo_frames: bool,
 }
 
 fn extract_serve_fields(cmd: &Subcommands) -> ServeFields {
@@ -3150,14 +3162,21 @@ fn extract_serve_fields(cmd: &Subcommands) -> ServeFields {
             Some(ServeTransport::Unix(_)) => ("127.0.0.1".to_string(), 3000u16),
             None => ("127.0.0.1".to_string(), 3000u16),
         };
+        let echo_frames = match &s.transport {
+            Some(ServeTransport::Http(h)) => h.echo_frames,
+            Some(ServeTransport::Unix(u)) => u.echo_frames,
+            Some(ServeTransport::Stdio(_)) | None => false,
+        };
         ServeFields {
             http_host: host,
             http_port: port,
+            echo_frames,
         }
     } else {
         ServeFields {
             http_host: "127.0.0.1".to_string(),
             http_port: 3000u16,
+            echo_frames: false,
         }
     }
 }
@@ -3992,6 +4011,7 @@ pub fn build_app_config_with_settings(
         session_grants: vec![],
         http_host: serve.http_host,
         http_port: serve.http_port,
+        echo_frames: serve.echo_frames,
         no_quic: http.no_quic,
         disable_http1_1: http.disable_http1_1,
         handshake_timeout_secs: http.handshake_timeout_secs,
@@ -5620,6 +5640,22 @@ mod tests {
         let fields = extract_serve_fields(&cmd);
         assert_eq!(fields.http_host, "0.0.0.0");
         assert_eq!(fields.http_port, 9999);
+    }
+
+    /// Root SPEC R-LOG.12: messages are echoed only when asked for.
+    #[test]
+    fn frames_are_echoed_only_by_a_server_told_to() {
+        for (args, echoed) in [
+            (vec!["ahma", "serve", "http"], false),
+            (vec!["ahma", "serve", "unix"], false),
+            (vec!["ahma", "serve"], false),
+            (vec!["ahma", "serve", "stdio"], false),
+            (vec!["ahma", "serve", "http", "--echo-frames"], true),
+            (vec!["ahma", "serve", "unix", "--echo-frames"], true),
+        ] {
+            let fields = extract_serve_fields(&Cli::parse_from(&args).command);
+            assert_eq!(fields.echo_frames, echoed, "{args:?}");
+        }
     }
 
     #[test]

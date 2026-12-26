@@ -1166,6 +1166,7 @@ mod tests {
             require_token: None,
             require_token_path: None,
             allow_unauthenticated: false,
+            echo_frames: false,
             rate_limit_rps: 0,
             rate_limit_burst: 10,
             instance_label: "ahma".to_string(),

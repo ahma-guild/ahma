@@ -616,7 +616,8 @@ fn build_bridge_config(
         bind_addr: "127.0.0.1:0".parse().expect("a literal loopback address"),
         server_command,
         server_args,
-        enable_colored_output: true,
+        // Nobody reads the hub's standard error (SPEC R-LOG.12).
+        enable_colored_output: false,
         default_sandbox_scope: None,
         // The hub carries no scope (R-HUB.9), but a worker with a container
         // root resolves an empty `roots/list` itself (R5.2.3): the bridge must
@@ -838,6 +839,22 @@ mod tests {
             "and the bridge serves that same socket: {:?}",
             cfg.listener_kind
         );
+    }
+
+    /// The hub starts by itself and nobody reads its standard error, so it
+    /// echoes no message (root SPEC R-LOG.12).
+    #[test]
+    fn the_hub_echoes_no_message() {
+        let sessions = Arc::new(AtomicUsize::new(0));
+        let exit = Arc::new(HubExit::new(Box::new(|_| {})));
+        let cfg = build_bridge_config(
+            &AppConfig::default(),
+            std::path::Path::new("/tmp/hub.sock"),
+            &sessions,
+            &exit,
+        )
+        .expect("config builds");
+        assert!(!cfg.enable_colored_output);
     }
 
     /// The hub's MCP endpoint carries no scope of its own: one there would

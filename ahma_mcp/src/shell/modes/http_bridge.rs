@@ -35,11 +35,7 @@ pub async fn run_http_bridge_mode(config: AppConfig) -> Result<()> {
 
     let server_args = super::build_stdio_server_args(&config, "--tool", true);
 
-    let enable_colored_output = true;
-    tracing::info!(
-        "HTTP bridge mode - colored terminal output enabled (v{})",
-        env!("CARGO_PKG_VERSION")
-    );
+    tracing::info!("HTTP bridge mode (v{})", env!("CARGO_PKG_VERSION"));
     match (&explicit_fallback_scope, config.use_scratch_dir) {
         (Some(scope), false) => tracing::info!(
             "HTTP explicit fallback sandbox scope configured for no-roots clients: {}",
@@ -71,7 +67,7 @@ pub async fn run_http_bridge_mode(config: AppConfig) -> Result<()> {
         bind_addr,
         server_command,
         server_args,
-        enable_colored_output,
+        enable_colored_output: config.echo_frames,
         default_sandbox_scope: explicit_fallback_scope,
         worker_resolves_empty_roots: config.container_root.is_some(),
         handshake_timeout_secs: config.handshake_timeout_secs,

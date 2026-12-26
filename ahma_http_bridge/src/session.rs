@@ -1112,12 +1112,14 @@ fn echo_timestamp_at(now: &jiff::ZonedDateTime) -> String {
 }
 
 /// Render one frame for the colored echo: pretty-printed when it parses as
-/// JSON, verbatim otherwise.
+/// JSON, as written otherwise, and either way with the secrets removed by the
+/// function operation output goes through (root SPEC R-LOG.12).
 fn format_frame_for_echo(line: &str) -> String {
-    serde_json::from_str::<Value>(line)
+    let shown = serde_json::from_str::<Value>(line)
         .ok()
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or_else(|| line.to_string())
+        .unwrap_or_else(|| line.to_string());
+    ahma_log_monitor::redact_sensitive_text(&shown)
 }
 
 /// How many characters of a session id a log line shows (root SPEC R-LOG.11).
@@ -2499,6 +2501,21 @@ mod session_logic_tests {
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    /// Root SPEC R-LOG.12: an echoed message has its secrets removed, whether it
+    /// is a frame or a line that is not JSON.
+    #[test]
+    fn an_echoed_message_has_its_secrets_removed() {
+        for raw in [
+            r#"{"method":"tools/call","params":{"name":"x","api_key":"s3cr3t-value-91c7"}}"#,
+            "Authorization: Bearer s3cr3t-value-91c7",
+        ] {
+            let shown = format_frame_for_echo(raw);
+            assert!(!shown.contains("s3cr3t-value-91c7"), "{shown}");
+        }
+        let plain = format_frame_for_echo(r#"{"method":"ping"}"#);
+        assert!(plain.contains("\"method\": \"ping\""), "{plain}");
+    }
 
     #[test]
     fn echo_timestamp_is_local_time_with_three_digit_millis() {
