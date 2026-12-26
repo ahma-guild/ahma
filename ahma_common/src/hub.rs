@@ -1306,6 +1306,26 @@ impl Surface {
             other => Some(other.as_str().to_string()),
         }
     }
+
+    /// The label a session on this surface registers its own reporter under,
+    /// so another session can say where its human is (SPEC R-UI.8).
+    pub fn session_label(self) -> &'static str {
+        match self {
+            Self::Tui => "ahma-tui",
+            Self::Web => "ahma-web",
+            Self::Desktop => "ahma-desktop",
+        }
+    }
+
+    /// The surface a session's reporter registered as. A label this build
+    /// does not know is a terminal's: every session was one before a session
+    /// said which it is, and the name is only ever shown.
+    pub fn of_session_label(label: &str) -> Self {
+        [Self::Web, Self::Desktop]
+            .into_iter()
+            .find(|s| s.session_label() == label)
+            .unwrap_or(Self::Tui)
+    }
 }
 
 /// Who gave an answer that arrived over the hub wire (SPEC R-GUI.7, R-CFG10.5).

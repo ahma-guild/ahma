@@ -361,8 +361,20 @@ fn tui_client_name(info: &InstanceInfo, surface: Surface) -> String {
     } else if info.pid == std::process::id() {
         own_section_name(surface).to_string()
     } else {
-        format!("terminal (pid {})", info.pid)
+        other_session_name(info)
     }
+}
+
+/// Another live session's own work, named for where its human is (SPEC
+/// R-UI.8): the surface its reporter registered as, and its pid to tell two
+/// apart.
+fn other_session_name(info: &InstanceInfo) -> String {
+    let place = match ahma_common::hub::Surface::of_session_label(&info.label) {
+        ahma_common::hub::Surface::Tui => "terminal",
+        ahma_common::hub::Surface::Web => "page",
+        ahma_common::hub::Surface::Desktop => "window",
+    };
+    format!("{place} (pid {})", info.pid)
 }
 
 fn external_client_name(info: &InstanceInfo) -> String {
@@ -1061,5 +1073,31 @@ mod tests {
             client_name("old-tui", Some(&ended_tui), Surface::Tui),
             "ended session"
         );
+    }
+
+    /// Another session's own work is named for where its human is: ahma's
+    /// window is not a terminal. A session from a build that does not say is
+    /// one, as every session was.
+    #[test]
+    fn another_session_is_named_for_its_surface() {
+        let mut other = instance("other", Some("ahma-tui"), "/Users/proj", "tui");
+        other.pid = 4242;
+        for (label, name) in [
+            ("ahma-tui", "terminal (pid 4242)"),
+            ("ahma-desktop", "window (pid 4242)"),
+            ("ahma-web", "page (pid 4242)"),
+            ("ahma", "terminal (pid 4242)"),
+        ] {
+            other.label = label.into();
+            assert_eq!(other_session_name(&other), name, "label {label:?}");
+            // The name is the other session's, whoever is looking.
+            for viewer in [Surface::Tui, Surface::Web, Surface::Desktop] {
+                assert_eq!(
+                    client_name("other", Some(&other), viewer),
+                    name,
+                    "label {label:?} seen from {viewer:?}"
+                );
+            }
+        }
     }
 }

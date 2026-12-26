@@ -174,6 +174,7 @@ impl Session {
         if state.caps.host_commands {
             state.tui_reporter = Some(crate::tui_reporter::spawn_tui_reporter(
                 state.workspace.clone(),
+                surface,
             ));
         }
 

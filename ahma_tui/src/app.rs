@@ -8858,6 +8858,7 @@ mod tests {
 
         state.tui_reporter = Some(crate::tui_reporter::spawn_tui_reporter(
             state.workspace.clone(),
+            state.surface,
         ));
         run_unsandboxed_command("echo two".to_string(), &mut state);
         let w = state.windows.last().expect("the second window");
