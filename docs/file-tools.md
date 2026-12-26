@@ -92,8 +92,9 @@ do not.
 | `files_list` | `path`, `root`, `query` | One folder: folders first, then files by name; what `.gitignore` leaves out and hidden entries are not listed; ≤ 2000 entries, `truncated` says when there were more. With `query`: files below `path` whose path has every word, a match in the file's own name first, ≤ 50. JSON `{path, entries: [{name, is_dir, size_bytes}], truncated}` |
 | `files_read` | `path`, `root` | The whole file exactly as it is on disk, with no line numbers; refused above 1 MiB, for a binary file and for a folder |
 
-`ahma tui`'s `/files` view is the first panel that uses them
-([Browsing files](tui.md#browsing-files)). The list that `@` opens in its
+`ahma tui`'s `/files` view uses them ([Browsing files](tui.md#browsing-files)),
+and so does the Files panel of `ahma web` and `ahma desktop`
+([what you see](web.md#what-you-see)). The list that `@` opens in the terminal's
 message box uses `files_list` with `query`
 ([Naming a file with `@`](tui.md#naming-a-file-with-)).
 

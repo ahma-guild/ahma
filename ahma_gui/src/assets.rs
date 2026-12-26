@@ -63,6 +63,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../web/dist/dom.js").as_bytes(),
     },
     Asset {
+        path: "/dist/files.js",
+        content_type: JS,
+        body: include_str!("../web/dist/files.js").as_bytes(),
+    },
+    Asset {
         path: "/dist/format.js",
         content_type: JS,
         body: include_str!("../web/dist/format.js").as_bytes(),
@@ -111,6 +116,11 @@ pub const ASSETS: &[Asset] = &[
         path: "/dist/view/dialog.js",
         content_type: JS,
         body: include_str!("../web/dist/view/dialog.js").as_bytes(),
+    },
+    Asset {
+        path: "/dist/view/files.js",
+        content_type: JS,
+        body: include_str!("../web/dist/view/files.js").as_bytes(),
     },
     Asset {
         path: "/dist/view/gate.js",

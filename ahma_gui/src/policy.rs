@@ -134,11 +134,11 @@ pub const REFUSED: &[CommandRefusal] = &[
             "it changes which MCP servers ahma uses, and can store a command ahma runs later."
         ),
     ),
+    // The page has them in its Files panel (SPEC R-GUI.15), so the answer is
+    // where, not "go to the terminal".
     refusal(
         "/files",
-        in_the_terminal!(
-            "it opens a view of this workspace's files, which this page does not have yet."
-        ),
+        "this workspace's files are on this page, in the Files panel.",
     ),
     CommandRefusal {
         head: "/agent",
@@ -304,11 +304,11 @@ pub const DESKTOP_REFUSED: &[CommandRefusal] = &[
     refusal("/tasks", "the work list is always on this page."),
     refusal("/chat", "the conversation is always on this page."),
     refusal("/pin", "pins are not shown on this page."),
+    // The page has them in its Files panel (SPEC R-GUI.15), so the answer is
+    // where, not "go to the terminal".
     refusal(
         "/files",
-        in_the_terminal!(
-            "it opens a view of this workspace's files, which this page does not have yet."
-        ),
+        "this workspace's files are on this page, in the Files panel.",
     ),
 ];
 
@@ -532,6 +532,24 @@ mod tests {
         // The other form of `/log` keeps its own reason.
         let file = caps.refusal("/log file /var/log/system.log").unwrap().why;
         assert!(file.contains("log monitor"), "{file}");
+    }
+
+    /// The page has the workspace's files in its Files panel (SPEC R-GUI.15),
+    /// so `/files` typed there says where that is, in a browser tab and in
+    /// ahma's own window alike, and is not a reason to leave for a terminal.
+    #[test]
+    fn files_says_where_the_page_shows_the_workspaces_files() {
+        for caps in [capabilities(), desktop_capabilities()] {
+            for typed in ["/files", "/files docs"] {
+                assert!(!caps.allows_command(typed), "{typed}");
+                let why = caps.refusal(typed).expect(typed).why;
+                assert!(
+                    why.contains("Files panel") && why.contains("on this page"),
+                    "{typed}: {why}"
+                );
+                assert!(!why.contains("ahma tui"), "{typed}: {why}");
+            }
+        }
     }
 
     /// In a terminal `/mcp list` prints each server with its whole address or

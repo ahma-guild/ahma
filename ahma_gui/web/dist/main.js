@@ -12,6 +12,7 @@ import * as headerView from "./view/header.js";
 import * as logView from "./view/log.js";
 import * as pairView from "./view/pair.js";
 import * as toastView from "./view/toast.js";
+import * as filesView from "./view/files.js";
 import * as toolsView from "./view/tools.js";
 import * as workView from "./view/work.js";
 import { PROTOCOL } from "./wire.js";
@@ -56,11 +57,12 @@ function mountSession() {
     const gateRoot = el("div", {});
     const workRoot = el("div", {});
     const toolsRoot = el("div", {});
+    const filesRoot = el("div", {});
     const chatRoot = el("div", {});
     const logRoot = el("div", {});
     top.append(headerRoot, gateRoot);
-    // Beside the conversation: what is running, and under it what ahma can call.
-    app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot), chatRoot), logRoot);
+    // Beside the conversation: what is running, what ahma can call, and the workspace's files.
+    app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot, filesRoot), chatRoot), logRoot);
     root.replaceChildren(app);
     return {
         app,
@@ -73,6 +75,7 @@ function mountSession() {
             log: logView.mount(logRoot),
             dialog: dialogView.mount(app),
             tools: toolsView.mount(toolsRoot),
+            files: filesView.mount(filesRoot),
         },
     };
 }
@@ -176,9 +179,10 @@ function startSession() {
     show({
         destroy() {
             end(s);
-            const { toast, header, gate, work, chat, log, dialog, tools } = views;
+            const { toast, header, gate, work, chat, log, dialog, tools, files } = views;
             for (const view of [toast, header, gate, work, chat, log, dialog, tools])
                 view.destroy?.();
+            files.destroy();
             app.remove();
         },
     });

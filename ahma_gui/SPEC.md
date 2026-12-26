@@ -47,6 +47,11 @@ Criteria in the root SPEC are cited by id, not restated.
   and sends back `close_dialog` or `choose_in_dialog` by name; what either does is the
   controller's (`ahma_tui::controller`). The help and tour text is the page's own
   (`guide.rs`), held by tests to commands a browser session runs.
+- **The workspace's files (R-GUI.15)**: the Files panel (`web/src/view/files.ts`) is not a
+  region: the server publishes nothing for it. Its state is the page's (`web/src/files.ts`):
+  the folders walked into, the folder's listing, the open document, and the number of the
+  newest request of each kind, which is what makes a late answer a no-op. `api.ts` takes a
+  200 only when it has the shape asked for (`asFolder`, `asDocument`).
 - **What ahma can call (R-GUI.13)**: `project::tools` sends ahma's own tools and each configured
   external MCP server as its own region, from what the session already holds (it reads no file
   and asks no server). `dto::ToolGroup` has no field for an address or a command line:
@@ -111,8 +116,7 @@ What follows is how this crate meets them.
   session asks its worker (`ahma_tui::app::ask_worker_for_files`). The handler turns the
   worker's text into `WireFolder` or `WireDocument` (`dto.rs`); Markdown is parsed on the
   blocking pool. Errors: `bad_request` (400), `not_shown` (422, the worker's sentence),
-  `bad_answer` (502), `busy` (503). The page does not call these yet: its Files panel is the
-  next change.
+  `bad_answer` (502), `busy` (503). The page's Files panel is what calls them (R-GUI.15).
 - **A request's body is parsed in one place** (`server::parse_body`). A body is at most 64 KiB:
   the router refuses a longer one before a handler runs, and the function checks the length
   again. It is parsed into the route's own type, which refuses a field it does not name
@@ -137,8 +141,9 @@ attached too (root SPEC R-HUB.6).
   asserts every `/api` route but `/pair` answers 401 without a token.
 - **Page**: `npm test` (Node's built-in runner, no test dependency) covers the pure modules:
   the SSE parser, the reducer, the formatters, the intent an answer sends (`answer.ts`), and
-  the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`), and the Tools
-  panel's filter (`tools.ts`).
+  the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`), the Tools
+  panel's filter (`tools.ts`), and the Files panel's steps, its late answers and the requests
+  it sends (`files.ts`, `api.ts` against a stubbed `fetch`).
   The DOM layer has no automated test; no browser driver is a dependency (Out of Scope).
 - **Speed**: the server sends only changed regions; the page updates only regions whose
   revision advanced, batched per animation frame.

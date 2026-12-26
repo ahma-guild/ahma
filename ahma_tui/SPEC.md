@@ -487,9 +487,10 @@ tree. The view must be correct **at startup**, not only for events that happen a
     - **R24.16.5 — It is not part of the conversation.** A read made for the view adds no
       entry to the conversation and is shown to no model, and the worker records no read for
       it (root R26.7), so opening a file here does not let a model edit it unseen (root R26.1).
-    - **R24.16.6 — Where there is no such view yet, the command says so.** A browser tab and
-      ahma's own window have no Files panel yet. `/files` typed there is refused, with where
-      to run it (root R-GUI.9).
+    - **R24.16.6 — Where the files are a panel, the command says where.** A browser tab and
+      ahma's own window show the workspace's files in the page's Files panel (root R-GUI.15).
+      `/files` typed there opens nothing; it is answered with where the panel is (root
+      R-GUI.9).
   - **R24.17 — `@` names a file in a message.** Typing `@` in the message box where a word
     starts opens a list of the workspace's files over the screen. What is typed next is
     shown in the list's own line and narrows it; ↑ and ↓ move the highlight and wrap; Enter

@@ -3,6 +3,7 @@
 // cookies or the DOM — so a reload means pairing again. The one exception is
 // `ahma desktop`'s own window: there the native host puts the token on a
 // frozen global before this code runs (SPEC R-DESK.2), and nothing pairs.
+import { asDocument, asFolder } from "./files.js";
 let token = null;
 let onUnauthorized = () => { };
 /** A non-2xx answer (or no answer). `code` and `message` are the server's own. */
@@ -96,7 +97,7 @@ async function authed(path, init) {
 }
 async function post(path, body, init = {}) {
     try {
-        await authed(path, {
+        return await authed(path, {
             ...init,
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -110,12 +111,37 @@ async function post(path, body, init = {}) {
     }
 }
 /** Ask for something. Rejects with the server's own message when it refuses. */
-export function postIntent(intent) {
-    return post("/api/intent", intent);
+export async function postIntent(intent) {
+    await post("/api/intent", intent);
 }
 /** Tell the server what this tab is showing. Bounded, so a hung one cannot stall the next. */
-export function postReport(report) {
-    return post("/api/report", report, { keepalive: true, signal: AbortSignal.timeout(5000) });
+export async function postReport(report) {
+    await post("/api/report", report, { keepalive: true, signal: AbortSignal.timeout(5000) });
+}
+/** Longer than the server waits for the session's worker (30 s), so its own `busy` arrives first. */
+const FILES_WAIT_MS = 40_000;
+/** What a route answers with, when `read` takes the answer for what was asked for. */
+async function ask(path, body, read) {
+    const res = await post(path, body, { signal: AbortSignal.timeout(FILES_WAIT_MS) });
+    let value;
+    try {
+        value = await res.json();
+    }
+    catch {
+        value = undefined;
+    }
+    const got = read(value);
+    if (got === null)
+        throw new ApiError(res.status, "bad_response", "The server's answer was not understood.");
+    return got;
+}
+/** One folder of the workspace, named by the names walked down to it (SPEC R-GUI.14). */
+export function listFolder(path) {
+    return ask("/api/files/list", { path }, asFolder);
+}
+/** One document of the workspace. Rejects with the server's sentence when it is not shown. */
+export function readDocument(path) {
+    return ask("/api/files/read", { path }, asDocument);
 }
 /** Open the event stream; the caller reads `response.body`. */
 export function openEvents(signal) {

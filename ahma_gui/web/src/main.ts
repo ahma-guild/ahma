@@ -16,6 +16,7 @@ import * as headerView from "./view/header.ts";
 import * as logView from "./view/log.ts";
 import * as pairView from "./view/pair.ts";
 import * as toastView from "./view/toast.ts";
+import * as filesView from "./view/files.ts";
 import * as toolsView from "./view/tools.ts";
 import * as workView from "./view/work.ts";
 import { PROTOCOL } from "./wire.ts";
@@ -69,6 +70,7 @@ interface Views {
   log: ReturnType<typeof logView.mount>;
   dialog: ReturnType<typeof dialogView.mount>;
   tools: ReturnType<typeof toolsView.mount>;
+  files: filesView.FilesView;
 }
 
 interface Session {
@@ -95,11 +97,12 @@ function mountSession(): { app: HTMLElement; views: Views } {
   const gateRoot = el("div", {});
   const workRoot = el("div", {});
   const toolsRoot = el("div", {});
+  const filesRoot = el("div", {});
   const chatRoot = el("div", {});
   const logRoot = el("div", {});
   top.append(headerRoot, gateRoot);
-  // Beside the conversation: what is running, and under it what ahma can call.
-  app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot), chatRoot), logRoot);
+  // Beside the conversation: what is running, what ahma can call, and the workspace's files.
+  app.append(top, el("main", { class: "main" }, el("div", { class: "side" }, workRoot, toolsRoot, filesRoot), chatRoot), logRoot);
   root.replaceChildren(app);
 
   return {
@@ -113,6 +116,7 @@ function mountSession(): { app: HTMLElement; views: Views } {
       log: logView.mount(logRoot),
       dialog: dialogView.mount(app),
       tools: toolsView.mount(toolsRoot),
+      files: filesView.mount(filesRoot),
     },
   };
 }
@@ -208,8 +212,9 @@ function startSession(): void {
   show({
     destroy() {
       end(s);
-      const { toast, header, gate, work, chat, log, dialog, tools } = views;
+      const { toast, header, gate, work, chat, log, dialog, tools, files } = views;
       for (const view of [toast, header, gate, work, chat, log, dialog, tools]) view.destroy?.();
+      files.destroy();
       app.remove();
     },
   });
