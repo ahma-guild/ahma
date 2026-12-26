@@ -162,8 +162,42 @@ and what the list and the pane do is a command. The most useful keys:
 | `/log wrap` | Wrap long log lines, or cut them at the edge |
 | `/log files` | Choose which log file the pane shows. Choosing one that is a link to a file outside the workspace asks "Read this log file?", answered with `y` or `n` |
 | `/log filter [text]` | Show only the log lines with the text; with no text, every line |
+| `/files [folder]` | Browse this workspace's folders and read a document. See [Browsing files](#browsing-files) |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
 | Click a tool call in chat | Open its full arguments and result |
+
+## Browsing files
+
+`/files` opens a view of the workspace over the whole screen. `/files docs`
+opens it on a folder inside the workspace.
+
+| Key | In a folder | In a document |
+|-----|-------------|---------------|
+| `↑` / `↓`, `PgUp` / `PgDn`, `Home` / `End`, wheel | Move the highlight | Scroll |
+| `Enter` or `→` | List the folder, or open the document | |
+| `←` or `Backspace` | Up one folder (not above the workspace) | Back to the folder |
+| `Esc` | Close the view | Back to the folder |
+
+A folder's name ends in `/`. A file has its size beside it. A document named
+`.md` or `.markdown` is drawn as Markdown, and any other text file as it is
+written. The view only reads: nothing can be changed from it.
+
+The terminal does not read your files itself. Each folder and document is
+asked of the session's sandboxed MCP worker, by the two tools described under
+[what a surface reads for a person](file-tools.md), so the view shows what the
+session's tools may read and no more:
+
+- Hidden files and folders, and what a `.gitignore` leaves out, are neither
+  listed nor opened.
+- A file over 1 MiB, or one that is not text, is not shown, and the view says
+  which it is. A folder lists at most 2000 entries and says when there are more.
+- A path team policy forbids reading is refused.
+- The view cannot go above the workspace, and a link that points out of it is
+  not followed.
+
+Opening a file here shows it to you, not to the model: nothing is added to the
+conversation. `/files` is in the terminal only for now. In `ahma web` and
+`ahma desktop` it answers with where to run it.
 
 ## Setup
 

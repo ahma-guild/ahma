@@ -91,6 +91,7 @@ fn draw_modal(frame: &mut Frame, state: &AppState, theme: &Theme, full: Rect) {
         crate::state::ModalState::LogLineDetail(detail) => {
             draw_log_line_detail(frame, state, detail, theme, full)
         }
+        crate::state::ModalState::Files(files) => draw_files_view(frame, state, files, theme, full),
     }
 }
 
@@ -4369,6 +4370,245 @@ fn draw_log_files_modal(frame: &mut Frame, state: &AppState, theme: &Theme, area
     frame.render_widget(list, inner);
 }
 
+/// A document as the Files view draws it: wrapped once into the rows the
+/// screen shows, so scrolling a large file draws only the rows in view.
+struct DrawnDocument {
+    /// Which text this is ([`crate::files::Document::id`]) and the width it
+    /// was wrapped to. Another document, or another width, is drawn afresh.
+    id: u64,
+    width: usize,
+    rows: Vec<Line<'static>>,
+}
+
+thread_local! {
+    /// The document last drawn. Drawing happens on one thread, and one
+    /// document is open at a time.
+    static FILES_DRAWN: std::cell::RefCell<Option<DrawnDocument>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The Files view (SPEC R24.16): a folder of the workspace, or a document
+/// open from it, over the whole screen. What it shows came from the
+/// session's worker; nothing is read here.
+fn draw_files_view(
+    frame: &mut Frame,
+    state: &AppState,
+    files: &crate::files::FilesState,
+    theme: &Theme,
+    area: Rect,
+) {
+    // The view owns the screen — see `draw_operation_detail`.
+    state.click_targets.borrow_mut().clear();
+    state.window_rects.borrow_mut().clear();
+
+    frame.render_widget(Clear, area);
+
+    let block = Block::default()
+        .title(Span::styled(
+            format!(" Files · {} ", files.title()),
+            theme.title(),
+        ))
+        .borders(Borders::ALL)
+        .border_style(theme.border_focused());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 {
+        return;
+    }
+    let [body_a, footer_a] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+
+    let keys = match &files.document {
+        Some(doc) => {
+            draw_files_document(frame, state, doc, theme, body_a);
+            // The way out comes first: a narrow screen cuts the row's end.
+            " Esc back to the folder · ↑↓ PgUp PgDn scroll"
+        }
+        None => {
+            state.detail_max_scroll.set(0);
+            // The document that was open is not kept once it is left: a
+            // document opened again is read again.
+            FILES_DRAWN.with(|drawn| drawn.borrow_mut().take());
+            draw_files_folder(frame, files, theme, body_a);
+            if files.at_root() {
+                " ↑↓ move · Enter open · Esc close"
+            } else {
+                " ↑↓ move · Enter open · ← up a folder · Esc close"
+            }
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(keys, theme.dim()))),
+        footer_a,
+    );
+}
+
+/// A sentence where a folder or a document would be: it is being read, or
+/// the worker's words for why it is not shown.
+fn draw_files_note(frame: &mut Frame, theme: &Theme, area: Rect, note: &str) {
+    frame.render_widget(
+        Paragraph::new(Text::from(
+            note.lines()
+                .map(|line| Line::from(Span::styled(format!(" {line}"), theme.dim())))
+                .collect::<Vec<_>>(),
+        ))
+        .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn draw_files_folder(
+    frame: &mut Frame,
+    files: &crate::files::FilesState,
+    theme: &Theme,
+    area: Rect,
+) {
+    use crate::files::Body;
+    let listing = match &files.listing {
+        Body::Loading => return draw_files_note(frame, theme, area, "Reading the folder…"),
+        Body::Failed(why) => return draw_files_note(frame, theme, area, why),
+        Body::Ready(listing) => listing,
+    };
+    if listing.entries.is_empty() {
+        return draw_files_note(
+            frame,
+            theme,
+            area,
+            "Nothing to show here. Hidden files, and files a .gitignore leaves out, are not listed.",
+        );
+    }
+
+    // A listing that was cut says so on its own row, below the entries.
+    let [list_a, cut_a] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(u16::from(listing.truncated)),
+    ])
+    .areas(area);
+    let height = list_a.height as usize;
+    let width = (list_a.width as usize).saturating_sub(1);
+    // The highlight is always in view: the list starts where it must to
+    // show it.
+    let first = (files.selected + 1).saturating_sub(height);
+    let rows: Vec<Line<'static>> = listing
+        .entries
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(at, entry)| files_entry_row(entry, at == files.selected, width, theme))
+        .collect();
+    frame.render_widget(Paragraph::new(Text::from(rows)), list_a);
+    draw_scrollbar(frame, theme, listing.entries.len(), height, first, list_a);
+    if listing.truncated {
+        draw_files_note(
+            frame,
+            theme,
+            cut_a,
+            &format!(
+                "This folder holds more than the {} entries listed.",
+                listing.entries.len()
+            ),
+        );
+    }
+}
+
+/// One entry of a folder, `width` columns wide: a folder's name ends in `/`,
+/// a file has its size at the right edge. The highlighted row is drawn across
+/// its whole width, so it reads as the row and not as a word.
+fn files_entry_row(
+    entry: &crate::files::Entry,
+    selected: bool,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let size = if entry.is_dir {
+        String::new()
+    } else {
+        crate::files::human_size(entry.size_bytes)
+    };
+    let mut name = crate::files::one_line(&entry.name);
+    if entry.is_dir {
+        name.push('/');
+    }
+    // One column each side, and two between the name and the size.
+    let for_name = width.saturating_sub(size.chars().count() + 4).max(1);
+    let name = truncate(&name, for_name);
+    let gap = width.saturating_sub(name.chars().count() + size.chars().count() + 2);
+    let text = format!(" {name}{}{size} ", " ".repeat(gap));
+    let style = if selected {
+        theme.selected_item()
+    } else if entry.is_dir {
+        theme.normal().bold()
+    } else {
+        theme.normal()
+    };
+    Line::from(Span::styled(text, style))
+}
+
+fn draw_files_document(
+    frame: &mut Frame,
+    state: &AppState,
+    doc: &crate::files::Document,
+    theme: &Theme,
+    area: Rect,
+) {
+    use crate::files::Body;
+    let text = match &doc.body {
+        Body::Loading => {
+            state.detail_max_scroll.set(0);
+            return draw_files_note(frame, theme, area, "Reading the document…");
+        }
+        Body::Failed(why) => {
+            state.detail_max_scroll.set(0);
+            return draw_files_note(frame, theme, area, why);
+        }
+        Body::Ready(text) => text,
+    };
+
+    // The scrollbar's column is kept out of the text's width, so showing
+    // the bar cannot re-wrap the text.
+    let text_width = (area.width as usize).saturating_sub(1).max(1);
+    let height = area.height as usize;
+    FILES_DRAWN.with(|drawn| {
+        let mut drawn = drawn.borrow_mut();
+        if !drawn
+            .as_ref()
+            .is_some_and(|d| d.id == doc.id && d.width == text_width)
+        {
+            let lines = if doc.is_markdown() {
+                crate::markdown::render(text, theme)
+            } else {
+                text.split('\n')
+                    .map(|line| Line::from(Span::styled(line.to_string(), theme.normal())))
+                    .collect()
+            };
+            *drawn = Some(DrawnDocument {
+                id: doc.id,
+                width: text_width,
+                rows: lines
+                    .iter()
+                    .flat_map(|line| wrap_line_to_rows(line, text_width))
+                    .collect(),
+            });
+        }
+        let Some(drawn) = drawn.as_ref() else {
+            return;
+        };
+        let max_scroll = drawn.rows.len().saturating_sub(height);
+        state.detail_max_scroll.set(max_scroll);
+        let scroll = doc.scroll.min(max_scroll);
+        let last = (scroll + height).min(drawn.rows.len());
+        frame.render_widget(
+            Paragraph::new(Text::from(drawn.rows[scroll..last].to_vec())),
+            Rect {
+                width: area.width.saturating_sub(1).max(1),
+                ..area
+            },
+        );
+        draw_scrollbar(frame, theme, drawn.rows.len(), height, scroll, area);
+    });
+}
+
 /// The "grant access to X?" overlay raised when a sandboxed command was blocked by
 /// an out-of-scope path (SPEC R5.4.7). The path is shown literally; Deny is the
 /// highlighted default and Enter/Esc deny — widening requires an explicit key.
@@ -5265,6 +5505,12 @@ fn help_left_rows() -> Vec<HelpRow> {
         ("Type", "Filter providers or models"),
         ("Up / Down", "Move selection"),
         ("Enter / Esc", "Choose / cancel"),
+        ("", ""),
+        ("FILES (/files)", ""),
+        ("Up / Down", "Move, or scroll a document"),
+        ("Enter", "Open the folder or document"),
+        ("Left", "Out of the document, or up a folder"),
+        ("Esc", "Back to the folder, then close"),
     ]);
     rows
 }
@@ -8220,5 +8466,238 @@ mod settings_ui_tests {
             !item_targets.is_empty(),
             "visible settings items should have click targets"
         );
+    }
+}
+
+#[cfg(test)]
+mod files_view_tests {
+    use super::*;
+    use crate::files::FilesState;
+    use crate::state::ModalState;
+
+    /// Draw the whole screen and read back its rows.
+    fn screen(state: &AppState, width: u16, height: u16) -> Vec<String> {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let theme = Theme::new(true);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, state, &theme)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn listing(entries: &[(&str, bool, u64)], truncated: bool) -> String {
+        serde_json::json!({
+            "path": "unused",
+            "entries": entries
+                .iter()
+                .map(|(name, is_dir, size)| serde_json::json!({
+                    "name": name, "is_dir": is_dir, "size_bytes": size
+                }))
+                .collect::<Vec<_>>(),
+            "truncated": truncated,
+        })
+        .to_string()
+    }
+
+    /// A state with the view open on `folder`, its listing answered.
+    fn showing(folder: &str, entries: &[(&str, bool, u64)], truncated: bool) -> AppState {
+        let root = tempfile::tempdir().unwrap();
+        let (mut files, ask) = FilesState::open(root.path(), folder).unwrap();
+        files.answer(ask.id, Ok(listing(entries, truncated)));
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.modal = ModalState::Files(files);
+        state
+    }
+
+    fn files_mut(state: &mut AppState) -> &mut FilesState {
+        match &mut state.modal {
+            ModalState::Files(files) => files,
+            other => panic!("the Files view is not open: {other:?}"),
+        }
+    }
+
+    /// The view open on a document named `name` holding `text`.
+    fn reading(name: &str, text: Result<&str, &str>) -> AppState {
+        let mut state = showing("", &[(name, false, 10)], false);
+        let files = files_mut(&mut state);
+        let ask = files.enter().expect("the document is read");
+        files.answer(ask.id, text.map(str::to_string).map_err(str::to_string));
+        state
+    }
+
+    fn row_with<'a>(rows: &'a [String], text: &str) -> &'a str {
+        rows.iter()
+            .find(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("no row holds {text:?}:\n{}", rows.join("\n")))
+    }
+
+    /// A folder is its entries: folders marked with `/`, a file with its
+    /// size, and the keys that work named on the bottom row.
+    #[test]
+    fn a_folder_lists_its_entries_and_names_its_keys() {
+        let state = showing("", &[("docs", true, 0), ("README.md", false, 4200)], false);
+        let rows = screen(&state, 60, 12);
+
+        assert!(rows[0].contains(" Files · . "), "{}", rows[0]);
+        assert!(
+            row_with(&rows, "docs/")
+                .trim_end_matches('│')
+                .trim_end()
+                .ends_with("docs/")
+        );
+        assert!(row_with(&rows, "README.md").contains("4.2 kB"));
+        let keys = row_with(&rows, "Enter open");
+        assert!(keys.contains("Esc close"), "{keys}");
+        assert!(
+            !keys.contains("up a folder"),
+            "the workspace has no folder above it: {keys}"
+        );
+
+        let below = showing("docs", &[("guide.md", false, 812)], false);
+        let rows = screen(&below, 60, 12);
+        assert!(rows[0].contains(" Files · docs "), "{}", rows[0]);
+        assert!(row_with(&rows, "Enter open").contains("← up a folder"));
+        assert!(row_with(&rows, "guide.md").contains("812 B"));
+    }
+
+    /// A folder with nothing shown, one that was cut, and one that was
+    /// refused each say so in a sentence.
+    #[test]
+    fn a_folder_that_is_empty_cut_or_refused_says_so() {
+        let empty = showing("", &[], false);
+        let rows = screen(&empty, 100, 10);
+        assert!(row_with(&rows, "Nothing to show here").contains(".gitignore"));
+
+        let cut = showing("", &[("a.md", false, 1), ("b.md", false, 1)], true);
+        let rows = screen(&cut, 80, 10);
+        row_with(&rows, "This folder holds more than the 2 entries listed.");
+        row_with(&rows, "b.md");
+
+        let mut refused = showing("", &[], false);
+        let files = files_mut(&mut refused);
+        let (mut again, ask) = FilesState::open(std::path::Path::new("ws"), "private").unwrap();
+        again.answer(ask.id, Err("private is not shown.".to_string()));
+        *files = again;
+        let rows = screen(&refused, 80, 10);
+        row_with(&rows, "private is not shown.");
+    }
+
+    /// The highlighted entry is on screen however far down the folder it is.
+    #[test]
+    fn the_highlighted_entry_is_always_in_view() {
+        let names: Vec<String> = (0..50).map(|n| format!("file-{n:02}.md")).collect();
+        let entries: Vec<(&str, bool, u64)> =
+            names.iter().map(|n| (n.as_str(), false, 1)).collect();
+        let mut state = showing("", &entries, false);
+
+        let rows = screen(&state, 60, 12);
+        row_with(&rows, "file-00.md");
+        assert!(!rows.iter().any(|row| row.contains("file-40.md")));
+
+        files_mut(&mut state).move_by(40);
+        let rows = screen(&state, 60, 12);
+        row_with(&rows, "file-40.md");
+        assert!(!rows.iter().any(|row| row.contains("file-00.md")));
+    }
+
+    /// A Markdown document is drawn as Markdown; any other text as it is
+    /// written.
+    #[test]
+    fn a_markdown_document_is_rendered_and_other_text_is_not() {
+        let text = "Some **bold** text.";
+
+        let rendered = reading("guide.md", Ok(text));
+        let rows = screen(&rendered, 60, 12);
+        assert!(rows[0].contains(" Files · guide.md "), "{}", rows[0]);
+        row_with(&rows, "Some bold text.");
+        // Narrow enough to cut the row of keys: the way out is still on it.
+        row_with(&screen(&rendered, 30, 12), "Esc back to the folder");
+
+        let plain = reading("notes.txt", Ok(text));
+        let rows = screen(&plain, 60, 12);
+        row_with(&rows, "Some **bold** text.");
+    }
+
+    /// A document longer than the view scrolls: drawing says how far, and a
+    /// scroll past the end shows the end.
+    #[test]
+    fn a_long_document_scrolls_to_its_end_and_no_further() {
+        let text: String = (0..100)
+            .map(|n| format!("line {n:03}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut state = reading("long.txt", Ok(&text));
+
+        // 12 rows: two of border, one of keys, nine of text.
+        let rows = screen(&state, 40, 12);
+        row_with(&rows, "line 000");
+        row_with(&rows, "line 008");
+        assert!(!rows.iter().any(|row| row.contains("line 009")));
+        assert_eq!(state.detail_max_scroll.get(), 91);
+
+        files_mut(&mut state).document.as_mut().unwrap().scroll = 5;
+        let rows = screen(&state, 40, 12);
+        row_with(&rows, "line 005");
+        assert!(!rows.iter().any(|row| row.contains("line 004")));
+
+        files_mut(&mut state).document.as_mut().unwrap().scroll = 5000;
+        let rows = screen(&state, 40, 12);
+        row_with(&rows, "line 099");
+        row_with(&rows, "line 091");
+
+        // Back in the folder, the document's rows are let go.
+        assert!(FILES_DRAWN.with(|drawn| drawn.borrow().is_some()));
+        files_mut(&mut state).back();
+        screen(&state, 40, 12);
+        assert!(FILES_DRAWN.with(|drawn| drawn.borrow().is_none()));
+
+        // A narrower screen wraps the same text again, not the rows cached
+        // for the wider one.
+        let wide = reading(
+            "wide.txt",
+            Ok("one two three four five six seven eight nine ten"),
+        );
+        assert_eq!(
+            screen(&wide, 80, 12)
+                .iter()
+                .filter(|r| r.contains("ten"))
+                .count(),
+            1
+        );
+        let rows = screen(&wide, 24, 12);
+        row_with(&rows, "one two three four");
+        row_with(&rows, "ten");
+        assert!(!row_with(&rows, "one two").contains("ten"));
+    }
+
+    /// A document the worker would not return shows its reason where the
+    /// text would be, and one still being read says so.
+    #[test]
+    fn a_document_not_shown_says_why() {
+        let refused = reading("big.md", Err("big.md is too large to show."));
+        let rows = screen(&refused, 60, 12);
+        row_with(&rows, "big.md is too large to show.");
+        assert_eq!(refused.detail_max_scroll.get(), 0);
+
+        let mut waiting = showing("", &[("slow.md", false, 10)], false);
+        files_mut(&mut waiting)
+            .enter()
+            .expect("the document is read");
+        let rows = screen(&waiting, 60, 12);
+        row_with(&rows, "Reading the document");
+
+        let root = tempfile::tempdir().unwrap();
+        let (files, _) = FilesState::open(root.path(), "").unwrap();
+        let mut loading = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        loading.modal = ModalState::Files(files);
+        let rows = screen(&loading, 60, 12);
+        row_with(&rows, "Reading the folder");
     }
 }

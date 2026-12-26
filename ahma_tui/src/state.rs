@@ -1979,6 +1979,9 @@ pub enum ModalState {
     /// not wrap by default, so a long line is truncated at the pane edge with
     /// no way to read the rest; this shows it wrapped and scrollable.
     LogLineDetail(LogLineDetailState),
+    /// The Files view: a folder of the workspace, and a document open from
+    /// it (SPEC R24.16).
+    Files(crate::files::FilesState),
     /// Step 1 of LLM setup wizard: select provider.
     LlmSetupProvider(PickerState),
     /// Step 2 of LLM setup wizard: pick one of the models the provider listed
@@ -3125,6 +3128,15 @@ impl AppState {
                 | ModalState::ModelPicker(_)
                 | ModalState::LlmSetupProvider(_)
                 | ModalState::LlmSetupModel { .. }
+        )
+    }
+
+    /// Whether a view that owns the whole screen, and the keys, is open: a
+    /// detail view or the Files view. Nothing typed then is for the box.
+    pub fn full_screen_view_open(&self) -> bool {
+        matches!(
+            self.modal,
+            ModalState::OperationDetail(_) | ModalState::LogLineDetail(_) | ModalState::Files(_)
         )
     }
 

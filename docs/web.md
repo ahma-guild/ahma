@@ -155,7 +155,7 @@ refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `
 `/log` only move the terminal's panes; the page shows the work list, the conversation and the
 log at once, so they answer with where each is, and so does `/mcp list`, whose servers are in
 the Tools panel. A command that only reads something the page does not show yet
-(`/agent list`) is told that, not that it would change something, and a command ahma does not
+(`/agent list`, and `/files`, the terminal's view of the workspace's files) is told that, not that it would change something, and a command ahma does not
 know is called unknown. An Agent Skill runs here by its name, as `/<name>` or `/skill <name>`, as in
 the terminal. A command of the same name is still the command: a skill named `setup` does not
 make `/setup` run here.

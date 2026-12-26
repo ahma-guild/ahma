@@ -59,6 +59,7 @@ Not in the window yet, each answered with why and with `ahma tui`:
 
 - `/setup`, `/connect`, `/settings` and `/doctor fix`, which open a view or a question the page
   cannot show yet;
+- `/files`, the terminal's view of the workspace's files, which the page has no panel for yet;
 - an answer that is saved (`always`, a 24-hour lease, always-allow for a tool). The window
   offers deny, once and for this session, as a browser tab does. A model chosen with `/model`
   is used in this workspace and is not written to your settings.

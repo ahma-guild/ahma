@@ -438,6 +438,43 @@ tree. The view must be correct **at startup**, not only for events that happen a
       at the terminal (root R9.2), so it has no command, and a session that may not save an
       answer (a browser tab, root R-GUI.9) is not asked. In place of a blocked log the pane
       says where to be asked.
+  - **R24.16 — Files: the workspace's folders and documents, read through the worker.**
+    `/files [folder]` opens a view over the whole screen, on the session's workspace or on a
+    folder below it. It shows one folder at a time, folders first: a folder's name ends in
+    `/`, and a file has its size beside it. ↑ and ↓, PgUp and PgDn, Home and End, and the
+    wheel move the highlight; Enter or → lists the highlighted folder or opens the
+    highlighted document; ← or Backspace leaves a document, or goes up one folder; Esc
+    leaves a document, and on a folder closes the view. A document whose name ends in `.md`
+    or `.markdown` is drawn as Markdown, by the renderer the conversation uses, and any
+    other text as it is written; the same keys scroll it. The bottom row names the keys that
+    work where the view is (R24.15.4). None is a letter (R24.15.8), and nothing typed while
+    the view is open reaches the message box.
+    - **R24.16.1 — The terminal reads nothing itself.** Every folder and every document
+      **must** be asked of the session's MCP worker, with `files_list` and `files_read` rooted
+      at the workspace (root R26.7), in the session `/run` uses (R25). What the worker will
+      not return (a hidden file, one `.gitignore` leaves out, a file over 1 MiB, a binary
+      file, a path team policy forbids) is shown as the worker's own sentence where the
+      content would be. A session that cannot reach its worker says so and shows nothing:
+      there is **no** fallback to reading the disk.
+    - **R24.16.2 — The view cannot leave the workspace.** Where the view is, is the folder
+      names walked down from the workspace. Going up removes the last one, and at the
+      workspace does nothing and asks for nothing. `/files <folder>` naming `..`, an absolute
+      path or a drive opens nothing and says the folder is not inside the workspace. The
+      worker checks every path again, with links followed (root R26.7).
+    - **R24.16.3 — An answer is taken only by the request still waited for.** The answer to
+      a request the human has moved on from (they went up, opened something else, or closed
+      the view) **must** be dropped. It never replaces what is on screen.
+    - **R24.16.4 — What a file holds is text on the screen and nothing more.** A document,
+      a file's name and a refusal are not ahma's words. A control character in one **must
+      not** reach the terminal as a control character: a tab is drawn as spaces, and any
+      other, or a character that reorders the text around it (a bidirectional override or
+      isolate), as `U+FFFD`.
+    - **R24.16.5 — It is not part of the conversation.** A read made for the view adds no
+      entry to the conversation and is shown to no model, and the worker records no read for
+      it (root R26.7), so opening a file here does not let a model edit it unseen (root R26.1).
+    - **R24.16.6 — Where there is no such view yet, the command says so.** A browser tab and
+      ahma's own window have no Files panel yet. `/files` typed there is refused, with where
+      to run it (root R-GUI.9).
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9), in a terminal or in ahma's own
     window (root SPEC R-DESK.4), never in a browser session (R-GUI.9). Everything else the TUI starts

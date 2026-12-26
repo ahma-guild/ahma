@@ -26,6 +26,8 @@ pub enum Action {
     ToggleNode,
     /// Close the full-screen operation detail overlay.
     DetailClose,
+    /// In the Files view: out of a document, or up a folder (SPEC R24.16).
+    FilesBack,
     // Chat mode input
     FocusChat,
     /// A printable character typed into the chat input box.
@@ -325,6 +327,7 @@ pub fn map_key(key: KeyEvent, focus: Focus, modal: &ModalState) -> Action {
         ModalState::LogFiles { .. } => return map_log_modal_key(key),
         ModalState::OperationDetail(_) => return map_op_detail_key(key),
         ModalState::LogLineDetail(_) => return map_log_line_detail_key(key),
+        ModalState::Files(_) => return map_files_key(key),
         _ => {}
     }
 
@@ -432,6 +435,25 @@ fn map_log_line_detail_key(key: KeyEvent) -> Action {
     match (key.code, key.modifiers) {
         (Char('c'), KM::NONE) => Action::Unknown,
         _ => map_op_detail_key(key),
+    }
+}
+
+/// Keys in the Files view (SPEC R24.16). No letter is one: it is moved in
+/// with keys that are not text, and its bottom edge names them.
+fn map_files_key(key: KeyEvent) -> Action {
+    use KeyCode::*;
+    use KeyModifiers as KM;
+
+    match (key.code, key.modifiers) {
+        (Char('c'), KM::CONTROL) => Action::Quit,
+        (Esc, _) => Action::DetailClose,
+        (Enter, _) | (Right, _) => Action::Enter,
+        (Left, _) | (Backspace, _) => Action::FilesBack,
+        (Up, _) => Action::Up,
+        (Down, _) => Action::Down,
+        (Home, _) => Action::Top,
+        (End, _) => Action::Bottom,
+        _ => Action::Unknown,
     }
 }
 
@@ -1131,5 +1153,53 @@ mod tests {
             map_key(kn(KeyCode::Esc), Focus::Work, &none_modal()),
             Action::FocusChat
         );
+    }
+}
+
+#[cfg(test)]
+mod files_view_tests {
+    use super::*;
+    use crate::state::{Focus, ModalState};
+
+    /// The Files view is moved in with keys that are not text (SPEC R24.16):
+    /// no letter does anything there, whichever pane had the keyboard.
+    #[test]
+    fn the_files_view_has_its_own_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let (files, _) = crate::files::FilesState::open(root.path(), "").unwrap();
+        let modal = ModalState::Files(files);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        for focus in [Focus::Chat, Focus::Work, Focus::Log] {
+            for (code, does) in [
+                (KeyCode::Esc, Action::DetailClose),
+                (KeyCode::Enter, Action::Enter),
+                (KeyCode::Right, Action::Enter),
+                (KeyCode::Left, Action::FilesBack),
+                (KeyCode::Backspace, Action::FilesBack),
+                (KeyCode::Up, Action::Up),
+                (KeyCode::Down, Action::Down),
+                (KeyCode::Home, Action::Top),
+                (KeyCode::End, Action::Bottom),
+                (KeyCode::Char('q'), Action::Unknown),
+                (KeyCode::Char('j'), Action::Unknown),
+                (KeyCode::Char('/'), Action::Unknown),
+                (KeyCode::Tab, Action::Unknown),
+            ] {
+                assert_eq!(
+                    map_key(key(code), focus, &modal),
+                    does,
+                    "{code:?} in {focus:?}"
+                );
+            }
+            assert_eq!(
+                map_key(
+                    KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                    focus,
+                    &modal
+                ),
+                Action::Quit
+            );
+        }
     }
 }
