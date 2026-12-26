@@ -2324,7 +2324,12 @@ fn build_system_prompt(state: &crate::state::AppState) -> String {
     let parts = PromptParts {
         profile_prompt: profile_field(state, |p| p.system_prompt, String::new()),
         base: if state.mcp_enabled {
-            ahma_common::prompts::AhmaPrompts::load().agent_system_prompt()
+            // The project's prompts are the workspace's (SPEC R-UI.11).
+            match state.workspace_dir() {
+                Some(dir) => ahma_common::prompts::AhmaPrompts::load_from_dir(&dir),
+                None => ahma_common::prompts::AhmaPrompts::load(),
+            }
+            .agent_system_prompt()
         } else {
             "Provide concise, accurate answers.".to_string()
         },
@@ -2385,10 +2390,11 @@ where
     let Some(profile_name) = &state.active_profile else {
         return default;
     };
-    let Ok(cwd) = std::env::current_dir() else {
+    // The session's workspace, not the current directory (SPEC R-UI.11).
+    let Some(dir) = state.workspace_dir() else {
         return default;
     };
-    crate::agent_config::get_profile(&cwd, profile_name)
+    crate::agent_config::get_profile(&dir, profile_name)
         .map(extract)
         .unwrap_or(default)
 }
@@ -5006,32 +5012,41 @@ fn handle_agent_delete(cwd: &std::path::Path, name: &str, state: &mut crate::sta
 }
 
 fn handle_agent_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
-    let Ok(cwd) = std::env::current_dir() else {
-        push_assistant_message(state, "Cannot resolve current working directory.");
+    // Whose command it is first, then the folder: asking for the folder first
+    // answered every command handled after this one when there was none.
+    let is_agent = cmd == "/agent list"
+        || ["/agent save ", "/agent load ", "/agent delete "]
+            .iter()
+            .any(|prefix| cmd.starts_with(prefix));
+    if !is_agent {
+        return false;
+    }
+    let Some(dir) = workspace_or_say(state, "there is nowhere to keep agent profiles") else {
         return true;
     };
 
     if cmd == "/agent list" {
-        handle_agent_list(&cwd, state);
-        return true;
+        handle_agent_list(&dir, state);
+    } else if let Some(name) = cmd.strip_prefix("/agent save ") {
+        handle_agent_save(&dir, name, state);
+    } else if let Some(name) = cmd.strip_prefix("/agent load ") {
+        handle_agent_load(&dir, name, state);
+    } else if let Some(name) = cmd.strip_prefix("/agent delete ") {
+        handle_agent_delete(&dir, name, state);
     }
+    true
+}
 
-    if let Some(name) = cmd.strip_prefix("/agent save ") {
-        handle_agent_save(&cwd, name, state);
-        return true;
+/// The session's workspace, or a reply that it has none (SPEC R-UI.11).
+fn workspace_or_say(state: &mut crate::state::AppState, so: &str) -> Option<std::path::PathBuf> {
+    let dir = state.workspace_dir();
+    if dir.is_none() {
+        push_assistant_message(
+            state,
+            format!("This session has no workspace folder, so {so}."),
+        );
     }
-
-    if let Some(name) = cmd.strip_prefix("/agent load ") {
-        handle_agent_load(&cwd, name, state);
-        return true;
-    }
-
-    if let Some(name) = cmd.strip_prefix("/agent delete ") {
-        handle_agent_delete(&cwd, name, state);
-        return true;
-    }
-
-    false
+    dir
 }
 
 /// Append one chat entry's markdown rendering to `md`.
@@ -5085,12 +5100,11 @@ fn handle_export_nav_command(cmd: &str, state: &mut crate::state::AppState) -> b
         return false;
     }
 
-    let Ok(cwd) = std::env::current_dir() else {
-        push_assistant_message(state, "Cannot resolve current working directory.");
+    let Some(dir) = workspace_or_say(state, "there is nowhere to write the export") else {
         return true;
     };
 
-    let out_dir = cwd.join(".ahma").join("exports");
+    let out_dir = dir.join(".ahma").join("exports");
     let _ = std::fs::create_dir_all(&out_dir);
     let file = out_dir.join(format!(
         "chat-{}.md",
@@ -5688,7 +5702,22 @@ fn default_provider_base_url(provider_name: &str) -> String {
     }
 }
 
-/// Persist the current session config to `.ahma/session.toml`.
+/// Write the session file to the session's workspace (SPEC R-UI.11).
+/// Best-effort, as before: the choice holds for this session either way.
+fn write_session_file(
+    state: &crate::state::AppState,
+    cfg: &crate::session_config::TuiSessionConfig,
+) {
+    let Some(dir) = state.workspace_dir() else {
+        debug!("No workspace folder: session config not saved");
+        return;
+    };
+    if let Err(e) = cfg.save(&dir) {
+        debug!("Failed to save session config: {e}");
+    }
+}
+
+/// Persist the current session config to the workspace's `.ahma/session.toml`.
 fn save_session(state: &mut crate::state::AppState) {
     use crate::session_config::{TuiSessionConfig, WindowLlmConfig, push_recent};
 
@@ -5721,11 +5750,7 @@ fn save_session(state: &mut crate::state::AppState) {
         recent: state.recent_llms.clone(),
     };
 
-    if let Ok(cwd) = std::env::current_dir()
-        && let Err(e) = cfg.save(&cwd)
-    {
-        debug!("Failed to save session config: {e}");
-    }
+    write_session_file(state, &cfg);
 
     // Also record the selection globally so the MCP sub-agent (and the next
     // session, in any directory) can reuse the model the user last chose.
@@ -7044,8 +7069,9 @@ fn resume_transcript(state: &mut crate::state::AppState, home: &std::path::Path)
 /// log, when a profile is active. Best-effort, on the blocking pool (no
 /// blocking I/O on the event loop).
 fn append_profile_transcript(state: &crate::state::AppState) {
+    // Under the session's workspace, not the current directory (SPEC R-UI.11).
     if let Some(profile) = &state.active_profile
-        && let Ok(cwd) = std::env::current_dir()
+        && let Some(dir) = state.workspace_dir()
     {
         let payload = serde_json::json!({
             "timestamp": ahma_common::timestamp::rfc3339_local_now(),
@@ -7057,7 +7083,7 @@ fn append_profile_transcript(state: &crate::state::AppState) {
         // the blocking pool; best-effort, as before.
         let profile = profile.clone();
         tokio::task::spawn_blocking(move || {
-            let _ = crate::agent_config::append_transcript_entry(&cwd, &profile, &payload);
+            let _ = crate::agent_config::append_transcript_entry(&dir, &profile, &payload);
         });
     }
 }
@@ -9057,6 +9083,194 @@ mod tests {
         assert!(said.contains("editor"), "{said}");
 
         unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// A session for `ws`, a folder that is not the directory the tests run in.
+    fn session_for(ws: &std::path::Path) -> AppState {
+        let here = std::env::current_dir().unwrap();
+        assert_ne!(
+            dunce::canonicalize(ws).unwrap(),
+            dunce::canonicalize(&here).unwrap(),
+            "the test needs a workspace that is not the current directory"
+        );
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace = ws.display().to_string();
+        state
+    }
+
+    fn dev_profile() -> crate::agent_config::AgentProfile {
+        crate::agent_config::AgentProfile {
+            name: "dev".into(),
+            model: "model-of-the-dev-profile".into(),
+            provider_url: "http://127.0.0.1:9/v1".into(),
+            system_prompt: "Answer as the other workspace's profile.".into(),
+            tool_approval: true,
+            max_turns: 42,
+            mcp_servers: Vec::new(),
+        }
+    }
+
+    /// `/agent list` and `/agent load` read the profiles of the session's
+    /// workspace (SPEC R-UI.11). They used to read the current directory's.
+    #[test]
+    fn agent_profiles_are_listed_and_loaded_from_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        crate::agent_config::upsert_profile(ws.path(), dev_profile()).unwrap();
+        let mut state = session_for(ws.path());
+
+        super::dispatch_nav_command("/agent list", &mut state);
+        assert!(
+            last_notice(&state).contains("- dev"),
+            "{}",
+            last_notice(&state)
+        );
+
+        super::dispatch_nav_command("/agent load dev", &mut state);
+        assert_eq!(last_notice(&state), "Loaded profile `dev`.");
+        assert_eq!(state.active_profile.as_deref(), Some("dev"));
+        assert_eq!(state.selected_model(), "model-of-the-dev-profile");
+    }
+
+    /// A turn takes its active profile's limits and prompt from the session's
+    /// workspace (SPEC R-UI.11).
+    #[test]
+    fn a_turn_reads_its_active_profile_from_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        crate::agent_config::upsert_profile(ws.path(), dev_profile()).unwrap();
+        let mut state = session_for(ws.path());
+        state.active_profile = Some("dev".into());
+
+        let cfg = super::mcp_chat_config(&state);
+        assert_eq!(cfg.max_turns, 42);
+        let prompt = super::build_system_prompt(&state);
+        assert!(
+            prompt.contains("Answer as the other workspace's profile."),
+            "{prompt}"
+        );
+    }
+
+    /// The project's own prompts are the session's workspace's (SPEC R-UI.11).
+    #[test]
+    fn the_projects_prompts_are_read_from_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path().join(".ahma");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("prompts.toml"),
+            "[agent]\nsystem = \"PROMPT-OF-THE-OTHER-WORKSPACE\"\n",
+        )
+        .unwrap();
+        let mut state = session_for(ws.path());
+        state.mcp_enabled = true;
+
+        let prompt = super::build_system_prompt(&state);
+        assert!(prompt.contains("PROMPT-OF-THE-OTHER-WORKSPACE"), "{prompt}");
+    }
+
+    /// `/agent save` and `/agent delete` write the session's workspace (SPEC
+    /// R-UI.11).
+    #[test]
+    fn agent_profiles_are_saved_to_and_deleted_from_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut state = session_for(ws.path());
+        let saved = |ws: &std::path::Path| {
+            crate::agent_config::load_profiles(ws)
+                .unwrap()
+                .profiles
+                .contains_key("dev")
+        };
+
+        super::dispatch_nav_command("/agent save dev", &mut state);
+        assert_eq!(last_notice(&state), "Saved profile `dev`.");
+        assert!(saved(ws.path()));
+
+        super::dispatch_nav_command("/agent delete dev", &mut state);
+        assert_eq!(last_notice(&state), "Deleted profile `dev`.");
+        assert!(!saved(ws.path()));
+    }
+
+    /// `/export markdown` writes under the session's workspace, as its row in
+    /// the command table says (SPEC R-UI.11).
+    #[test]
+    fn an_export_is_written_under_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut state = session_for(ws.path());
+
+        super::dispatch_nav_command("/export markdown", &mut state);
+        let exports = ws.path().join(".ahma").join("exports");
+        let written = std::fs::read_dir(&exports)
+            .unwrap_or_else(|e| panic!("{}: {e}", exports.display()))
+            .count();
+        assert_eq!(written, 1);
+        let said = last_notice(&state);
+        assert!(said.contains(&exports.display().to_string()), "{said}");
+    }
+
+    /// The session file is written to the session's workspace, and the next
+    /// session for that folder starts on it (SPEC R-UI.11).
+    #[test]
+    fn the_session_file_is_written_to_the_sessions_workspace() {
+        let ws = tempfile::tempdir().unwrap();
+        let state = session_for(ws.path());
+        let cfg = crate::session_config::TuiSessionConfig {
+            provider: "Ollama".into(),
+            model: "chosen-here".into(),
+            provider_url: Some("http://127.0.0.1:9/v1".into()),
+            mcp_enabled: true,
+            active_profile: None,
+            window_llms: Default::default(),
+            recent: Vec::new(),
+        };
+
+        super::write_session_file(&state, &cfg);
+        let saved = crate::session_config::TuiSessionConfig::load(ws.path())
+            .unwrap()
+            .expect("written under the workspace");
+        assert_eq!(saved.model, "chosen-here");
+
+        let next = AppState::in_workspace("http://127.0.0.1:9", "HTTP", true, Some(ws.path()));
+        assert_eq!(next.selected_model(), "chosen-here");
+    }
+
+    /// A session with no workspace has nowhere to keep these files: it says
+    /// so and writes nothing, and above all not into the current directory. A
+    /// command that is not `/agent` is still answered as itself.
+    #[test]
+    fn a_session_with_no_workspace_says_so_and_writes_nothing() {
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace.clear();
+        let here = std::env::current_dir().unwrap().join(".ahma");
+
+        for cmd in ["/agent list", "/agent save dev", "/export markdown"] {
+            super::dispatch_nav_command(cmd, &mut state);
+            let said = last_notice(&state);
+            assert!(said.contains("no workspace folder"), "{cmd}: {said}");
+        }
+        assert!(!here.join("agent-profiles.toml").exists());
+        assert!(!here.join("exports").exists());
+
+        super::dispatch_nav_command("/tools", &mut state);
+        assert_eq!(last_notice(&state), "No tools discovered yet.");
+    }
+
+    /// An active profile's turn log goes under the session's workspace (SPEC
+    /// R-UI.11).
+    #[tokio::test]
+    async fn a_profiles_turn_log_is_appended_under_the_sessions_workspace() {
+        use ahma_common::timeouts::{TestTimeouts, TimeoutCategory};
+        let ws = tempfile::tempdir().unwrap();
+        let mut state = session_for(ws.path());
+        state.active_profile = Some("dev".into());
+
+        super::append_profile_transcript(&state);
+        let log_dir = ws.path().join(".ahma").join("conversations").join("dev");
+        let appended = ahma_mcp::test_utils::concurrency::wait_for_condition(
+            TestTimeouts::get(TimeoutCategory::Quick),
+            TestTimeouts::poll_interval(),
+            || async { log_dir.is_dir() },
+        )
+        .await;
+        assert!(appended, "nothing under {}", log_dir.display());
     }
 
     fn last_notice(state: &AppState) -> String {

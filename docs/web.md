@@ -186,7 +186,7 @@ Pair from a profile whose extensions you trust. Where the OS has no filesystem b
 
 | Flag | Meaning |
 |---|---|
-| `[PATH]` | Sandbox scope for the session (default: the current directory). |
+| `[PATH]` | Sandbox scope for the session (default: the current directory). The saved model and agent profiles are read from this folder's `.ahma/`. |
 | `--port N` | Port on loopback. `0` (default) picks a free one. |
 | `--no-open` | Do not open a browser. |
 | `--no-copy` | Do not copy the pairing code to the clipboard; type it from the terminal. |

@@ -36,7 +36,8 @@ servers and many desktops lack), and on a Windows machine without the WebView2 r
 **From an agent** (`/ahma desktop`), on macOS: the agent calls ahma's `ahma_command` tool and ahma
 opens the window for the workspace itself, outside the sandbox. Elsewhere, where the fallback to
 `ahma web` would put the pairing code on a clipboard a sandboxed command can read, the agent asks
-you to run it (SPEC R-PROC.7).
+you to run it (SPEC R-PROC.7). The window uses that workspace's saved model and agent profiles,
+not another folder's.
 
 ## What the window may do that a browser tab may not
 
@@ -48,7 +49,7 @@ is yours as a terminal is: nothing else can connect to it. So it also runs:
 | `!command` | Runs `command` in your shell, **outside the sandbox**, in the session's folder. The conversation says what was started, and its output is in the work list, marked as run outside the sandbox. |
 | `/sync`, `/async`, `/minimize on\|off` | Saved to `~/.ahma/settings.toml`. |
 | `/provider add …`, `/provider numctx …` | Saved to your provider configuration. |
-| `/agent list\|save\|load\|delete` | Your agent profiles. |
+| `/agent list\|save\|load\|delete` | This workspace's agent profiles (`.ahma/agent-profiles.toml`). |
 | `/mcp add http\|stdio …`, `/mcp remove …`, `/mcp on\|off` | Changes which MCP servers ahma uses. `/mcp add stdio` stores a program ahma will start. |
 | `/log file <path>` | Starts a log monitor on that file. |
 
@@ -81,7 +82,7 @@ session and none of this applies.
 
 | Flag | Meaning |
 |---|---|
-| `[PATH]` | Sandbox scope for the session (default: the current directory). |
+| `[PATH]` | Sandbox scope for the session (default: the current directory). The saved model and agent profiles are read from this folder's `.ahma/`. |
 | `--foreground` | Stay attached to this terminal until the window closes. |
 | `--connect URL` | Server to monitor, as for `ahma tui`; default is the per-user hub. |
 | `--profile NAME` | Launch with a specific agent profile. |

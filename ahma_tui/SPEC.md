@@ -559,6 +559,27 @@ takes is a seam, and these rules keep it.
   that is no server says so and names the ones there are, and writes nothing. A server that
   an editor's own MCP configuration names is merged in each time the list is loaded, so
   removing it lasts for the session: the reply says that, and to remove it there.
+- **R-UI.11 — What a session keeps for a folder is kept in that folder.** A session is for
+  one workspace (`AppState::workspace`): the path a surface was opened with, else the
+  directory it was started in. What it keeps for that workspace is read from and written to
+  the workspace's `.ahma/`: the session file (`session.toml`: the model in use, the recent
+  models, whether MCP is on, the active profile), agent profiles (`agent-profiles.toml`:
+  `/agent list|save|load|delete` and `--profile`), the project's prompts (`prompts.toml`), an
+  active profile's turn log (`conversations/`) and `/export markdown` (`exports/`). Never the
+  process's current directory. The two differ whenever a surface is opened for a folder it was not
+  started in: `ahma tui <path>`, `ahma web <path>`, `ahma desktop <path>`, and every surface
+  an agent opens (root R-PROC.7), which starts in the hub's runtime directory (root
+  R-HUB.12). Read from the current directory, the model chosen in one workspace was the
+  model of every other window an agent opened, and a workspace's own profiles were not
+  found. `AppState::workspace_dir` is the one place the folder comes from. A session with no
+  workspace has no such files: a command that needs one says so, and nothing is written.
+  **The MCP server list (`mcp-clients.toml`, R-UI.10) is not among them yet**, and is still
+  read from the directory the process started in. A listed stdio server is started when the
+  session starts, outside the sandbox and before any question is asked, and an agent can
+  open a surface for a folder without a human step (root R-PROC.7): reading the folder's own
+  list would let a file in a repository start a program. Until that is decided, a surface
+  opened for another folder does not see that folder's servers, and an external stdio server
+  it starts is told the starting directory as its root.
 
 ### R25: Tool-call session reuse (TUI chat)
 
