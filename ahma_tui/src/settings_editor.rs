@@ -4,6 +4,7 @@
 //! navigator.  Users can browse categorized settings, toggle booleans with
 //! Space, edit numbers/strings, and persist changes to `~/.ahma/settings.toml`.
 
+use ahma_common::approver::ApproverSurface;
 use ahma_common::config::{AhmaSettings, SettingsTier, dotted_settings_tier};
 
 // ─── Setting categories ───────────────────────────────────────────────────────
@@ -448,10 +449,14 @@ impl SettingsEditor {
     /// Silence was the defect here: security-tier rows and every string/numeric
     /// row simply ignored the keypress, so most of the panel looked broken
     /// rather than read-only.
-    pub fn toggle_current(&mut self) {
+    ///
+    /// `surface` is the surface of the session the panel is open in: an Access
+    /// row writes the permission ledger at once, and its record names who
+    /// made the change (SPEC R-GUI.7).
+    pub fn toggle_current(&mut self, surface: &ApproverSurface) {
         let category = self.current_category();
         if category == SettingsCategory::Access {
-            self.access_action(self.selected_item);
+            self.access_action(self.selected_item, surface);
             return;
         }
         let mut items = self.items_for_category(category);
@@ -499,11 +504,14 @@ impl SettingsEditor {
     /// panel opened: everything the panel does not edit — tool approvals,
     /// trusted folders, scope grants, web domains, the chosen model — comes
     /// from disk, so a grant recorded while the panel was open is kept.
-    pub fn save(&mut self) {
+    ///
+    /// `surface` is the surface of the session the panel is open in, which
+    /// the records name as who changed each key (SPEC R-GUI.7).
+    pub fn save(&mut self, surface: &ApproverSurface) {
         let edited = self.settings.clone();
         // Audited (SPEC R-CFG10.5): each key the panel changed gets a record.
         let saved = AhmaSettings::update_audited(
-            &ahma_common::approver::ApproverSurface::Tui,
+            surface,
             &ahma_common::timestamp::rfc3339_local_now(),
             |on_disk| {
                 // The ledger keys of `[sandbox]` (grants: scopes, SSH
@@ -751,8 +759,9 @@ impl SettingsEditor {
 
     /// Carry out the Access row's change on its second keypress (the first
     /// only says what would happen). Writes go straight to the permission
-    /// ledger through the audited helpers, never through `save`.
-    fn access_action(&mut self, index: usize) {
+    /// ledger through the audited helpers, never through `save`, and are
+    /// recorded as made on `surface` (SPEC R-GUI.7).
+    fn access_action(&mut self, index: usize, surface: &ApproverSurface) {
         let folder = self.workspace.display().to_string();
         let trusted = ahma_core::approvals::is_workspace_trusted(&self.workspace);
         let preview = match index {
@@ -777,11 +786,11 @@ impl SettingsEditor {
         }
         self.pending_confirm = None;
         let result = match index {
-            0 if trusted => ahma_core::approvals::untrust_workspace(&self.workspace)
+            0 if trusted => ahma_core::approvals::untrust_workspace_from(&self.workspace, surface)
                 .map(|_| format!("✓ No longer trusting {folder}")),
-            0 => ahma_core::approvals::trust_workspace(&self.workspace)
+            0 => ahma_core::approvals::trust_workspace_from(&self.workspace, surface)
                 .map(|()| format!("✓ Trusting {folder}")),
-            _ => ahma_core::approvals::forget_tool_approvals(&self.workspace)
+            _ => ahma_core::approvals::forget_tool_approvals_from(&self.workspace, surface)
                 .map(|n| format!("✓ Forgot {n} always-allowed tool(s)")),
         };
         let message = match result {
@@ -1040,13 +1049,13 @@ mod tests {
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Sync
         );
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Async
         );
         assert!(editor.dirty);
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Sync,
@@ -1058,7 +1067,7 @@ mod tests {
     fn reset_to_default() {
         let mut editor = SettingsEditor::default();
         editor.item_down(); // Tools → execution_mode (default async)
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Sync
@@ -1114,7 +1123,7 @@ mod tests {
 
         let mut editor = SettingsEditor::default();
         editor.item_down(); // Tools → execution_mode
-        editor.toggle_current(); // async → sync
+        editor.toggle_current(&ApproverSurface::Tui); // async → sync
 
         editor.settings.save_to(&path).unwrap();
 
@@ -1142,7 +1151,7 @@ mod tests {
         // Sandbox item 0 is security-tier (CLI-flag-only per R-CFG2.3).
         editor.category_down();
         assert_eq!(editor.current_category(), SettingsCategory::Sandbox);
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         let (msg, _) = editor.status_message.clone().expect("must explain");
         assert!(msg.contains("security-tier"), "got: {msg}");
         assert!(
@@ -1155,7 +1164,7 @@ mod tests {
         while editor.current_category() != SettingsCategory::Logging {
             editor.category_down();
         }
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         let (msg, _) = editor.status_message.clone().expect("must explain");
         assert!(msg.contains("settings.toml"), "got: {msg}");
         assert!(!editor.dirty);
@@ -1171,7 +1180,7 @@ mod tests {
             ..Default::default()
         };
         editor.item_down();
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert!(editor.dirty);
 
         editor.close();
@@ -1547,7 +1556,7 @@ mod tests {
         editor.category_down();
         assert_eq!(editor.current_category(), SettingsCategory::Sandbox);
         let before = editor.settings().sandbox.disable;
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(editor.settings().sandbox.disable, before);
         assert!(!editor.dirty);
     }
@@ -1561,13 +1570,13 @@ mod tests {
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Async
         );
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Sync
         );
         assert!(editor.dirty);
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert_eq!(
             editor.settings().tools.execution_mode,
             ExecutionPolicy::Async,
@@ -1787,20 +1796,122 @@ mod tests {
         let mut editor = SettingsEditor::default();
         editor.open_at(&project, "trust this folder");
 
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert!(!ahma_core::approvals::is_workspace_trusted(&project));
         let (msg, _) = editor.status_message.clone().unwrap();
         assert!(msg.contains("Space to confirm"), "{msg}");
 
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert!(ahma_core::approvals::is_workspace_trusted(&project));
         assert!(!editor.dirty, "applied directly, not left for [s]");
 
         // And back, again only on the second press.
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert!(ahma_core::approvals::is_workspace_trusted(&project));
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         assert!(!ahma_core::approvals::is_workspace_trusted(&project));
+        unsafe {
+            std::env::remove_var("AHMA_TEST_HOME");
+        }
+    }
+
+    /// The surface of each audit record about `subject`, oldest first.
+    fn audited(subject: &str) -> Vec<String> {
+        let log = ahma_common::permissions::audit_path().expect("a home");
+        ahma_common::permissions::read_audit_entries(&log)
+            .into_iter()
+            .filter(|e| e.subject == subject)
+            .map(|e| e.surface.unwrap_or_else(|| "none".to_string()))
+            .collect()
+    }
+
+    /// An Access row's change is recorded under the surface it was made on
+    /// (SPEC R-GUI.7), in the saved entry and in the audit log. The panel wrote
+    /// `tui` whoever pressed; a terminal's change still says `tui`.
+    #[test]
+    fn an_access_change_is_recorded_under_the_surface_that_made_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe {
+            std::env::set_var("AHMA_TEST_HOME", home.path());
+        }
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let saved = || -> Vec<Option<String>> {
+            let ledger = AhmaSettings::load().permissions;
+            ledger
+                .tool_approvals
+                .into_iter()
+                .map(|a| a.surface)
+                .collect()
+        };
+
+        for (surface, name) in [
+            (ApproverSurface::Desktop, "desktop"),
+            (ApproverSurface::Tui, "tui"),
+        ] {
+            let mut editor = SettingsEditor::default();
+            // Row 0: trust the folder, then stop, each on its second press.
+            editor.open_at(&project, "trust this folder");
+            editor.toggle_current(&surface);
+            editor.toggle_current(&surface);
+            assert!(ahma_core::approvals::is_workspace_trusted(&project));
+            assert_eq!(saved(), [Some(name.to_string())], "the saved entry");
+            editor.toggle_current(&surface);
+            editor.toggle_current(&surface);
+            assert!(!ahma_core::approvals::is_workspace_trusted(&project));
+
+            // Row 1: forget a tool that was always allowed somewhere else.
+            ahma_core::approvals::remember_tool_approval_from(
+                &project,
+                "write_file",
+                &ApproverSurface::Harness,
+            )
+            .unwrap();
+            editor.item_down();
+            editor.toggle_current(&surface);
+            editor.toggle_current(&surface);
+            assert!(saved().is_empty(), "the tool was forgotten");
+        }
+
+        // Trusted and untrusted in the window, then in a terminal.
+        assert_eq!(
+            audited(ahma_common::permissions::TRUSTED_WORKSPACE_TOOL),
+            ["desktop", "desktop", "tui", "tui"]
+        );
+        // Allowed in the agent's prompt each time, forgotten in the panel.
+        assert_eq!(
+            audited("write_file"),
+            ["harness", "desktop", "harness", "tui"]
+        );
+        unsafe {
+            std::env::remove_var("AHMA_TEST_HOME");
+        }
+    }
+
+    /// A save is recorded under the surface it was made on (SPEC R-GUI.7,
+    /// R-CFG10.5), which was `tui` whoever saved; a terminal's still is.
+    #[test]
+    fn a_save_is_recorded_under_the_surface_that_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe {
+            std::env::set_var("AHMA_TEST_HOME", dir.path());
+        }
+
+        // Tools → execution mode: to sync from the window, back from a terminal.
+        for surface in [ApproverSurface::Desktop, ApproverSurface::Tui] {
+            let mut editor = SettingsEditor::default();
+            editor.open();
+            editor.item_down();
+            editor.toggle_current(&surface);
+            editor.save(&surface);
+            assert!(!editor.dirty, "{:?}", editor.status_message);
+        }
+
+        assert_eq!(audited("tools.execution_mode"), ["desktop", "tui"]);
         unsafe {
             std::env::remove_var("AHMA_TEST_HOME");
         }
@@ -1810,7 +1921,7 @@ mod tests {
     fn model_rows_say_how_to_change_the_model() {
         let mut editor = SettingsEditor::default();
         editor.open_at(std::path::Path::new("/ws"), "agent.model");
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         let (msg, _) = editor.status_message.clone().unwrap();
         assert!(msg.contains("/model"), "{msg}");
     }
@@ -1836,9 +1947,9 @@ mod tests {
         .unwrap();
 
         editor.item_down();
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         editor.dirty = true;
-        editor.save();
+        editor.save(&ApproverSurface::Tui);
 
         let reloaded = AhmaSettings::load();
         assert_eq!(reloaded.tools.execution_mode, ExecutionPolicy::Sync);
@@ -1883,9 +1994,9 @@ mod tests {
         AhmaSettings::update(|s| s.sandbox.ssh_sign = vec![grant("sshsig:new")]).unwrap();
 
         editor.item_down();
-        editor.toggle_current();
+        editor.toggle_current(&ApproverSurface::Tui);
         editor.dirty = true;
-        editor.save();
+        editor.save(&ApproverSurface::Tui);
 
         let kept: Vec<String> = AhmaSettings::load()
             .sandbox
@@ -1908,11 +2019,11 @@ mod tests {
             std::env::set_var("AHMA_TEST_HOME", dir.path());
         }
         let mut editor = SettingsEditor::default();
-        // Mutate a value, then persist via the no-arg save() (uses settings_path()).
+        // Mutate a value, then persist via save() (uses settings_path()).
         editor.item_down(); // Tools → execution_mode (default async)
-        editor.toggle_current(); // → sync
+        editor.toggle_current(&ApproverSurface::Tui); // → sync
         editor.dirty = true;
-        editor.save();
+        editor.save(&ApproverSurface::Tui);
 
         assert!(!editor.dirty, "save() should clear dirty");
         let (msg, _) = editor

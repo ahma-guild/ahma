@@ -18,6 +18,7 @@
 
 use std::path::Path;
 
+use ahma_common::approver::ApproverSurface;
 use ahma_common::config::SettingsFile;
 use ahma_common::doctor::Fix;
 use ahma_mcp::setup_plan::{
@@ -495,8 +496,8 @@ impl SetupView {
     }
 
     /// Record `answer` for the proposal on screen and move on; with the last
-    /// answer in, apply what was said yes to.
-    fn answer(&mut self, answer: Answer) {
+    /// answer in, apply what was said yes to, as answered on `surface`.
+    fn answer(&mut self, answer: Answer, surface: &ApproverSurface) {
         let Some(item) = self.plan.items.get(self.at) else {
             return;
         };
@@ -515,25 +516,24 @@ impl SetupView {
         self.answers.push((id, answer));
         match self.next_unanswered_from(self.at + 1) {
             Some(next) => self.at = next,
-            None => self.finish(),
+            None => self.finish(surface),
         }
     }
 
     /// Every proposal has an answer: apply the yeses, remember the noes, and
-    /// show what happened.
-    fn finish(&mut self) {
+    /// show what happened. `surface` is who answered: each change applied is
+    /// recorded under it (SPEC R-GUI.7).
+    fn finish(&mut self, surface: &ApproverSurface) {
         let Some(env) = self.env.clone() else { return };
         let items = self.plan.items.clone();
         let now = ahma_common::timestamp::rfc3339_local_now();
-        // Applying a proposal is the terminal's alone (SPEC R-GUI.9).
-        let surface = ahma_common::approver::ApproverSurface::Tui;
         let mut outcomes = Vec::new();
         let mut declined: Vec<&Proposal> = Vec::new();
         for item in &items {
             let title = item.proposal.title.clone();
             match self.answer_of(&item.proposal.change.identity()) {
                 Some(Answer::Yes) => {
-                    outcomes.push(match apply(&env, &item.proposal, &surface, &now) {
+                    outcomes.push(match apply(&env, &item.proposal, surface, &now) {
                         Ok(done) => Outcome::Applied {
                             title,
                             done,
@@ -831,10 +831,12 @@ impl SetupView {
 
     // ── Keys ────────────────────────────────────────────────────────────────
 
-    /// Handle a key. Returns what the app should do next.
-    pub fn handle_key(&mut self, key: KeyEvent) -> Action {
+    /// Handle a key. Returns what the app should do next. `surface` is the
+    /// surface of the session the view is open in: the last answer applies
+    /// the yeses, and each is recorded as given there (SPEC R-GUI.7).
+    pub fn handle_key(&mut self, key: KeyEvent, surface: &ApproverSurface) -> Action {
         match self.mode {
-            Mode::Review => self.review_key(key),
+            Mode::Review => self.review_key(key, surface),
             Mode::Done => self.done_key(key),
             Mode::Browse => self.browse_key(key),
         }
@@ -852,7 +854,7 @@ impl SetupView {
         })
     }
 
-    fn review_key(&mut self, key: KeyEvent) -> Action {
+    fn review_key(&mut self, key: KeyEvent, surface: &ApproverSurface) -> Action {
         if let Some(action) = self.tell_ahma(key) {
             return action;
         }
@@ -861,8 +863,8 @@ impl SetupView {
                 self.close();
                 return Action::Close;
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => self.answer(Answer::Yes),
-            KeyCode::Char('n') | KeyCode::Char('N') => self.answer(Answer::No),
+            KeyCode::Char('y') | KeyCode::Char('Y') => self.answer(Answer::Yes, surface),
+            KeyCode::Char('n') | KeyCode::Char('N') => self.answer(Answer::No, surface),
             KeyCode::Left
             | KeyCode::Up
             | KeyCode::Char('h')
@@ -1020,8 +1022,11 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    /// The surface these tests answer from unless they say otherwise.
+    const TUI: ApproverSurface = ApproverSurface::Tui;
+
     fn press(v: &mut SetupView, c: char) -> Action {
-        v.handle_key(key(KeyCode::Char(c)))
+        v.handle_key(key(KeyCode::Char(c)), &TUI)
     }
 
     /// A view over a fresh project folder and a home of its own: the default test
@@ -1253,13 +1258,53 @@ mod tests {
         assert_eq!(later.declined_hidden(), 1);
     }
 
+    /// Answer yes to the GPU and no to the rest from `surface`, and return
+    /// what the audit log then holds, as `<key> by <surface>`.
+    fn audited_after_a_yes_from(surface: &ApproverSurface) -> Vec<String> {
+        let (mut v, f) = view();
+        f.two_proposals(&mut v);
+        while v.mode() == Mode::Review {
+            let c = if title(&v).contains("GPU") { 'y' } else { 'n' };
+            v.handle_key(key(KeyCode::Char(c)), surface);
+        }
+        assert!(f.settings().sandbox.allow_gpu, "the yes was applied");
+        let log = ahma_common::permissions::audit_path().expect("a home");
+        ahma_common::permissions::read_audit_entries(&log)
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} by {}",
+                    e.subject,
+                    e.surface.as_deref().unwrap_or("none")
+                )
+            })
+            .collect()
+    }
+
+    /// A yes is applied as given on the surface it was answered on (SPEC
+    /// R-GUI.7). The view recorded every change as the terminal's, whoever
+    /// answered.
+    #[test]
+    fn a_yes_is_recorded_under_the_surface_that_answered() {
+        assert_eq!(
+            audited_after_a_yes_from(&ApproverSurface::Desktop),
+            ["sandbox.allow_gpu by desktop"]
+        );
+    }
+
+    /// And a terminal's yes is recorded as `tui`, as it always was.
+    #[test]
+    fn a_yes_in_a_terminal_is_still_recorded_as_the_terminals() {
+        assert_eq!(audited_after_a_yes_from(&TUI), ["sandbox.allow_gpu by tui"]);
+    }
+
     #[test]
     fn going_back_changes_an_answer_before_anything_is_applied() {
         let (mut v, f) = view();
         f.two_proposals(&mut v);
         press(&mut v, 'y');
         assert_eq!(v.card().unwrap().position, 2);
-        v.handle_key(key(KeyCode::Left));
+        v.handle_key(key(KeyCode::Left), &TUI);
         let card = v.card().unwrap();
         assert_eq!(card.position, 1);
         assert_eq!(
@@ -1284,7 +1329,7 @@ mod tests {
         let (mut v, f) = view();
         f.two_proposals(&mut v);
         press(&mut v, 'y');
-        assert_eq!(v.handle_key(key(KeyCode::Esc)), Action::Close);
+        assert_eq!(v.handle_key(key(KeyCode::Esc), &TUI), Action::Close);
         assert!(!v.open);
         assert!(!f.settings().sandbox.allow_gpu);
         assert!(f.settings().tools.source_readers.is_empty());
@@ -1318,7 +1363,7 @@ mod tests {
         press(&mut v, 'y');
         assert_eq!(v.mode(), Mode::Review, "the first y only asks again");
         assert!(v.status.as_deref().unwrap().contains("press y again"));
-        v.handle_key(key(KeyCode::Right)); // moving cancels it
+        v.handle_key(key(KeyCode::Right), &TUI); // moving cancels it
         press(&mut v, 'y');
         assert_eq!(v.mode(), Mode::Review, "so this y is a first y again");
         press(&mut v, 'y');
@@ -1372,7 +1417,7 @@ mod tests {
         assert_eq!(press(&mut v, 'y'), Action::None);
         assert_eq!(press(&mut v, 'n'), Action::None);
         assert!(v.open);
-        assert_eq!(v.handle_key(key(KeyCode::Enter)), Action::Close);
+        assert_eq!(v.handle_key(key(KeyCode::Enter), &TUI), Action::Close);
         assert!(!v.open);
     }
 
@@ -1445,7 +1490,7 @@ mod tests {
         assert!(rows[0].text.contains("[you]"), "{}", rows[0].text);
         assert!(v.detail_lines().iter().any(|l| l.contains("default:")));
 
-        v.handle_key(key(KeyCode::Char('a')));
+        v.handle_key(key(KeyCode::Char('a')), &TUI);
         let all = v.rows();
         assert!(all.len() > 50, "every setting is listed: {}", all.len());
         assert!(
@@ -1483,13 +1528,13 @@ mod tests {
     fn the_sections_cycle_and_numbers_jump() {
         let (mut v, _ws) = view();
         v.go(Section::Install);
-        v.handle_key(key(KeyCode::Tab));
+        v.handle_key(key(KeyCode::Tab), &TUI);
         assert_eq!(v.section(), Section::Settings);
-        v.handle_key(key(KeyCode::BackTab));
+        v.handle_key(key(KeyCode::BackTab), &TUI);
         assert_eq!(v.section(), Section::Install);
-        v.handle_key(key(KeyCode::BackTab));
+        v.handle_key(key(KeyCode::BackTab), &TUI);
         assert_eq!(v.section(), Section::Allow, "wraps");
-        v.handle_key(key(KeyCode::Char('3')));
+        v.handle_key(key(KeyCode::Char('3')), &TUI);
         assert_eq!(v.section(), Section::Allow);
         let rows = v.rows();
         for profile in [
@@ -1519,7 +1564,7 @@ mod tests {
     #[test]
     fn escape_closes_the_view() {
         let (mut v, _ws) = view();
-        assert_eq!(v.handle_key(key(KeyCode::Esc)), Action::Close);
+        assert_eq!(v.handle_key(key(KeyCode::Esc), &TUI), Action::Close);
         assert!(!v.open);
     }
 }
