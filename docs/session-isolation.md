@@ -39,7 +39,7 @@ Session isolation resolves these issues by spinning up a dedicated, isolated `ah
 ```
 
 1. **Initialization**: When a client initializes a connection, the HTTP bridge generates a unique Session ID (UUID) and returns it in the `Mcp-Session-Id` header.
-2. **Dedicated Subprocess**: The bridge spawns a fresh `ahma serve stdio` subprocess dedicated exclusively to that session.
+2. **Dedicated Subprocess**: The bridge spawns a fresh `ahma serve stdio` subprocess dedicated exclusively to that session. Its stdout carries JSON-RPC frames only: a line that is not one is dropped and logged at `warn`, on one line, redacted and clipped to 200 characters (SPEC R-LOG.10).
 3. **Roots exchange**: the client answers `roots/list`, during the handshake (2025-11-25 clients) or with its first tool call (2026-07-28 clients such as Claude Code, SPEC R-HUB.4.3).
 4. **Sandbox Locking**: The subprocess uses the first roots list to configure and lock its kernel-level sandbox scope. Once locked, this scope cannot be changed (a security invariant).
 5. **Teardown**: a session ends on `DELETE /mcp`, when its client misses consecutive liveness pings, or when it is the oldest inactive session and `--max-sessions` (default 50) is reached. Its worker is stopped with it.

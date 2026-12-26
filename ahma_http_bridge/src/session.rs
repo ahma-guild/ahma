@@ -1369,6 +1369,24 @@ fn broadcast_to_subscribers(session: &Arc<Session>, value: &Value, line: &str) {
     let _ = session.broadcast_tx.send((id, line.to_string()));
 }
 
+/// Longest part of a worker line that is not a frame written to the log, in
+/// characters (root SPEC R-LOG.10).
+const UNPARSED_LINE_LOG_MAX_CHARS: usize = 200;
+
+/// The log text for a line on a worker's stdout that is not JSON (root SPEC
+/// R-LOG.10).
+///
+/// Such a line is whatever the worker, or a program it started, printed where
+/// a frame was expected: a panic message, a banner, a command's output. It
+/// was logged whole at `warn`. It is now redacted by the function operation
+/// output goes through and clipped, with a note of how much was cut.
+fn unparsed_line_log_text(line: &str) -> String {
+    format!(
+        "Failed to parse JSON from subprocess: {}",
+        ahma_log_monitor::safe_log_text(line, UNPARSED_LINE_LOG_MAX_CHARS)
+    )
+}
+
 /// Process a single line received from subprocess stdout.
 ///
 /// Routes JSON-RPC responses to waiting callers; broadcasts everything else
@@ -1382,7 +1400,7 @@ fn dispatch_subprocess_line(session: &Arc<Session>, line: &str, colored_output: 
     }
 
     let Ok(value) = serde_json::from_str::<Value>(line) else {
-        warn!(session_id = %session.id, "Failed to parse JSON from subprocess: {}", line);
+        warn!(session_id = %session.id, "{}", unparsed_line_log_text(line));
         return;
     };
 
@@ -3320,6 +3338,33 @@ mod session_logic_tests {
             false,
         );
         assert!(session.is_sandbox_locked());
+    }
+
+    /// R-LOG.10: a worker line that is not a frame is logged redacted and
+    /// clipped, not whole.
+    #[test]
+    fn an_unparsed_worker_line_is_logged_redacted_and_clipped() {
+        let line = format!(
+            "thread 'main' panicked: Authorization: Bearer CANARYvalue0123456789 {}",
+            "x".repeat(5_000)
+        );
+        let text = unparsed_line_log_text(&line);
+        assert!(
+            text.starts_with("Failed to parse JSON from subprocess: thread 'main' panicked: "),
+            "the start of the line is not shown"
+        );
+        assert!(!text.contains("CANARY"), "a secret in the line was logged");
+        assert!(
+            text.ends_with(" more characters not shown]"),
+            "the cut is not noted"
+        );
+        assert!(text.chars().count() < 300, "the logged text is not bounded");
+
+        // A short line is shown as it is.
+        assert_eq!(
+            unparsed_line_log_text("this is not json"),
+            "Failed to parse JSON from subprocess: this is not json"
+        );
     }
 
     #[test]
