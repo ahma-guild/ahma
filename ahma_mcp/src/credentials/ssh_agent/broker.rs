@@ -94,6 +94,52 @@ pub enum BrokerEvent {
     RefusedOperation(String),
 }
 
+/// What ahma's log says about `event` (root SPEC R-LOG.7): the outcome, the
+/// key's fingerprint and type, and the server's host-key fingerprint.
+///
+/// A fingerprint identifies a key to someone who already holds it and says
+/// nothing to anyone else. The rest of the event is about a person: a key's
+/// comment is usually `user@host` or an email address, the `known_hosts`
+/// names are where they connect, and the login name is who they are there.
+/// None of it is written, nor is a refusal's reason, which quotes the comment
+/// and the names, nor a namespace's name, which the command chooses. The
+/// event itself is unchanged: the observer and the command's result still
+/// get all of it.
+fn log_text(event: &BrokerEvent) -> String {
+    match event {
+        BrokerEvent::Signed { request, via_agent } => format!(
+            "signed key={} kind={:?} via={} {}",
+            request.key_fingerprint,
+            request.key_kind,
+            if *via_agent { "agent" } else { "key-file" },
+            destination_log_text(&request.destination)
+        ),
+        BrokerEvent::Refused { request, .. } => format!(
+            "refused key={} kind={:?} {}",
+            request.key_fingerprint,
+            request.key_kind,
+            destination_log_text(&request.destination)
+        ),
+        BrokerEvent::RefusedOperation(what) => format!("refused operation: {what:?}"),
+    }
+}
+
+/// The part of [`log_text`] that says where a signature would go.
+fn destination_log_text(destination: &Destination) -> String {
+    match destination {
+        Destination::Host {
+            host_key_fingerprint,
+            names,
+        } => format!(
+            "destination=host host_key={host_key_fingerprint} known_host={}",
+            !names.is_empty()
+        ),
+        Destination::Unbound { .. } => "destination=unbound".to_string(),
+        Destination::Namespace(_) => "destination=namespace".to_string(),
+        Destination::Unknown => "destination=unknown".to_string(),
+    }
+}
+
 /// Where the broker finds keys: the human's agent, and key files.
 #[derive(Debug, Clone)]
 pub struct KeySources {
@@ -151,7 +197,8 @@ impl Broker {
     }
 
     fn record(&self, event: BrokerEvent) {
-        tracing::info!(?event, "ssh broker");
+        // Outcome and fingerprints only (root SPEC R-LOG.7): see `log_text`.
+        tracing::info!("ssh broker: {}", log_text(&event));
         let observer = self.observer.lock().clone();
         if let Some(observer) = observer {
             observer(&event);
@@ -547,6 +594,140 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    // Root SPEC R-LOG.7. Stand-ins for a person's details in a sign request:
+    // a key comment, a `known_hosts` name and a login name. Every one holds
+    // `PERSONAL`, and no assertion below prints them.
+    const PERSONAL: &str = "CANARYpersonal";
+    const COMMENT: &str = "CANARYpersonal@laptop.example";
+    const HOST_NAME: &str = "git.CANARYpersonal.example";
+    const LOGIN: &str = "CANARYpersonal-login";
+
+    fn request_for(destination: Destination) -> SignRequest {
+        SignRequest {
+            key_fingerprint: PLAIN_ED25519_FP.into(),
+            key_comment: COMMENT.into(),
+            key_kind: SshKeyKind::Ed25519,
+            destination,
+        }
+    }
+
+    fn named_host() -> Destination {
+        Destination::Host {
+            host_key_fingerprint: PLAIN_P384_FP.into(),
+            names: vec![HOST_NAME.into()],
+        }
+    }
+
+    /// What the broker writes to ahma's log for each kind of event names no
+    /// person: not the key's comment, not where they connect, not who they
+    /// log in as, and not a refusal's reason, which quotes all three.
+    #[test]
+    fn the_log_line_holds_no_comment_host_name_or_login() {
+        let events = [
+            BrokerEvent::Signed {
+                request: request_for(named_host()),
+                via_agent: true,
+            },
+            BrokerEvent::Signed {
+                request: request_for(Destination::Namespace(format!("{PERSONAL}-ns"))),
+                via_agent: false,
+            },
+            BrokerEvent::Refused {
+                request: request_for(named_host()),
+                why: format!("did not sign for {HOST_NAME} with key ({COMMENT})"),
+            },
+            BrokerEvent::Refused {
+                request: request_for(Destination::Unbound { user: LOGIN.into() }),
+                why: format!("no session binding for {LOGIN}"),
+            },
+            BrokerEvent::Refused {
+                request: request_for(Destination::Unknown),
+                why: format!("unreadable request from {COMMENT}"),
+            },
+        ];
+        for (case, event) in events.iter().enumerate() {
+            let line = log_text(event);
+            assert!(
+                !line.contains(PERSONAL),
+                "case {case}: the log line names a person, a host or a login"
+            );
+            assert!(
+                line.contains(PLAIN_ED25519_FP),
+                "case {case}: the key's fingerprint is what identifies the key in the log"
+            );
+        }
+    }
+
+    /// The log line still says what happened and to which server key.
+    #[test]
+    fn the_log_line_says_the_outcome_and_the_fingerprints() {
+        let signed = log_text(&BrokerEvent::Signed {
+            request: request_for(named_host()),
+            via_agent: true,
+        });
+        assert_eq!(
+            signed,
+            format!(
+                "signed key={PLAIN_ED25519_FP} kind=Ed25519 via=agent destination=host \
+                 host_key={PLAIN_P384_FP} known_host=true"
+            )
+        );
+
+        let unknown_host = Destination::Host {
+            host_key_fingerprint: PLAIN_P384_FP.into(),
+            names: Vec::new(),
+        };
+        let refused = log_text(&BrokerEvent::Refused {
+            request: request_for(unknown_host),
+            why: "nobody approved it".into(),
+        });
+        assert_eq!(
+            refused,
+            format!(
+                "refused key={PLAIN_ED25519_FP} kind=Ed25519 destination=host \
+                 host_key={PLAIN_P384_FP} known_host=false"
+            )
+        );
+
+        let by_file = log_text(&BrokerEvent::Signed {
+            request: request_for(Destination::Namespace("git".into())),
+            via_agent: false,
+        });
+        assert!(
+            by_file.ends_with("via=key-file destination=namespace"),
+            "a key file signed, and the namespace is not named"
+        );
+
+        assert_eq!(
+            log_text(&BrokerEvent::RefusedOperation("message type 17".into())),
+            "refused operation: \"message type 17\""
+        );
+    }
+
+    /// The same holds for an event the broker itself made, from a real key
+    /// file and a real `known_hosts`: the fixture's comment is `fixture@ahma`
+    /// and its host is `github.com`.
+    #[tokio::test]
+    async fn a_signature_the_broker_made_is_logged_without_comment_or_host_name() {
+        let f = fixture(Decision::Allow);
+        let mut s = UnixStream::connect(&f.socket).await.unwrap();
+        let session = b"session-0123456789abcdef";
+        assert_eq!(call(&mut s, &bind(session, false)).await, proto::success());
+        let data = userauth(session);
+        let answer = call(&mut s, &proto::sign_request(&public_blob(), &data, 0)).await;
+        assert!(proto::parse_sign_response(&answer).is_some(), "signed");
+
+        let events = f.broker.events();
+        assert_eq!(events.len(), 1);
+        let line = log_text(&events[0]);
+        assert!(
+            !line.contains("fixture@ahma") && !line.contains("github.com"),
+            "the log line holds the key's comment or the server's name"
+        );
+        assert!(line.starts_with("signed "), "the outcome leads the line");
+        assert!(line.contains(&format!("host_key={PLAIN_ED25519_FP}")));
     }
 
     #[tokio::test]

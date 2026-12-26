@@ -137,6 +137,49 @@ async fn test_chat_completion_error_is_typed_and_classified() {
     assert!(text.contains("Incorrect API key provided"), "{text}");
 }
 
+/// Root SPEC R-LOG.5, over the wire. A gateway answers 401 with a page that
+/// echoes the request's credential and runs to tens of thousands of
+/// characters. The error the caller gets, which is logged, shown in the chat
+/// and saved in the transcript, holds neither the credential nor the page.
+#[tokio::test]
+async fn test_error_body_reaches_the_caller_redacted_and_clipped() {
+    // Stands in for a credential; not shaped like any provider's key. No
+    // assertion below prints it.
+    const CANARY: &str = "CANARYvalue0123456789";
+    let page = format!(
+        "401 Unauthorized. Request was: x-api-key: {CANARY} {}",
+        "padding ".repeat(5_000)
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_string(page))
+        .mount(&server)
+        .await;
+
+    let client = LlmClient::new(server.uri(), "test-model", None);
+    let err = client
+        .chat_completion_with_tools(&[json!({"role": "user", "content": "hi"})], &[])
+        .await
+        .expect_err("401 must fail the request");
+
+    assert_eq!(err.api_kind(), Some(ApiErrorKind::Auth));
+    let text = err.to_string();
+    assert!(
+        !text.contains(CANARY),
+        "the error's text still holds the credential the gateway echoed"
+    );
+    assert!(
+        text.contains("[REDACTED]"),
+        "the redactor's marker is in its place"
+    );
+    assert!(
+        text.chars().count() < 500,
+        "the error's text is bounded, got {} characters",
+        text.chars().count()
+    );
+}
+
 #[tokio::test]
 async fn test_detect_issues_sends_bearer_auth() {
     use wiremock::matchers::header;

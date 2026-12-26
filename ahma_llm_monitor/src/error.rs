@@ -29,22 +29,59 @@ pub enum ApiErrorKind {
     Other,
 }
 
+/// Longest provider-reported message an error keeps, in characters (root SPEC
+/// R-LOG.5). A provider's own messages are a sentence or two; what runs longer
+/// is a gateway's error page or an echo of the request.
+pub const PROVIDER_MESSAGE_MAX_CHARS: usize = 300;
+
+/// Longest part of a provider's error body written to the log at `debug`, in
+/// characters (root SPEC R-LOG.5).
+pub(crate) const PROVIDER_BODY_LOG_MAX_CHARS: usize = 2_000;
+
+/// Text a provider or gateway sent, made safe to log, show and save (root SPEC
+/// R-LOG.5): on one line, through the redactor command output goes through,
+/// then clipped to `max_chars` characters with a note of how much was cut.
+///
+/// A gateway's error can echo the request, its headers included, so the text
+/// is treated like any other output ahma did not write. It is flattened first
+/// because the redaction rules work on a line, and redacted before it is
+/// clipped so a secret cut in two by the limit cannot leave its first half
+/// behind.
+pub(crate) fn safe_provider_text(raw: &str, max_chars: usize) -> String {
+    let one_line = raw.trim().replace(['\n', '\r'], " ");
+    let redacted = ahma_log_monitor::redact_sensitive_line(&one_line);
+    // Byte offset of the first character past the limit, if there is one.
+    let cut = redacted.char_indices().nth(max_chars).map(|(at, _)| at);
+    match cut {
+        None => redacted,
+        Some(cut) => {
+            let dropped = redacted[cut..].chars().count();
+            format!(
+                "{}… [{dropped} more characters not shown]",
+                &redacted[..cut]
+            )
+        }
+    }
+}
+
 /// Errors that can occur during LLM monitor operations.
 #[derive(Debug, Error)]
 pub enum LlmMonitorError {
     /// The provider answered with a non-success HTTP status.
     ///
-    /// `message` keeps the provider-reported error text (the extracted
-    /// `error.message` when the body was structured JSON, otherwise the raw
-    /// body) so nothing is lost for display/logging; `kind` carries the
-    /// classification consumers branch on.
+    /// `message` is the provider-reported error text (the extracted
+    /// `error.message` when the body was structured JSON, otherwise the
+    /// body), redacted and clipped to [`PROVIDER_MESSAGE_MAX_CHARS`] (root
+    /// SPEC R-LOG.5): it is logged, shown to the person and saved in
+    /// transcripts. `kind` carries the classification consumers branch on,
+    /// and is decided from the whole text before it is clipped.
     #[error("LLM API error (HTTP {status}): {message}")]
     Api {
         /// HTTP status code of the response.
         status: u16,
         /// Classification of the failure.
         kind: ApiErrorKind,
-        /// Provider-reported error message (or the raw response body).
+        /// Provider-reported error message, redacted and clipped.
         message: String,
         /// `Retry-After` from the response headers, when present.
         retry_after: Option<Duration>,
@@ -89,8 +126,11 @@ impl LlmMonitorError {
     /// response's status, `Retry-After` header, and body.
     pub fn from_api_response(status: u16, retry_after: Option<Duration>, body: &str) -> Self {
         let (extracted, code) = extract_provider_error(body);
-        let message = extracted.unwrap_or_else(|| body.trim().to_string());
-        let kind = classify_api_error(status, code.as_deref(), &message);
+        let reported = extracted.unwrap_or_else(|| body.trim().to_string());
+        // Classify on everything the provider said; keep only what is safe to
+        // log, show and save (root SPEC R-LOG.5).
+        let kind = classify_api_error(status, code.as_deref(), &reported);
+        let message = safe_provider_text(&reported, PROVIDER_MESSAGE_MAX_CHARS);
         Self::Api {
             status,
             kind,
@@ -447,6 +487,129 @@ mod tests {
         let err = api(502, "<html>Bad Gateway</html>");
         assert_eq!(err.provider_message(), Some("<html>Bad Gateway</html>"));
         assert_eq!(err.api_kind(), Some(ApiErrorKind::Server));
+    }
+
+    /// Stands in for a credential. Deliberately not shaped like any real
+    /// provider's key; no assertion below prints it.
+    const CANARY: &str = "CANARYvalue0123456789";
+
+    /// Root SPEC R-LOG.5. A gateway that answers an error by echoing the
+    /// request puts the caller's credential in the body. The error's text is
+    /// logged (`agent: chat completion failed`), shown in the chat and saved
+    /// in the transcript, so the credential must be gone before the error
+    /// exists.
+    #[test]
+    fn a_credential_echoed_in_an_error_body_is_not_kept_on_the_error() {
+        let bodies = [
+            // OpenAI shape, the message quoting a request header.
+            format!(
+                r#"{{"error":{{"message":"upstream rejected Authorization: Bearer {CANARY} for this route"}}}}"#
+            ),
+            // Ollama shape.
+            format!(r#"{{"error":"bad credentials, api_key={CANARY}"}}"#),
+            // Not JSON: a proxy's own page, headers dumped.
+            format!("502 Bad Gateway\nrequest headers:\nx-api-key: {CANARY}\naccept: */*"),
+        ];
+        for (case, body) in bodies.iter().enumerate() {
+            let err = api(502, body);
+            assert!(
+                !err.to_string().contains(CANARY),
+                "case {case}: the error's text still holds the credential"
+            );
+            let kept = err.provider_message().unwrap_or_default();
+            assert!(
+                !kept.contains(CANARY),
+                "case {case}: the provider message still holds the credential"
+            );
+            assert!(
+                err.to_string().contains("[REDACTED]"),
+                "case {case}: the redactor's marker shows something was removed"
+            );
+            // What `AgentError::from_llm` shows the person and the transcript keeps.
+            let shown = err
+                .into_service_error("https://api.example.com/v1")
+                .to_string();
+            assert!(
+                !shown.contains(CANARY),
+                "case {case}: the message a person reads still holds the credential"
+            );
+        }
+    }
+
+    /// Root SPEC R-LOG.5. A gateway's HTML error page, or an echo of a long
+    /// prompt, must not land whole in the log and the transcript.
+    #[test]
+    fn a_long_error_body_is_clipped_and_says_how_much_was_cut() {
+        let body = "x".repeat(PROVIDER_MESSAGE_MAX_CHARS + 49_700);
+        let err = api(502, &body);
+        let message = err.provider_message().expect("an API error");
+        let marker = "… [49700 more characters not shown]";
+        assert!(
+            message.starts_with(&"x".repeat(PROVIDER_MESSAGE_MAX_CHARS)),
+            "the start of the message is kept"
+        );
+        assert!(
+            message.ends_with(marker),
+            "the cut says how much was dropped"
+        );
+        assert_eq!(
+            message.chars().count(),
+            PROVIDER_MESSAGE_MAX_CHARS + marker.chars().count(),
+            "nothing but the kept start and the marker"
+        );
+        // The same bound holds for what is logged and what a person reads.
+        assert!(err.to_string().chars().count() < PROVIDER_MESSAGE_MAX_CHARS + 100);
+    }
+
+    /// The limit counts characters, not bytes: a cut never lands inside one.
+    #[test]
+    fn clipping_counts_characters_not_bytes() {
+        let text = safe_provider_text(&"é".repeat(400), 300);
+        assert!(text.starts_with(&"é".repeat(300)));
+        assert!(
+            text.ends_with("… [100 more characters not shown]"),
+            "{text}"
+        );
+        assert_eq!(
+            safe_provider_text("short and clean", 300),
+            "short and clean"
+        );
+    }
+
+    /// Redaction runs before the clip. Clipped first, a secret that straddles
+    /// the limit would keep its first characters and no longer match a rule.
+    #[test]
+    fn a_secret_cut_by_the_limit_leaves_nothing_behind() {
+        // 285 + " Bearer " puts the first seven characters of the value inside
+        // the limit: one fewer than the bearer rule needs to match.
+        let body = format!("{} Bearer {CANARY} trailing", "a".repeat(285));
+        let text = safe_provider_text(&body, PROVIDER_MESSAGE_MAX_CHARS);
+        assert!(
+            !text.contains("CANARY"),
+            "the part of the value inside the limit was kept"
+        );
+    }
+
+    /// A rule cannot be dodged by a line break between a header and its value.
+    #[test]
+    fn a_header_split_over_two_lines_is_still_redacted() {
+        let text = safe_provider_text(&format!("Authorization:\nBearer {CANARY}"), 300);
+        assert!(!text.contains(CANARY), "the value survived the line break");
+        assert!(!text.contains('\n'), "the text is on one line");
+    }
+
+    /// The kind is decided from the whole message, so a provider that says
+    /// why only after a long preamble is still classified.
+    #[test]
+    fn classification_reads_the_message_before_it_is_clipped() {
+        let body = format!("{} prompt is too long", "preamble ".repeat(60));
+        let err = api(400, &body);
+        assert_eq!(err.api_kind(), Some(ApiErrorKind::ContextLengthExceeded));
+        let kept = err.provider_message().unwrap_or_default();
+        assert!(
+            !kept.contains("prompt is too long"),
+            "the phrase lies past the limit, so the kept message does not have it"
+        );
     }
 
     #[test]

@@ -99,7 +99,13 @@ pub fn register_msg(session_id: &str, workspace: &str, surface: Surface) -> Clie
 /// `unsandboxed` is not a parameter: this constructor exists for exactly one
 /// kind of work, and a caller that could pass `false` would be a caller that
 /// could mislabel an unconfined command as a confined one.
+///
+/// The hub is told the line with its secrets removed (root SPEC R-LOG.8), as
+/// a server tells it of its own commands: the hub sends it to every other
+/// surface and writes it to its history file. The window in this TUI shows the
+/// line as it was typed.
 pub fn bang_started(op_id: &str, command: &str, cwd: &str) -> HubEvent {
+    let command = ahma_mcp::operation_monitor::recorded_command(command);
     HubEvent::OpStarted {
         id: op_id.to_string(),
         tool_name: "shell".to_string(),
@@ -107,9 +113,9 @@ pub fn bang_started(op_id: &str, command: &str, cwd: &str) -> HubEvent {
         scope: cwd.to_string(),
         parent_id: None,
         started_epoch_ms: now_ms(),
-        title: Some(command.to_string()),
+        title: Some(command.clone()),
         cwd: Some(cwd.to_string()),
-        command: Some(command.to_string()),
+        command: Some(command),
         origin: Some(ahma_common::hub::InstanceMode::Tui.as_str().to_string()),
         partial: false,
         unsandboxed: true,
@@ -321,6 +327,28 @@ mod tests {
         // Nothing above awaited; the only assertion available is that we got
         // here, and that the handle is still usable.
         assert!(!reporter.session_id().is_empty());
+    }
+
+    /// Root SPEC R-LOG.8: what the hub is told of a `!` command, and so what
+    /// its history file and every other surface hold, has no secret typed on
+    /// the line.
+    #[test]
+    fn a_bang_command_is_reported_with_its_secrets_removed() {
+        const SECRET: &str = "CANARYvalue0123456789";
+        let typed = format!("curl -H \"Authorization: Bearer {SECRET}\" https://example.com");
+        let report = serde_json::to_string(&bang_started("op", &typed, "/w")).unwrap();
+        assert!(!report.contains(SECRET), "the report holds a secret");
+        assert!(
+            report.contains("[REDACTED]") && report.contains("curl -H"),
+            "it says so, and the command is still recognisable"
+        );
+        // A line with no secret is reported as it was typed.
+        let HubEvent::OpStarted { title, command, .. } = bang_started("op", "rm -rf build", "/w")
+        else {
+            panic!("expected OpStarted");
+        };
+        assert_eq!(title.as_deref(), Some("rm -rf build"));
+        assert_eq!(command.as_deref(), Some("rm -rf build"));
     }
 
     /// A `!` command's origin is the TUI's own kind of instance, under the

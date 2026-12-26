@@ -295,7 +295,13 @@ fn convert_line(line: &[u8], next_call: &mut usize, finished: &mut bool) -> Opti
         return None;
     };
     if let Some(err) = obj.get("error") {
-        warn!(error = %err, "llm: Ollama reported an error mid-stream");
+        // The server's own text: redacted and clipped like an error body
+        // (root SPEC R-LOG.5).
+        let reported = crate::error::safe_provider_text(
+            &err.to_string(),
+            crate::error::PROVIDER_MESSAGE_MAX_CHARS,
+        );
+        warn!(error = %reported, "llm: Ollama reported an error mid-stream");
         *finished = true;
         return Some("data: [DONE]\n".to_string());
     }

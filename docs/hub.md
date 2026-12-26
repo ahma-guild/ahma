@@ -66,7 +66,7 @@ owned by someone else or reachable by group or others. It holds:
 | `hub.lock` | The mutex: whoever holds it is the hub. A kernel lock, so it is released the moment its holder dies, and nothing is left to clean up after a crash. |
 | `hub.sock` | The one socket: the MCP endpoint editors proxy to, and the event stream (instances, operations and approvals). Only the lock holder binds or removes it. `0600`. |
 | `hub.token` | The secret every client must present (see below). `0600`, new each time a hub starts, removed when it stops. |
-| `history.jsonl` | The last hour of operations, so recent work survives a restart. `0600`. |
+| `history.jsonl` | The last hour of operations, so recent work survives a restart. `0600`. Each command is recorded with its secrets removed (see below). |
 | `hub.last-exit.json` | Why and when the last hub exited, and what it interrupted; `await` on an old operation id reads it (SPEC R-LIFECYCLE.4). |
 | `locks/` | Workspace write-queue locks ([workspace-queue.md](workspace-queue.md)). |
 | `mcp.sock`, `mcp.token`, `serve-http-<port>.token` | An `ahma serve unix` or `serve http` you started yourself, and their tokens (SPEC R-HUB.14). |
@@ -205,6 +205,21 @@ reports those commands like any other client — which is what puts them in the
 history file and in front of a second TUI. They are flagged `unsandboxed` on
 the wire and every surface says so. If the hub is down the command still
 runs and still shows its output; only the report is lost.
+
+## What the hub is told about a command
+
+A command line can hold a secret (`curl -H "Authorization: Bearer …"`,
+`API_KEY=… ./deploy.sh`). The hub sends an operation's start record to every
+surface and writes it to `history.jsonl`, so that record never holds a command
+as written. A server, and the TUI for a `!` command, sends the command with its
+secrets removed: the same redaction command output goes through, shown as
+`[REDACTED]`. The operation's title, its description and the words in its id
+are made from that form too, and `status` and `await` return the same (SPEC
+R-LOG.8). The process still runs the command exactly as you wrote it.
+
+The redaction removes the shapes it knows. A secret it does not recognise,
+such as a bare password given as an argument, is still recorded: pass secrets
+in the environment, not on the line.
 
 ## Hooked commands
 

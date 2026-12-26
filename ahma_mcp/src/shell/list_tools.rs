@@ -173,6 +173,28 @@ pub fn expand_home(path: &str) -> String {
         .into_owned()
 }
 
+/// What is logged about a stdio MCP server being started (root SPEC
+/// R-LOG.4): its program and arguments with secrets removed, and the *names*
+/// of the variables it is given. Never a value: `env` in `mcp.json` is where
+/// a server's token is put.
+fn started_as(command: &str, args: &[String], env: &HashMap<String, String>) -> String {
+    let line = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut names: Vec<&str> = env.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let names = if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "{} (env: {names})",
+        crate::log_monitor::redact_sensitive_line(&line)
+    )
+}
+
 /// List tools from mcp.json configuration
 pub async fn list_tools_from_config(
     config_path: &PathBuf,
@@ -184,7 +206,11 @@ pub async fn list_tools_from_config(
         let url_str = server_config
             .url
             .ok_or_else(|| anyhow!("Server '{}' (http) has no url defined", name))?;
-        info!("Connecting to server '{}' via HTTP: {}", name, url_str);
+        info!(
+            "Connecting to server '{}' via HTTP: {}",
+            name,
+            ahma_common::config::url_for_display(&url_str)
+        );
         list_tools_http(&url_str).await
     } else {
         let command = server_config
@@ -194,8 +220,9 @@ pub async fn list_tools_from_config(
         let env = server_config.env.unwrap_or_default();
 
         info!(
-            "Connecting to server '{}' via stdio: {} {:?} (env: {:?})",
-            name, command, args, env
+            "Connecting to server '{}' via stdio: {}",
+            name,
+            started_as(&command, &args, &env)
         );
 
         let mut all_args = vec![expand_home(&command)];
@@ -217,10 +244,7 @@ pub async fn list_tools_stdio_with_env(
     let command = &command_args[0];
     let args = &command_args[1..];
 
-    info!(
-        "Starting MCP server: {} {:?} (env: {:?})",
-        command, args, env
-    );
+    info!("Starting MCP server: {}", started_as(command, args, &env));
 
     // Build command using rmcp's ConfigureCommandExt
     let args_clone: Vec<String> = args.to_vec();
@@ -401,6 +425,38 @@ pub fn print_json_output(result: &ToolListResult) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is logged about a server being started names the variables it is
+    /// given and never their values, and its arguments have their secrets
+    /// removed (root SPEC R-LOG.4). `env` in `mcp.json` is where a server's
+    /// token is put, and this line is in `ahma.log` at `info`.
+    #[test]
+    fn what_is_logged_about_a_server_never_holds_what_it_is_given() {
+        let env = HashMap::from([
+            (
+                "GITHUB_PERSONAL_ACCESS_TOKEN".to_string(),
+                "CANARYenv0123456789".to_string(),
+            ),
+            ("LOG_LEVEL".to_string(), "CANARYplain".to_string()),
+        ]);
+        let args = vec![
+            "-y".to_string(),
+            "some-server".to_string(),
+            "--token=CANARYarg0123456789".to_string(),
+        ];
+        let line = started_as("npx", &args, &env);
+        for (n, value) in ["CANARYenv0123456789", "CANARYplain", "CANARYarg0123456789"]
+            .iter()
+            .enumerate()
+        {
+            assert!(!line.contains(value), "value {n} is in the log line");
+        }
+        assert_eq!(
+            line,
+            "npx -y some-server --token=[REDACTED] (env: GITHUB_PERSONAL_ACCESS_TOKEN, LOG_LEVEL)"
+        );
+        assert_eq!(started_as("npx", &[], &HashMap::new()), "npx (env: none)");
+    }
 
     #[test]
     fn test_expand_home() {

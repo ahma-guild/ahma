@@ -12,7 +12,7 @@ source_command  →  chunk accumulator  →  LLM  →  Alert event on the operat
 1. `tools/call` on a livelog tool starts a long-running operation and returns its `operation_id` (a livelog tool never waits for completion, whatever `tools.execution_mode` is).
 2. A background pipeline spawns the `source_command` inside Ahma's kernel sandbox.
 3. Lines are buffered until `chunk_max_lines` is reached or `chunk_max_seconds` elapses.
-4. The chunk is sent to the LLM with your `detection_prompt`.
+4. The chunk is sent to the LLM with your `detection_prompt`, after secret-shaped values in it are redacted ([what is redacted, and what is not](#what-is-redacted-and-what-is-not)).
 5. If the LLM detects an issue (any response other than `"CLEAN"`), an `Alert` event is recorded on the operation and pushed to the MCP client as a progress notification (and shown in `ahma tui`) — but only if the `cooldown_seconds` window has elapsed since the last alert.
 6. Use `cancel <operation_id>` to stop monitoring.
 7. The operation ends `Completed` when it watched until it was cancelled or its source ended. When it never started watching (the source command could not be started, the log file could not be opened, or the LLM provider settings are unusable) it ends `Failed`, and its result says why.
@@ -185,6 +185,31 @@ If you prefer a cloud API (e.g. OpenAI) instead of Ollama, add an `api_key` and 
 server); never put a key in the file.
 
 > **Privacy note**: Using a cloud provider sends your log content to that provider. For sensitive production logs, prefer a local model (Ollama, LM Studio, etc.) or ensure your cloud provider has appropriate data handling agreements.
+
+### What is redacted, and what is not
+
+A monitored log holds whatever the monitored program printed. Before a line is sent to the
+model, kept as the operation's output or included in an alert, ahma replaces secret-shaped
+values in it with `[REDACTED]`. These are the rules command output goes through
+([execution-audit-log.md](execution-audit-log.md#redaction)), and they apply to a local
+model as well as a cloud one. `prefilter_regex` is tested against the line as it was
+printed, before redaction.
+
+Redaction recognises a secret by its shape: an `Authorization` header, a bearer token, a
+value after a key named like a password, token, secret or API key, and the key formats of a
+few providers. It does not catch:
+
+- a secret in a shape it does not know, for example a bare session id or a token in a URL path;
+- a secret that spans lines, such as a PEM key block, because the rules work on one line;
+- personal data that is not a secret. Names, email addresses, IP addresses, user ids and
+  message text in a log line are sent and kept as printed.
+
+So the privacy note above still holds after redaction. Use `prefilter_regex` to send only
+the lines the model needs.
+
+When the model reports an issue, its summary goes to you in the alert. ahma's own log
+records that an alert was raised; it records the summary only at `debug` level
+(`RUST_LOG=debug`). The rule is [SPEC.md](../SPEC.md) R-LOG.6.
 
 ---
 

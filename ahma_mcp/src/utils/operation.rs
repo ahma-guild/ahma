@@ -87,8 +87,16 @@ pub fn mint_id(tool_name: &str, command: &str) -> String {
 
 /// Formats a descriptive operation ID from this process's [`generation`], the
 /// monotonically increasing counter value, the tool name and the command string.
+///
+/// The id is named after the command's first words, and an id is logged,
+/// written to the audit log and the hub's history file, used as the name of
+/// the output file, and shown to other sessions (`queued behind op …`). So the
+/// words are taken from the command as an operation records it
+/// ([`crate::operation_monitor::recorded_command`], SPEC R-LOG.8):
+/// `API_KEY=… ./deploy.sh` used to mint an id that spelled the key out.
 pub fn generate_id_with_details(counter_val: u64, tool_name: &str, command: &str) -> String {
-    let mut details = clean_details(command);
+    let command = crate::operation_monitor::recorded_command(command);
+    let mut details = clean_details(&command);
     if details.is_none() {
         details = clean_details(tool_name);
     }
@@ -168,6 +176,28 @@ mod tests {
         assert_eq!(
             generate_id_with_details(5, "--flag", ""),
             format!("op_{g}_5")
+        );
+    }
+
+    /// SPEC R-LOG.8: an id is named after its command's first words, and an
+    /// id is logged, used as a file name and shown to other sessions. A
+    /// secret among those words is no part of it. `API_KEY=… ./deploy.sh`
+    /// minted `op_…_api_key<the key>_deploysh`.
+    #[test]
+    fn an_id_is_never_named_after_a_secret_on_its_command_line() {
+        const SECRET: &str = "CANARYvalue0123456789";
+        let id = generate_id_with_details(
+            7,
+            "run_terminal_command",
+            &format!("API_KEY={SECRET} ./deploy.sh"),
+        );
+        assert!(
+            !id.contains(&SECRET.to_lowercase()),
+            "the id spells out a secret"
+        );
+        assert!(
+            id.contains("_7_api_key") && id.ends_with("_deploysh"),
+            "the id still names the command"
         );
     }
 

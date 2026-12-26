@@ -10,6 +10,9 @@ version.workspace = true
 
 [dependencies]
 ahma_common = { path = "../ahma_common" }
+# The redactor command output goes through (root SPEC R-LOG.5). It depends on no
+# workspace crate, so this adds no cycle; `regex` is already in the build.
+ahma_log_monitor = { path = "../ahma_log_monitor" }
 bytes = "1"
 futures.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }

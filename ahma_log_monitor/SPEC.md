@@ -4,7 +4,8 @@
 * **License**: MIT OR Apache-2.0
 * **Depends on**: no workspace crate
 * **Used by**: `ahma_mcp` (the `monitor_level` option of `run_terminal_command` and MTDF tools;
-  redaction on every streamed line), re-exported as `ahma_mcp::log_monitor`
+  redaction on every streamed line), re-exported as `ahma_mcp::log_monitor`; `ahma_llm_monitor`
+  (redaction of a provider's error text, root SPEC R-LOG.5)
 
 ## 1. User Story / Problem Statement
 

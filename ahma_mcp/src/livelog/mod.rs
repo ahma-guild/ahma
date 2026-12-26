@@ -72,8 +72,13 @@ async fn absorb_source_line(
 ) -> bool {
     match result {
         Ok(Some(line)) => {
-            debug!("livelog[{}] {}: {}", op_id, stream, line);
-            monitor.append_stdout_line(op_id, line.clone()).await;
+            // Root SPEC R-LOG.6: what is logged and kept on the operation is
+            // the redacted line. The chunk holds the line as the source wrote
+            // it, so the prefilter tests that; `chunk_for_model` redacts the
+            // chunk before it leaves.
+            let safe = crate::log_monitor::redact_sensitive_line(&line);
+            debug!("livelog[{}] {}: {}", op_id, stream, safe);
+            monitor.append_stdout_line(op_id, safe).await;
             push_if_match(chunk, line, prefilter);
             true
         }
@@ -442,6 +447,17 @@ fn resolve_alert_summary(op_id: &str, structured_output: bool, raw: &str) -> Opt
     }
 }
 
+/// The text of `chunk` as it leaves ahma: its lines joined, each one through
+/// the redactor command output goes through (root SPEC R-LOG.6).
+///
+/// This is the one place a chunk becomes text, for both pipelines, so the
+/// model endpoint and the alert built from the same text never get a line the
+/// redactor has not seen. A monitored log is not ahma's own output and can
+/// hold whatever the monitored program printed.
+fn chunk_for_model(chunk: &[String]) -> String {
+    crate::log_monitor::redact_sensitive_text(&chunk.join("\n"))
+}
+
 /// Send `chunk` to the LLM for analysis; record an `Alert` if issues are found.
 ///
 /// Respects the cooldown window — if an alert was sent recently the chunk is
@@ -467,7 +483,7 @@ async fn maybe_analyze(
         return;
     }
 
-    let chunk_text = chunk.join("\n");
+    let chunk_text = chunk_for_model(chunk);
     chunk.clear();
 
     match ctx
@@ -487,7 +503,11 @@ async fn maybe_analyze(
                 return;
             };
 
-            info!("livelog[{}]: LLM detected issue: {}", op_id, summary);
+            // The summary is the model's words about the monitored lines, so
+            // it is not written to the log at the default level (root SPEC
+            // R-LOG.6). The alert below carries it to the client.
+            info!("livelog[{}]: LLM detected an issue, alert recorded", op_id);
+            debug!("livelog[{}]: LLM summary: {}", op_id, summary);
             *last_alert = Some(Instant::now());
 
             // One rich alert: human-readable diagnosis first, raw context
@@ -531,7 +551,10 @@ async fn process_new_bytes(
     let mut cleaned = Vec::with_capacity(parts.len());
     for part in parts {
         let line_clean = part.trim_end_matches('\r').to_string();
-        monitor.append_stdout_line(op_id, line_clean.clone()).await;
+        // Root SPEC R-LOG.6: the operation keeps the redacted line.
+        // `chunk_for_model` redacts what goes to the model.
+        let safe = crate::log_monitor::redact_sensitive_line(&line_clean);
+        monitor.append_stdout_line(op_id, safe).await;
         cleaned.push(line_clean);
     }
     cleaned
@@ -886,6 +909,172 @@ mod tests {
             "a read error closes the stream too, rather than spinning on it"
         );
         assert!(chunk.is_empty(), "neither outcome contributes a line");
+    }
+
+    // -----------------------------------------------------------------------
+    // Redaction of monitored lines (root SPEC R-LOG.6)
+    //
+    // A monitored log is whatever the monitored program printed. Nothing in
+    // `livelog/` redacted it: the line went as written into the operation's
+    // output (and from there onto the event stream), into ahma's log at
+    // `debug`, and to the model endpoint.
+    // -----------------------------------------------------------------------
+
+    /// Stands in for a credential in a monitored line. Deliberately not shaped
+    /// like any real provider's key; no assertion below prints it.
+    const CANARY: &str = "CANARYvalue0123456789";
+
+    async fn recorded_output(monitor: &OperationMonitor, op_id: &str) -> Vec<String> {
+        monitor
+            .get_operation(op_id)
+            .await
+            .expect("operation is registered")
+            .stdout_tail
+            .snapshot()
+            .into_iter()
+            .collect()
+    }
+
+    /// A line from the source process is kept on the operation redacted.
+    #[tokio::test]
+    async fn a_secret_in_a_source_line_is_not_kept_on_the_operation() {
+        for stream in ["stderr", "stdout"] {
+            let op_id = format!("redact-{stream}");
+            let monitor = registered_monitor(&op_id).await;
+            let mut chunk = Vec::new();
+
+            absorb_source_line(
+                Ok(Some(format!("D/Auth: refresh ok, token={CANARY}"))),
+                &op_id,
+                stream,
+                &monitor,
+                &mut chunk,
+                &None,
+            )
+            .await;
+
+            let recorded = recorded_output(&monitor, &op_id).await;
+            assert!(
+                !recorded.iter().any(|l| l.contains(CANARY)),
+                "{stream}: the operation's output holds the secret"
+            );
+            assert!(
+                recorded
+                    .iter()
+                    .any(|l| l == "D/Auth: refresh ok, token=[REDACTED]"),
+                "{stream}: the line is still recorded, with the value marked"
+            );
+        }
+    }
+
+    /// The file monitor's lines are kept on the operation redacted too.
+    #[tokio::test]
+    async fn a_secret_in_a_tailed_file_is_not_kept_on_the_operation() {
+        let op = "redact-file";
+        let monitor = registered_monitor(op).await;
+        let data = format!("starting\nAuthorization: Bearer {CANARY}\ndone\n");
+        let bytes = data.as_bytes();
+        let mut remainder = String::new();
+
+        let lines = process_new_bytes(bytes, bytes.len(), &mut remainder, op, &monitor).await;
+
+        let recorded = recorded_output(&monitor, op).await;
+        assert!(
+            !recorded.iter().any(|l| l.contains(CANARY)),
+            "the operation's output holds the secret"
+        );
+        assert!(
+            recorded.iter().any(|l| l == "Authorization: [REDACTED]"),
+            "the line is still recorded, with the value marked"
+        );
+        assert!(
+            recorded.iter().any(|l| l == "starting") && recorded.iter().any(|l| l == "done"),
+            "clean lines are recorded as they were read"
+        );
+        assert_eq!(lines.len(), 3, "every line still goes on to the chunk");
+    }
+
+    /// The prefilter decides on the line as the source wrote it: redacting
+    /// first would change which lines a pattern on a redacted part matches.
+    /// (This one passes before the fix too. It pins the order the fix keeps;
+    /// the next test shows that what is in the chunk leaves redacted.)
+    #[tokio::test]
+    async fn the_prefilter_tests_the_line_as_written() {
+        let monitor = registered_monitor("redact-prefilter").await;
+        let mut chunk = Vec::new();
+        let prefilter = Some(regex::Regex::new("token=CANARY").expect("static test regex"));
+
+        absorb_source_line(
+            Ok(Some(format!("token={CANARY}"))),
+            "redact-prefilter",
+            "stdout",
+            &monitor,
+            &mut chunk,
+            &prefilter,
+        )
+        .await;
+
+        assert_eq!(chunk.len(), 1, "the line matched and is in the chunk");
+    }
+
+    /// What the model endpoint receives, and the alert built from the same
+    /// text, hold the redacted chunk. This is the request body on the wire.
+    #[tokio::test]
+    async fn the_chunk_sent_to_the_model_and_the_alert_are_redacted() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let answer = serde_json::json!({
+            "choices": [{"message": {"content": "Crash in MainActivity", "role": "assistant"}}]
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&server)
+            .await;
+
+        let monitor = registered_monitor("redact-wire").await;
+        let llm_service = crate::llm_service::DefaultLlmCompletionService;
+        let ctx = AnalysisCtx {
+            llm_service: &llm_service,
+            base_url: server.uri(),
+            model: "test-model".to_string(),
+            api_key: None,
+            detection_prompt: "look for crashes",
+            llm_timeout: TestTimeouts::scale_secs(30),
+            cooldown: Duration::ZERO,
+            monitor: &monitor,
+            structured_output: false,
+        };
+        let mut chunk = vec![
+            "E/App: FATAL EXCEPTION".to_string(),
+            format!("D/Net: retrying with api_key={CANARY}"),
+        ];
+        let mut last_alert = None;
+
+        maybe_analyze("redact-wire", &ctx, &mut chunk, &mut last_alert).await;
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(requests.len(), 1, "the chunk was sent to the model once");
+        let sent = String::from_utf8_lossy(&requests[0].body);
+        assert!(
+            !sent.contains(CANARY),
+            "the request to the model endpoint holds the secret"
+        );
+        assert!(
+            sent.contains("E/App: FATAL EXCEPTION") && sent.contains("[REDACTED]"),
+            "the rest of the chunk is sent and the value is marked"
+        );
+
+        let alerts = monitor
+            .get_operation("redact-wire")
+            .await
+            .expect("operation is registered")
+            .alerts;
+        assert_eq!(alerts.len(), 1, "the model's answer became one alert");
+        assert!(alerts[0].contains("Crash in MainActivity"));
+        assert!(!alerts[0].contains(CANARY), "the alert holds the secret");
     }
 
     // -----------------------------------------------------------------------

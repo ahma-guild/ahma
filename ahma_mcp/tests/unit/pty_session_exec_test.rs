@@ -766,3 +766,55 @@ async fn pty_and_session_commands_report_files_changed_while_they_ran() {
         );
     }
 }
+
+/// SPEC R-LOG.8: a session or PTY command is recorded, and its operation
+/// named, without the secrets on its line, as a piped command is. The
+/// operation is what `status` returns and what the hub and its history file
+/// are sent.
+#[tokio::test]
+async fn a_session_or_pty_operation_never_records_a_secret_on_its_command_line() {
+    const SECRET: &str = "CANARYvalue0123456789";
+    let temp = tempdir().unwrap();
+    let (adapter, monitor) = build_adapter(temp.path().to_path_buf());
+    let wd = temp.path().to_str().unwrap();
+    let line = format!("echo API_KEY={SECRET}");
+
+    let session = adapter
+        .execute_session_async("sess", "canary", &line, wd, Some(15), None)
+        .await
+        .expect("session command starts");
+    #[cfg(unix)]
+    let pty = if ahma_mcp::adapter::pty_available() {
+        Some(
+            adapter
+                .execute_pty_async("pty_test", &line, wd, Some(15), None)
+                .await
+                .expect("pty command starts"),
+        )
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let pty: Option<String> = None;
+
+    for (n, id) in std::iter::once(session).chain(pty).enumerate() {
+        let op = wait_done(&monitor, &id).await;
+        // An id is lower case, so the secret is looked for in lower case.
+        let records = [
+            op.id.to_lowercase(),
+            op.description.to_lowercase(),
+            op.title.clone().unwrap_or_default().to_lowercase(),
+            op.command.clone().unwrap_or_default().to_lowercase(),
+        ];
+        assert!(
+            records
+                .iter()
+                .all(|text| !text.contains(&SECRET.to_lowercase())),
+            "operation {n} records a secret"
+        );
+        assert!(
+            op.description.contains("[REDACTED]") && op.description.contains("echo"),
+            "operation {n} still names its command"
+        );
+    }
+}

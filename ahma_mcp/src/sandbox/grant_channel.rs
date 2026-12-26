@@ -353,38 +353,19 @@ pub fn risk_summary(target: &Path, scopes: &[PathBuf]) -> GrantRiskSummary {
     }
 }
 
-/// A command line safe to show at a prompt: `KEY=secret` prefixes and
-/// `--token x`-style values are masked, and it is cut to one screen line.
+/// A command line safe to show at a prompt: on one line, with its secrets
+/// removed by the one redactor the audit log and the logs use
+/// (`log_monitor::redact_sensitive_line`), and cut to one screen line. It had
+/// rules of its own, which hid `KEY=value` and `--token value` and nothing
+/// else, so a bearer header or a password in a URL was shown.
 pub fn redact_command(cmd: &str) -> String {
-    let mut out = Vec::new();
-    let mut mask_next = false;
-    for tok in cmd.split_whitespace() {
-        if mask_next {
-            out.push("***".to_string());
-            mask_next = false;
-            continue;
-        }
-        let lower = tok.to_ascii_lowercase();
-        if let Some((k, _)) = tok.split_once('=')
-            && (lower.contains("token")
-                || lower.contains("secret")
-                || lower.contains("password")
-                || lower.contains("key="))
-        {
-            out.push(format!("{k}=***"));
-        } else if lower.starts_with("--token") || lower.starts_with("--password") {
-            out.push(tok.to_string());
-            mask_next = !tok.contains('=');
-        } else {
-            out.push(tok.to_string());
-        }
-    }
-    let joined = out.join(" ");
-    if joined.chars().count() > 200 {
-        let cut: String = joined.chars().take(197).collect();
+    let one_line = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = crate::log_monitor::redact_sensitive_line(&one_line);
+    if shown.chars().count() > 200 {
+        let cut: String = shown.chars().take(197).collect();
         format!("{cut}...")
     } else {
-        joined
+        shown
     }
 }
 
@@ -1548,9 +1529,36 @@ mod context_tests {
     fn command_lines_are_redacted_for_the_prompt() {
         assert_eq!(
             redact_command("GITHUB_TOKEN=abc cargo publish --token xyz"),
-            "GITHUB_TOKEN=*** cargo publish --token ***"
+            "GITHUB_TOKEN=[REDACTED] cargo publish --token [REDACTED]"
         );
         assert_eq!(redact_command("cargo test -p stat3"), "cargo test -p stat3");
+    }
+
+    /// A grant question shows a command through the one redactor every other
+    /// place uses, so a shape hidden in the audit log is hidden here too. The
+    /// question is shown on other surfaces and kept in the grant record.
+    #[test]
+    fn a_grant_question_hides_what_the_audit_log_hides() {
+        for (n, command) in [
+            "curl -H 'Authorization: Bearer CANARYvalue0123456789' https://example.com",
+            "curl https://user:CANARYvalue0123456789@example.com/x",
+            "tool --api-key CANARYvalue0123456789 run",
+            "printf '{\"password\":\"CANARYvalue0123456789\"}'",
+            "printf one\nAPI_KEY=CANARYvalue0123456789",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let shown = redact_command(command);
+            assert!(
+                !shown.contains("CANARYvalue0123456789"),
+                "command {n} is shown with its secret"
+            );
+            assert!(!shown.contains('\n'), "command {n} is shown on one line");
+        }
+        // Still cut to one screen line.
+        let long = format!("echo {}", "word ".repeat(100));
+        assert_eq!(redact_command(&long).chars().count(), 200);
     }
 
     const GOLDEN_HOOK_HEAD: &str = "The sandbox refused a write outside the workspace: \
