@@ -3892,6 +3892,7 @@ impl AppState {
             expanded_op: self.expanded_op.as_deref(),
             collapsed: &self.collapsed_nodes,
             tail_lines: crate::work_view::tail_lines_for(area.height),
+            surface: self.surface,
         };
         let sections = crate::work_view::build_sections(&self.operations, &opts);
         *self.task_rows.borrow_mut() = crate::work_view::flatten(&sections);

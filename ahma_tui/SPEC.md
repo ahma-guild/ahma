@@ -559,7 +559,11 @@ takes is a seam, and these rules keep it.
   human asked. A surface shows who the next message goes to beside where it is typed, by the name its
   work list gives that window, with the way back next to it. That name is one function
   (`work_view::SectionHeader::title`): the terminal's list, its message box and the page all call it, so
-  two windows of one client are told apart everywhere and no surface calls one window two things. The
+  two windows of one client are told apart everywhere and no surface calls one window two things. A
+  session's own work is in a section named for where the human is (`work_view::own_section_name`):
+  *this terminal (you)* in `ahma tui`, *this page (you)* in a browser tab, *this window (you)* in ahma's
+  window. Another session's section is named *terminal (pid N)* on every surface: an instance does not
+  say which surface it is, so a tab or a window open elsewhere is named as a terminal is. The
   terminal's own keys still open and close a window's chat with one key (R24); they do not go through
   `Intent::ChatWith`.
 - **R-UI.9 — Asking about an operation names it, and asks ahma.** `Intent::AskAbout` names the operation
