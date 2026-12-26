@@ -63,6 +63,11 @@ To undo: ahma settings set tools.long_running '[{ command = "make serve" }]'
   the list again with every entry.
 - **To undo** is the one command that restores the previous value (`unset` when
   that was the default). (SPEC R-CFG10.8.)
+- **A secret is not printed.** For `auth.require_token`, `was:` and `now:` read
+  `<redacted>` or `(unset)`, and the undo line says to set the key again to the
+  value it had rather than repeating that value. What `settings set` prints
+  stays in your terminal's scrollback and, when an agent ran it, in the agent's
+  transcript.
 
 ### What `settings set` will and will not write
 
