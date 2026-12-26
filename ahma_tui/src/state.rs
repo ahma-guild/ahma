@@ -2214,6 +2214,12 @@ pub struct Capabilities {
     /// having shown it (SPEC R-GUI.6), instead of when the question arrived. A
     /// terminal draws at once, so it needs no report.
     pub wait_for_presentation: bool,
+    /// Whether the surface draws what only the terminal draws: the
+    /// folder-trust question, the first-run tour, a blocked log's question
+    /// and the model wizard. Apart from `persistent_answers` because what a
+    /// surface may save and what it can show are two things: a session is
+    /// never put in a state its surface cannot show (SPEC R-UI.4).
+    pub terminal_views: bool,
     pub commands: CommandPolicy,
 }
 
@@ -2224,8 +2230,16 @@ impl Capabilities {
             host_commands: true,
             persistent_answers: true,
             wait_for_presentation: false,
+            terminal_views: true,
             commands: CommandPolicy::All,
         }
+    }
+
+    /// Whether the session may be put in one of the terminal's own asking
+    /// states (`terminal_views`). Each of them saves what is answered, so
+    /// the surface must both draw it and be allowed to save.
+    pub const fn asks_in_terminal_views(&self) -> bool {
+        self.terminal_views && self.persistent_answers
     }
 
     /// Whether `cmd` (a slash command as typed, with its arguments) may run.

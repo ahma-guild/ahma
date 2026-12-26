@@ -198,6 +198,7 @@ pub const fn capabilities() -> Capabilities {
         host_commands: false,
         persistent_answers: false,
         wait_for_presentation: true,
+        terminal_views: false,
         commands: CommandPolicy::Only {
             allow: COMMANDS,
             refused: REFUSED,
@@ -325,6 +326,7 @@ pub const fn desktop_capabilities() -> Capabilities {
         host_commands: true,
         persistent_answers: false,
         wait_for_presentation: true,
+        terminal_views: false,
         commands: CommandPolicy::Only {
             allow: DESKTOP_COMMANDS,
             refused: DESKTOP_REFUSED,
@@ -588,6 +590,10 @@ mod tests {
             assert_eq!(caps.allows_command(cmd), ok, "{cmd:?}");
         }
         assert!(!caps.host_commands && !caps.persistent_answers);
+        assert!(
+            !caps.terminal_views,
+            "the page draws none of the terminal's own questions"
+        );
         assert!(caps.wait_for_presentation);
     }
 
@@ -783,6 +789,10 @@ mod tests {
     fn the_window_does_not_save_an_answer_yet() {
         let caps = desktop_capabilities();
         assert!(!caps.persistent_answers);
+        assert!(
+            !caps.terminal_views,
+            "nor does the window draw the terminal's own questions"
+        );
         assert!(caps.wait_for_presentation);
     }
 }

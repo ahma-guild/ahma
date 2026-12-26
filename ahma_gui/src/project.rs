@@ -2180,6 +2180,7 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
+            terminal_views: false,
             commands: ahma_tui::state::CommandPolicy::Only {
                 allow: &[],
                 refused: &[],
@@ -2251,6 +2252,7 @@ mod tests {
             host_commands: false,
             persistent_answers: false,
             wait_for_presentation: true,
+            terminal_views: false,
             commands: ahma_tui::state::CommandPolicy::Only {
                 allow: &[],
                 refused: &[],

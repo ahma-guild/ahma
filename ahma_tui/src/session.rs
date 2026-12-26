@@ -149,12 +149,7 @@ impl Session {
         // So are saved answers (the tools they are about arrive later, and
         // are marked when they do).
         crate::app::refresh_tool_marks(&mut state);
-        // Trusting a folder and the first-run tour write to the user's files:
-        // only a surface that may save answers asks (SPEC R-GUI.9).
-        if state.caps.persistent_answers {
-            crate::app::offer_folder_trust(&mut state);
-            crate::app::maybe_show_intro_on_first_run(&mut state);
-        }
+        crate::app::greet_a_new_session(&mut state);
         // `ahma setup` opens straight onto /setup, `ahma doctor <words>` onto the
         // doctor. After the trust question and the intro so neither is skipped;
         // the command is the one the user could type.
