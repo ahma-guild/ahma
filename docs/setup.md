@@ -128,7 +128,8 @@ Press `t`, or type `/setup` followed by what you want:
 /setup set --project tools.source_readers ['scripts/check.sh']
 ```
 
-The model you connected (`/connect`) is briefed with your settings, what is granted and
+The model you connected (`/connect`) is briefed with your settings (a secret such as
+`auth.require_token` as `<redacted>`, never its value), what is granted and
 the plan. It can only answer and **propose**: its suggestions appear as proposed changes to answer,
 labelled `suggested by <model>`, validated like every other item, and nothing applies
 until you have answered each. Ahma writes each item's question, benefit and risk itself from

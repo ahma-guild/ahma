@@ -1176,6 +1176,10 @@ pub fn snapshot(env: &Env) -> Snapshot {
         } else {
             (doc.default.clone(), Origin::Default)
         };
+        // A secret's value is in no report (SPEC R-CFG5.1). This snapshot is
+        // listed by the setup view and written into the briefing a model
+        // reads, so the value is dropped here, before either can hold it.
+        let value = ahma_common::settings_origin::shown_value(&key, &value).to_string();
         snap.settings.push(SettingView {
             explanation: ahma_common::config::explain_setting(doc),
             default: doc.default.clone(),
@@ -2418,6 +2422,44 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(row.detail.contains("read-only"), "{}", row.detail);
+    }
+
+    /// SPEC R-CFG5.1: a secret setting's value is in no report. The snapshot
+    /// is what the setup view lists and what a `/setup` request sends to a
+    /// model, so it must not hold the value at all. No assertion prints it.
+    #[test]
+    fn the_snapshot_and_the_briefing_hold_no_secret_settings_value() {
+        let f = fixture();
+        AhmaSettings::set_in_file_as(
+            SettingsFile::User,
+            &f.env.user_file,
+            "auth.require_token",
+            Some("CANARYvalue0123456789"),
+        )
+        .unwrap();
+        let on_disk = std::fs::read_to_string(&f.env.user_file).unwrap();
+        assert!(on_disk.contains("CANARY"), "the fixture did not set it");
+
+        let snap = snapshot(&f.env);
+        let row = snap
+            .settings
+            .iter()
+            .find(|s| s.key == "auth.require_token")
+            .expect("the setting is listed");
+        assert_eq!(row.origin, Origin::User, "it is still reported as set");
+        assert!(row.value == "<redacted>", "the row holds the value");
+        assert!(
+            !format!("{snap:?}").contains("CANARY"),
+            "the snapshot holds the value"
+        );
+
+        let plan = build_plan(&f.env, Vec::new(), false);
+        let text = briefing(&snap, &plan, &f.env.workspace, "tidy up");
+        assert!(
+            text.contains("- auth.require_token = <redacted>"),
+            "the model is not told the setting is set"
+        );
+        assert!(!text.contains("CANARY"), "the model is sent the value");
     }
 
     #[test]
