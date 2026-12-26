@@ -58,6 +58,8 @@ sandboxed command could read the clipboard, so an agent asks you to run `ahma we
 
 ## What you see
 
+The tab's icon is the ahma head, so the tab is easy to find among others.
+
 - **Header**: connection, sync or async mode, sandbox state.
 - **Work**: one section per client session, as in the terminal; open one to see its commands and
   their live output, cancel one, or ask for the question about a denied one again. *Ask about
