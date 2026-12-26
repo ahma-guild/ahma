@@ -223,6 +223,12 @@ onto it and exits when you are done. See [setup.md](setup.md).
   After each turn the conversation is saved under `~/.ahma/transcripts/` (not in
   the project, so it cannot be committed by accident); `/resume` brings it back
   in a later session.
+- **What ahma keeps for a folder is in that folder's `.ahma/`**: the model you
+  chose (`session.toml`), agent profiles (`agent-profiles.toml`), the project's
+  prompts (`prompts.toml`) and exports (`exports/`). `ahma tui <path>` uses
+  `<path>`'s, wherever you run it from. The MCP servers you added
+  (`mcp-clients.toml`) are the exception: they are read from the directory you
+  ran `ahma` in.
 - **Replies are rendered Markdown**: headings, lists, emphasis, and code blocks
   that read as code.
 - **A paste lands where you can see it**: in the log filter when that is open,

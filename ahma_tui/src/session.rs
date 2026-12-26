@@ -120,62 +120,22 @@ impl Session {
             surface,
             caps,
         } = options;
-        let mut state = AppState::new(
+        let mut state = starting_state(
             &connection.display_url,
             connection.transport_label(),
             unicode,
+            workspace_path.as_deref(),
         );
         state.surface = surface;
         state.caps = caps;
-        if let Some(ref path) = workspace_path {
-            // Canonicalized like `project_root` below: this string becomes the chat
-            // session's `McpChatConfig.workspace_root` and hence its `roots/list`
-            // answer, so a relative or symlinked spelling here would hand the server
-            // a different-looking scope than the one the bridge locked.
-            state.workspace = dunce::canonicalize(path)
-                .unwrap_or_else(|_| path.clone())
-                .to_string_lossy()
-                .into_owned();
-        }
-        // Project root for the task-tree filter: the explicit path argument, else
-        // the directory the session was started from. Canonicalized so it compares
-        // against instance sandbox scopes (which are canonicalized at lock time).
-        state.project_root = workspace_path
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .map(|p| {
-                std::fs::canonicalize(&p)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .into_owned()
-            });
         state.mcp_http_base_url = crate::app::http_base_url(connection);
         state.token_prefs = token_prefs;
         // Cache the effective minimize state (flag > env > settings) for the status
         // bar and the `/minimize` switch, so neither has to re-read settings.
         state.minimize_tokens = crate::app::resolve_token_prefs(&state).0;
 
-        if let Some(profile_name) = profile_override
-            && let Ok(cwd) = std::env::current_dir()
-        {
-            if let Ok(profile) = crate::agent_config::get_profile(&cwd, &profile_name) {
-                state.active_profile = Some(profile.name.clone());
-                state.current_provider_url = Some(profile.provider_url);
-                state.llm_selection = Some(crate::state::LlmSelection::profile(
-                    profile.name.clone(),
-                    profile.model,
-                ));
-            } else {
-                // The user asked for a specific profile by name and did not get it;
-                // opening as if they had never passed the flag is a surprise.
-                crate::startup_notices::push(
-                    crate::startup_notices::Level::Warn,
-                    format!(
-                        "--profile {profile_name} could not be loaded; continuing without it. \
-                         Use /agent list to see the profiles saved for this project."
-                    ),
-                );
-            }
+        if let Some(profile_name) = profile_override {
+            apply_profile_override(&mut state, &profile_name);
         }
 
         // Everything that happened before the first frame (bridge restarts, a self
@@ -473,10 +433,147 @@ pub async fn run_session<F: Frontend>(session: &mut Session, frontend: &mut F) -
     Ok(())
 }
 
+/// The state a session starts with: the folder it is for, and what that
+/// folder keeps for a session. No connection, no task.
+fn starting_state(
+    display_url: impl Into<String>,
+    transport_label: impl Into<String>,
+    unicode: bool,
+    workspace_path: Option<&std::path::Path>,
+) -> AppState {
+    // The folder this session is for: the path it was opened with, else the
+    // directory it was started in. Everything it keeps for a folder is read
+    // from there (SPEC R-UI.11), not from wherever the process is.
+    let cwd = std::env::current_dir().ok();
+    let workspace = workspace_path.or(cwd.as_deref());
+    let mut state = AppState::in_workspace(display_url, transport_label, unicode, workspace);
+    // Project root for the task-tree filter: the same folder. Canonicalized so
+    // it compares against instance sandbox scopes (which are canonicalized at
+    // lock time).
+    state.project_root = workspace.map(|p| {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    });
+    state
+}
+
+/// `--profile <name>`, read from the session's workspace (SPEC R-UI.11). One
+/// that cannot be loaded is said, never skipped.
+fn apply_profile_override(state: &mut AppState, profile_name: &str) {
+    let profile = state
+        .workspace_dir()
+        .and_then(|dir| crate::agent_config::get_profile(&dir, profile_name).ok());
+    match profile {
+        Some(profile) => {
+            state.active_profile = Some(profile.name.clone());
+            state.current_provider_url = Some(profile.provider_url);
+            state.llm_selection = Some(crate::state::LlmSelection::profile(
+                profile.name.clone(),
+                profile.model,
+            ));
+        }
+        // The user asked for a specific profile by name and did not get it;
+        // opening as if they had never passed the flag is a surprise.
+        None => crate::startup_notices::push(
+            crate::startup_notices::Level::Warn,
+            format!(
+                "--profile {profile_name} could not be loaded; continuing without it. \
+                 Use /agent list to see the profiles saved for this project."
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::controller::{Intent, Report};
+
+    fn profile(name: &str, model: &str) -> crate::agent_config::AgentProfile {
+        crate::agent_config::AgentProfile {
+            name: name.into(),
+            model: model.into(),
+            provider_url: "http://127.0.0.1:9/v1".into(),
+            system_prompt: "Answer as the other workspace's profile.".into(),
+            tool_approval: true,
+            max_turns: 42,
+            mcp_servers: Vec::new(),
+        }
+    }
+
+    /// A folder that is not the directory the tests run in, with a session
+    /// file and one agent profile of its own.
+    fn other_workspace() -> tempfile::TempDir {
+        let ws = tempfile::tempdir().unwrap();
+        let here = std::env::current_dir().unwrap();
+        assert_ne!(
+            dunce::canonicalize(ws.path()).unwrap(),
+            dunce::canonicalize(&here).unwrap(),
+            "the test needs a workspace that is not the current directory"
+        );
+        crate::session_config::TuiSessionConfig {
+            provider: "Ollama".into(),
+            model: "model-of-the-other-workspace".into(),
+            provider_url: Some("http://127.0.0.1:9/v1".into()),
+            mcp_enabled: false,
+            active_profile: None,
+            window_llms: Default::default(),
+            recent: Vec::new(),
+        }
+        .save(ws.path())
+        .unwrap();
+        crate::agent_config::upsert_profile(ws.path(), profile("dev", "model-of-the-dev-profile"))
+            .unwrap();
+        ws
+    }
+
+    /// A surface opened for a folder it was not started in (`ahma tui <path>`,
+    /// and every window an agent opens) starts on that folder's session file
+    /// (SPEC R-UI.11). It used to read the one in the current directory.
+    #[test]
+    fn a_session_opened_for_another_folder_reads_that_folders_session_file() {
+        let ws = other_workspace();
+        let state = starting_state("http://127.0.0.1:9", "HTTP", true, Some(ws.path()));
+        assert_eq!(
+            state.workspace,
+            dunce::canonicalize(ws.path())
+                .unwrap()
+                .display()
+                .to_string()
+        );
+        assert_eq!(state.selected_model(), "model-of-the-other-workspace");
+        assert!(!state.mcp_enabled, "`mcp_enabled = false` is that folder's");
+    }
+
+    /// `--profile` names a profile of the session's workspace, and one the
+    /// workspace does not have is said (SPEC R-UI.11).
+    #[test]
+    fn the_profile_flag_names_a_profile_of_the_sessions_workspace() {
+        let _notices = crate::startup_notices::TEST_GUARD.lock();
+        crate::startup_notices::drain();
+        let ws = other_workspace();
+
+        let mut state = starting_state("http://127.0.0.1:9", "HTTP", true, Some(ws.path()));
+        apply_profile_override(&mut state, "dev");
+        assert_eq!(state.active_profile.as_deref(), Some("dev"));
+        assert_eq!(state.selected_model(), "model-of-the-dev-profile");
+        let said = crate::startup_notices::drain();
+        assert!(
+            !said.iter().any(|n| n.message.contains("--profile dev")),
+            "a profile that loaded is not reported missing: {said:?}"
+        );
+
+        let mut state = starting_state("http://127.0.0.1:9", "HTTP", true, Some(ws.path()));
+        apply_profile_override(&mut state, "nope");
+        assert_eq!(state.active_profile, None);
+        let said = crate::startup_notices::drain();
+        assert!(
+            said.iter().any(|n| n.message.contains("--profile nope")),
+            "{said:?}"
+        );
+    }
 
     /// Closing a session lets its MCP source finish: the source ends the hub
     /// MCP session (DELETE) when its command channel closes, and on a

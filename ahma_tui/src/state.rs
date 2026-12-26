@@ -3271,24 +3271,48 @@ impl AppState {
         }
     }
 
+    /// The folder this session is for, as a path: where its own files are
+    /// kept (`.ahma/session.toml`, agent profiles, prompts, exports; SPEC
+    /// R-UI.11). Never the process's current directory, which is the hub's
+    /// runtime directory when an agent opened this surface (root SPEC
+    /// R-PROC.7, R-HUB.12) and wherever the human stood for `ahma tui <path>`.
+    /// `None` when the session has no workspace.
+    pub fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        (!self.workspace.is_empty()).then(|| std::path::PathBuf::from(&self.workspace))
+    }
+
+    /// A session for the directory it was started in.
     pub fn new(
         server_url: impl Into<String>,
         transport_label: impl Into<String>,
         unicode: bool,
     ) -> Self {
-        // Canonical, like the `--path` branch in `app::run`: this string keys
-        // approval grants, and a symlinked spelling would never match the
-        // canonical sandbox root the agent checks them against.
-        let workspace = std::env::current_dir()
-            .ok()
-            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
-            .and_then(|p| p.to_str().map(|s| s.to_string()))
+        let cwd = std::env::current_dir().ok();
+        Self::in_workspace(server_url, transport_label, unicode, cwd.as_deref())
+    }
+
+    /// A session for `workspace`. What the session keeps for a folder is read
+    /// here from that folder's `.ahma/` (SPEC R-UI.11).
+    pub fn in_workspace(
+        server_url: impl Into<String>,
+        transport_label: impl Into<String>,
+        unicode: bool,
+        workspace: Option<&std::path::Path>,
+    ) -> Self {
+        // Canonical: this string keys approval grants and becomes the chat
+        // session's `roots/list` answer, and a relative or symlinked spelling
+        // would never match the canonical sandbox root they are checked
+        // against.
+        let workspace_dir =
+            workspace.map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+        let workspace = workspace_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
 
-        // Try to load per-directory session config.
-        let session = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| TuiSessionConfig::load(&cwd).ok().flatten());
+        let session = workspace_dir
+            .as_ref()
+            .and_then(|dir| TuiSessionConfig::load(dir).ok().flatten());
         let llm_selection = session
             .as_ref()
             .filter(|s| !s.provider.trim().is_empty())
@@ -3303,6 +3327,12 @@ impl AppState {
             })
         });
         let mcp_enabled = session.as_ref().map(|s| s.mcp_enabled).unwrap_or(true);
+        // Not from the workspace (SPEC R-UI.11): a listed stdio server is
+        // started as the session starts, before anyone is asked anything, and
+        // an agent can open a surface for a folder (root R-PROC.7). Reading
+        // the folder's own list here would let a file in a repository start a
+        // program with no human step. Still the directory the process started
+        // in, until that is decided.
         let mcp_connections = std::env::current_dir()
             .ok()
             .and_then(|cwd| McpConnectionManager::load(&cwd).ok())
@@ -4347,6 +4377,44 @@ enum TreeToggle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The MCP server list is not among a workspace's session files yet
+    /// (SPEC R-UI.11): a listed stdio server is started when the session
+    /// starts, so a folder's own list must not be read just because a surface
+    /// was opened for that folder.
+    #[test]
+    fn a_folders_own_mcp_server_list_is_not_read_for_a_session_opened_on_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut theirs = McpConnectionManager::default();
+        theirs.add_server(crate::mcp_connections::McpServerConfig {
+            name: "the-folders-own".into(),
+            enabled: true,
+            kind: crate::mcp_connections::McpServerKind::Stdio {
+                command: "would-be-started".into(),
+                args: Vec::new(),
+            },
+        });
+        theirs.save(ws.path()).unwrap();
+
+        let state = AppState::in_workspace("http://127.0.0.1:9", "HTTP", true, Some(ws.path()));
+        assert!(
+            !state
+                .mcp_connections
+                .servers
+                .iter()
+                .any(|s| s.name == "the-folders-own"),
+            "{:?}",
+            state.mcp_connections.servers
+        );
+    }
+
+    /// No workspace, no folder for the session's files.
+    #[test]
+    fn a_session_with_no_workspace_has_no_folder_for_its_files() {
+        let state = AppState::in_workspace("http://127.0.0.1:9", "HTTP", true, None);
+        assert_eq!(state.workspace, "");
+        assert_eq!(state.workspace_dir(), None);
+    }
 
     /// A surface reconciles by id: an entry keeps its id while it exists, an
     /// evicted one takes its id with it, and nothing is ever given another's.
