@@ -399,6 +399,10 @@ fn render_always(
     }
 }
 
+/// The heading of the section that says what a saving answer writes. Surfaces
+/// find the section by it, so it is written once.
+pub const SAVE_HEADING: &str = "If you choose always";
+
 /// Render `req` into the body every surface shows.
 pub fn render(req: &ScopeGrantRequest) -> PromptBody {
     render_for_answer(req, None)
@@ -457,7 +461,7 @@ pub fn render_for_answer(req: &ScopeGrantRequest, chosen: Option<GrantDecision>)
             body: render_risk(ctx.risk.as_ref()),
         },
         PromptSection {
-            heading: "If you choose always".into(),
+            heading: SAVE_HEADING.into(),
             body: render_always(
                 req.reason,
                 minimum_access,

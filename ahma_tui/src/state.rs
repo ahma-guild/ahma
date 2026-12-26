@@ -1513,6 +1513,10 @@ pub struct ApprovalGate {
     pub awaiting_presentation: bool,
     /// `a` was pressed once: the question says what a second press saves.
     pub confirm_always: bool,
+    /// A surface reported that line on screen since the first press. Only a
+    /// surface that reports what it shows is held to it (SPEC R-GUI.16); a
+    /// terminal draws the line beside the keys.
+    pub save_line_shown: bool,
 }
 
 impl ApprovalGate {
@@ -1537,6 +1541,7 @@ impl ApprovalGate {
             shown_at: Instant::now(),
             awaiting_presentation: false,
             confirm_always: false,
+            save_line_shown: false,
         }
     }
 
@@ -1546,6 +1551,15 @@ impl ApprovalGate {
         !self.awaiting_presentation && self.shown_at.elapsed() >= GRANT_ARMING_DELAY
     }
 
+    /// What a second press of "always allow" does, in the words every surface
+    /// shows before that press (SPEC R24.10.4).
+    pub fn save_line(&self) -> String {
+        format!(
+            "always allows `{}` in this workspace (saved in ~/.ahma/settings.toml)",
+            self.tool
+        )
+    }
+
     /// The question takes the screen, unread, however long ago it was raised
     /// (see [`ScopeGrantGate::restart_arming`]). An offer to save is gone
     /// with whatever it was made under.
@@ -1553,6 +1567,7 @@ impl ApprovalGate {
         self.shown_at = Instant::now();
         self.awaiting_presentation = wait_for_presentation;
         self.confirm_always = false;
+        self.save_line_shown = false;
     }
 
     /// A surface reports having shown the question (see
@@ -1754,6 +1769,9 @@ pub struct WebApprovalGate {
     /// `a` was pressed once: the exact settings line is on screen and a
     /// second `a` saves it (SPEC R-PERM.3.5).
     pub confirm_always: bool,
+    /// A surface reported that line on screen since the first `a` (see
+    /// [`ApprovalGate::save_line_shown`]).
+    pub save_line_shown: bool,
     /// Body rows scrolled past; the answers are pinned (SPEC R-PERM.3.10).
     pub scroll: usize,
     /// What the last frame showed, published by the renderer.
@@ -1772,10 +1790,20 @@ impl WebApprovalGate {
             tool: request.tool,
             shown_at: std::time::Instant::now(),
             confirm_always: false,
+            save_line_shown: false,
             scroll: 0,
             view: Default::default(),
             awaiting_presentation: false,
         }
+    }
+
+    /// What `always` writes and where, in the words every surface shows
+    /// before the second step saves it (SPEC R-PERM.3.5).
+    pub fn save_line(&self) -> String {
+        format!(
+            "writes \"{}\" to [web].always_allow in ~/.ahma/settings.toml",
+            self.domain
+        )
     }
 
     /// Start the arming delay again (see [`ScopeGrantGate::restart_arming`]).
@@ -1783,6 +1811,7 @@ impl WebApprovalGate {
         self.shown_at = std::time::Instant::now();
         self.awaiting_presentation = wait_for_presentation;
         self.confirm_always = false;
+        self.save_line_shown = false;
     }
 
     /// A surface reports having shown the question (see
@@ -1816,6 +1845,9 @@ pub struct LinkAskGate {
     /// A saving answer pressed once: the exact line it writes is on screen,
     /// and the same key again saves it (SPEC R-PERM.3.5).
     pub confirm: Option<ahma_mcp::links::policy::LinkChoice>,
+    /// A surface reported that line on screen since that press (see
+    /// [`ApprovalGate::save_line_shown`]).
+    pub save_line_shown: bool,
     /// Body rows scrolled past; the answers are pinned (SPEC R-PERM.3.10).
     pub scroll: usize,
     /// What the last frame showed, published by the renderer.
@@ -1854,6 +1886,7 @@ impl LinkAskGate {
             ask,
             shown_at: std::time::Instant::now(),
             confirm: None,
+            save_line_shown: false,
             scroll: 0,
             view: Default::default(),
             awaiting_presentation: false,
@@ -1865,6 +1898,7 @@ impl LinkAskGate {
         self.shown_at = std::time::Instant::now();
         self.awaiting_presentation = wait_for_presentation;
         self.confirm = None;
+        self.save_line_shown = false;
     }
 
     /// A surface reports having shown the question (see
@@ -2949,6 +2983,7 @@ impl AppState {
     pub fn withdraw_always_offer(&mut self) {
         if let Some(gate) = self.approval.as_mut() {
             gate.confirm_always = false;
+            gate.save_line_shown = false;
         }
     }
 }

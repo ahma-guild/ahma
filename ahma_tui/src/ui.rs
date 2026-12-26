@@ -4776,7 +4776,7 @@ fn build_scope_grant_body(
         }
         let section_start = lines.len();
         append_scope_grant_section(&mut lines, gate, section, theme);
-        if section.heading == "If you choose always" {
+        if section.heading == ahma_common::grant_prompt::SAVE_HEADING {
             save_section = Some(section_start..lines.len());
         }
     }
@@ -5197,13 +5197,11 @@ fn draw_web_approval_modal(frame: &mut Frame, state: &AppState, theme: &Theme, a
         theme.dim(),
     ))];
     // Pinned with the answers, so the line a second `a` saves is on screen
-    // whenever that key is (R-PERM.3.5).
+    // whenever that key is (R-PERM.3.5). The words are the gate's, so every
+    // surface shows the same ones.
     if gate.confirm_always {
         notes.push(Line::from(Span::styled(
-            format!(
-                "  [a] again writes \"{}\" to [web].always_allow in ~/.ahma/settings.toml",
-                gate.domain
-            ),
+            format!("  [a] again {}", gate.save_line()),
             theme.pending().bold(),
         )));
     }
@@ -5471,16 +5469,11 @@ fn draw_approval(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect)
         ]),
     ];
     if gate.confirm_always {
-        // What a second press saves, before it saves it (SPEC R24.10.4).
+        // What a second press saves, before it saves it (SPEC R24.10.4), in
+        // the gate's words.
         lines.push(Line::from(vec![
             Span::styled("  [a] again", theme.approval_key()),
-            Span::styled(
-                format!(
-                    " always allows `{}` in this workspace (saved in ~/.ahma/settings.toml)",
-                    gate.tool
-                ),
-                theme.pending(),
-            ),
+            Span::styled(format!(" {}", gate.save_line()), theme.pending()),
         ]));
     }
     lines.extend(gate_typing_note(state, theme));
@@ -7680,6 +7673,7 @@ mod tests {
                 tool: Some("fetch_webpage".into()),
                 shown_at: std::time::Instant::now(),
                 confirm_always: false,
+                save_line_shown: false,
                 scroll: 0,
                 view: Default::default(),
                 awaiting_presentation: false,
@@ -7743,6 +7737,7 @@ mod tests {
             tool: Some("fetch_webpage".into()),
             shown_at: std::time::Instant::now(),
             confirm_always: false,
+            save_line_shown: false,
             scroll: 0,
             view: Default::default(),
             awaiting_presentation: false,
