@@ -50,7 +50,9 @@ subtly wrong on its own.*
 - A response that is not a success becomes an error whose text is the status and the
   first 300 characters of the body, on one line and redacted; the same text is logged.
   A body that is not JSON-RPC is logged as its first 100 characters, redacted (root
-  SPEC R-LOG.10).
+  SPEC R-LOG.10). The session client does the same with the body of a failed `initialize` or
+  `tools/list`, and keeps up to 2,000 characters of a refused `tools/call`, which the model
+  reads.
 - Tokens persist in `~/.ahma/mcp_http_token.json` (file `0600`, directory `0700` on Unix),
   outside every sandbox scope. `AHMA_HTTP_CLIENT_TOKEN_PATH` is ignored with a warning
   (R-CFG1.2).
