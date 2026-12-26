@@ -83,7 +83,7 @@ pub const TOUR: &[Topic] = &[
         summary: "/model switches model; /provider switches where models come from.",
         detail: "Ollama, LM Studio and llama-server on this machine are found by themselves. A \
                  model chosen here is used in this workspace, and your settings are not changed. \
-                 Connecting a new provider with /connect is done in ahma tui.",
+                 Connecting a new provider with /connect is done in ahma tui or in ahma desktop.",
     },
     Topic {
         title: "Work",
@@ -220,6 +220,31 @@ mod tests {
             sent_elsewhere >= 2,
             "/connect and /doctor fix are named, and sent to the terminal"
         );
+    }
+
+    /// The same text is read in ahma's own window, which runs more than a tab
+    /// does (SPEC R-DESK.4). A command the window runs and a tab does not is
+    /// named with the window too, so the sentence is not false where the
+    /// window's human reads it.
+    #[test]
+    fn a_command_the_window_runs_is_not_sent_to_the_terminal_alone() {
+        let tab = crate::policy::capabilities();
+        let window = crate::policy::desktop_capabilities();
+        let mut the_windows_too = 0;
+        for sentence in sentences() {
+            for command in named(sentence) {
+                if tab.allows_command(&command) || !window.allows_command(&command) {
+                    continue;
+                }
+                assert!(
+                    sentence.contains("ahma desktop"),
+                    "{command} runs in ahma's own window, and this sends it to the terminal \
+                     alone: {sentence:?}"
+                );
+                the_windows_too += 1;
+            }
+        }
+        assert!(the_windows_too >= 1, "/connect is one");
     }
 
     /// The terminal's keys are not the page's.

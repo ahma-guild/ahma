@@ -105,9 +105,10 @@ pub const REFUSED: &[CommandRefusal] = &[
         "/setup",
         in_the_terminal!("it changes ahma's settings and applies what it proposes."),
     ),
+    // Ahma's own window runs it too (`DESKTOP_COMMANDS`), so both are named.
     refusal(
         "/connect",
-        in_the_terminal!("it saves an LLM provider to your configuration."),
+        "it saves an LLM provider to your configuration. Run it in `ahma tui` or `ahma desktop`.",
     ),
     refusal(
         "/sync",
@@ -223,6 +224,11 @@ pub const DESKTOP_COMMANDS: &[CommandRule] = &[
     rule("/export"),
     rule("/model"),
     rule("/provider"),
+    // Its two steps are pickers, which the page draws as one dialog
+    // (`project::dialog`). A key is read from the window's environment,
+    // never typed, so it needs nothing the page lacks. `/setup llm`, the
+    // same wizard by another name, stays refused with `/setup`.
+    rule("/connect"),
     rule("/tools"),
     rule("/skills"),
     rule("/skill"),
@@ -265,10 +271,6 @@ pub const DESKTOP_REFUSED: &[CommandRefusal] = &[
     refusal(
         "/setup",
         in_the_terminal!("it opens the setup view, which this window does not show yet."),
-    ),
-    refusal(
-        "/connect",
-        in_the_terminal!("it asks in steps this window does not show yet."),
     ),
     refusal(
         "/settings",
@@ -697,6 +699,7 @@ mod tests {
     fn the_window_saves_what_a_browser_session_may_not() {
         let (browser, window) = (capabilities(), desktop_capabilities());
         for cmd in [
+            "/connect",
             "/sync",
             "/async",
             "/minimize on",
@@ -719,6 +722,30 @@ mod tests {
         }
     }
 
+    /// `/connect` runs in ahma's own window (SPEC R-DESK.4): its two steps are
+    /// a dialog the page draws, and a key is never typed. A browser session
+    /// still refuses it, for saving a provider (R-GUI.9). `/setup llm`, the
+    /// same wizard by its older name, is refused on both with `/setup`: a
+    /// command's forms are decided by the command's one rule.
+    #[test]
+    fn the_window_runs_connect_and_a_browser_session_does_not() {
+        let (browser, window) = (capabilities(), desktop_capabilities());
+        assert!(window.allows_command("/connect"));
+        assert!(window.refusal("/connect").is_none());
+
+        assert!(!browser.allows_command("/connect"));
+        let why = browser.refusal("/connect").expect("a reason").why;
+        assert!(
+            why.contains("saves an LLM provider") && why.contains("`ahma tui` or `ahma desktop`"),
+            "it says why, and both places that run it: {why}"
+        );
+
+        for (surface, caps) in [("a browser", browser), ("the window", window)] {
+            assert!(!caps.allows_command("/setup llm"), "{surface}");
+            assert!(caps.refusal("/setup llm").is_some(), "{surface}");
+        }
+    }
+
     /// What the window does not run, every one named, and none of them for a
     /// reason about trust: each opens something the page cannot show yet, or
     /// is something the page already does another way. So the list is what
@@ -735,9 +762,8 @@ mod tests {
         assert_eq!(
             refused,
             [
-                // Each opens a view or a question only the terminal draws.
+                // It opens a view only the terminal draws.
                 "/setup",
-                "/connect",
                 // On the page already.
                 "/mcp list",
                 "/tasks",
@@ -788,7 +814,8 @@ mod tests {
         for (cmd, says) in [
             ("/setup", "does not show"),
             ("/setup set tools.timeout_secs 1", "does not show"),
-            ("/connect", "does not show"),
+            // The model wizard by its other name is refused with `/setup`.
+            ("/setup llm", "does not show"),
             ("/settings", "does not have"),
             ("/doctor fix 1", "cannot ask"),
             ("/mcp list", "Tools panel"),

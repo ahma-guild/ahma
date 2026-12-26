@@ -526,7 +526,8 @@ pub enum WireIntent {
     CloseDialog {
         id: String,
     },
-    /// Choose a row of a picker (`/model`, `/provider`) by its text.
+    /// Choose a row of a picker (`/model`, `/provider`, a step of `/connect`)
+    /// by its text.
     ChooseInDialog {
         id: String,
         value: String,

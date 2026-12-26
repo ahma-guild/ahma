@@ -331,7 +331,11 @@ tree. The view must be correct **at startup**, not only for events that happen a
   - **R24.12.2 — Setup is checked, and keys are not handled.** `/connect` (formerly `/setup`; `/setup llm` still reaches it) fetches the provider's
     model list before saving (the connection test) and offers only models the provider has. A
     cloud key is read from the environment and registered as a `${VAR}` reference; the TUI
-    never asks for or stores the key. A URL-addressed provider carries its configured key to
+    never asks for or stores the key. The environment is the session's own process's, so a
+    missing key is answered with the variable to set and the surface to start again from a
+    shell that has it, by name (`ahma tui`; `ahma desktop` in ahma's own window, root
+    R-DESK.4). A provider the configuration already has at that address is not registered
+    again, which is settled when its model list arrives. A URL-addressed provider carries its configured key to
     the agent loop. Only a client that declared MCP `sampling` at `initialize` (carried as
     `InstanceInfo.sampling`, a field addition per R24.5) is offered as a provider.
   - **R24.12.3 — A window's conversation is its own.** Switching windows switches transcript,
@@ -568,10 +572,14 @@ takes is a seam, and these rules keep it.
   chat reaches the same parser. The terminal has every capability; a restricted session has the commands
   it is named for and no more, so a command added later is refused until it is opened. What a surface
   can draw is a capability of its own (`terminal_views`), apart from what it may save
-  (`persistent_answers`): the folder-trust question, the first-run tour, a blocked log's question and the
-  model wizard are drawn only by the terminal, and each saves its answer, so a session gets them only
-  when its surface has both (`Capabilities::asks_in_terminal_views`). A session is never put in a state
-  its surface cannot show.
+  (`persistent_answers`): the folder-trust question, the first-run tour and a blocked log's question
+  are drawn only by the terminal, and each saves its answer, so a session gets them only
+  when its surface has both (`Capabilities::asks_in_terminal_views`). The model wizard (`/connect`) is
+  not one of these: its two steps are pickers, a dialog any surface draws from data
+  (`controller::Dialog::Connect`), so a session with no model is opened onto it wherever it runs
+  `/connect`, and one that does not run it is told where it is run (`ahma tui` or `ahma desktop`).
+  Closing the wizard, by Esc or by a surface closing its dialog, forgets the provider it was
+  connecting. A session is never put in a state its surface cannot show.
 - **R-UI.5 — Attendance.** A session subscribes to the hub only while a human is attached and leaves when
   they are not (root R-PERM.3.6, R-GUI.8); `Session::set_attended` is the one place that happens.
 - **R-UI.7 — One command table.** Every slash command a surface advertises is one row of

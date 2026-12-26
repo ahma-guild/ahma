@@ -43,7 +43,8 @@ default_model = "<model>"
 api_key       = "${ANTHROPIC_API_KEY}"
 ```
 
-Or manage them from the command line, or with `/connect` in `ahma tui`:
+Or manage them from the command line, or with `/connect` in `ahma tui` or in ahma's own
+window ([`ahma desktop`](desktop.md)):
 
 ```bash
 ahma llm add --name openai --base-url https://api.openai.com/v1 --model gpt-4o-mini --api-key '${OPENAI_API_KEY}'
@@ -58,6 +59,19 @@ than a bare reference, such as `${OPENAI_API_KEY:-sk-…}`, is shown as `<set>`,
 after `:-` is a key. A URL that carries credentials (`https://user:pass@host/…`, or a query
 such as `?api-key=…`) is listed without them, and says so. Keep the key in an environment
 variable and reference it; do not put it in the URL.
+
+`/connect` never asks for a key. For Anthropic and OpenAI it reads `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY` from the environment of the surface it runs in, fetches the provider's model
+list with it (the connection test), and when you choose a model writes the provider above
+with `api_key = "${VAR}"`: the reference, never the key. In ahma's window the two steps are
+dialogs, and each says this above its rows before you choose. A browser tab
+([`ahma web`](web.md)) does not run `/connect`: it says to use `ahma tui` or `ahma desktop`.
+
+The environment is that of the process, so **start it from a shell that has the key**:
+`ahma tui` or `ahma desktop` after the `export`. A window started from the Dock, a launcher or
+an agent has the environment of whatever started it, which may not include what your shell
+profile exports. Without the key, `/connect` names the variable to set and the surface to
+start again, and saves nothing.
 
 ### Configuring the provider in a tool file
 

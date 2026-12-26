@@ -133,6 +133,9 @@ pub enum Dialog {
     Provider,
     /// `/model`, and what choosing a provider opens next.
     Model,
+    /// `/connect`: its two steps, where the model runs and then which model,
+    /// one after the other under one name (SPEC R-DESK.4).
+    Connect,
 }
 
 impl Dialog {
@@ -144,6 +147,7 @@ impl Dialog {
             Self::Scope => "scope",
             Self::Provider => "provider",
             Self::Model => "model",
+            Self::Connect => "connect",
         }
     }
 }
@@ -158,6 +162,7 @@ pub fn open_dialog(state: &AppState) -> Option<Dialog> {
         ModalState::Intro { .. } => Some(Dialog::Intro),
         ModalState::ProviderPicker(_) => Some(Dialog::Provider),
         ModalState::ModelPicker(_) => Some(Dialog::Model),
+        ModalState::LlmSetupProvider(_) | ModalState::LlmSetupModel { .. } => Some(Dialog::Connect),
         // Overlays only the terminal draws; a session that is not one does
         // not open them, and is not shown one it could not operate.
         _ => state.scope_window_open.then_some(Dialog::Scope),
@@ -179,8 +184,9 @@ pub struct PickerRow {
     pub current: bool,
 }
 
-/// The picker that is open ([`Dialog::Provider`], [`Dialog::Model`]): its
-/// title and every row, unfiltered. `None` for a dialog that only informs.
+/// The picker that is open ([`Dialog::Provider`], [`Dialog::Model`], a step
+/// of [`Dialog::Connect`]): its title and every row, unfiltered. `None` for a
+/// dialog that only informs.
 pub fn open_picker(state: &AppState) -> Option<(String, Vec<PickerRow>)> {
     let (title, rows) = crate::app::picker_rows(state)?;
     let rows = rows
@@ -188,6 +194,14 @@ pub fn open_picker(state: &AppState) -> Option<(String, Vec<PickerRow>)> {
         .map(|(value, current)| PickerRow { value, current })
         .collect();
     Some((title, rows))
+}
+
+/// What a surface says above the rows of the picker that is open, in the
+/// session's words: for a step of [`Dialog::Connect`], where a cloud
+/// provider's key is read from, and what choosing a model writes. `None`
+/// when there is nothing to say.
+pub fn picker_note(state: &AppState) -> Option<String> {
+    crate::app::picker_note(state)
 }
 
 /// What a surface tells the session about what it showed. These are not
@@ -315,6 +329,7 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
                     state.close_modal();
                 }
                 Dialog::Intro | Dialog::Provider | Dialog::Model => state.close_modal(),
+                Dialog::Connect => crate::app::close_llm_setup(state),
             }
             Ok(())
         }
@@ -1357,6 +1372,117 @@ mod tests {
         assert!(matches!(state.modal, ModalState::Help));
     }
 
+    /// The provider's model list arriving, as the session's bridge delivers it.
+    fn models_arrive(state: &mut AppState, models: &[&str]) {
+        let pending = state.setup_pending.as_ref().expect("connecting");
+        let event = crate::llm_bridge::BridgeEvent::ModelsRefreshed {
+            base_url: pending.base_url.clone(),
+            models: models.iter().copied().map(String::from).collect(),
+        };
+        crate::app::handle_bridge_event(event, state);
+    }
+
+    /// `/connect` is two pickers, and a surface that draws dialogs from data
+    /// is shown both, under one name (SPEC R-GUI.9, R-DESK.4). A row is
+    /// chosen by naming it, and a row the step on screen does not offer is
+    /// refused: that is also what becomes of a choice meant for the step
+    /// that has gone. Closing it drops the provider that was waiting for a
+    /// model, so nothing of the wizard is left behind a closed dialog.
+    #[test]
+    fn the_connect_wizard_is_a_dialog_a_surface_can_draw_and_choose_in() {
+        let mut state = state(Capabilities::terminal());
+        crate::app::submit_text(&mut state, "/connect".into());
+        assert_eq!(open_dialog(&state), Some(Dialog::Connect));
+        let (title, rows) = open_picker(&state).expect("step 1 is a picker");
+        assert!(title.contains("step 1/2"), "{title}");
+        assert!(rows.iter().all(|r| !r.current), "nothing is in use yet");
+        for key in ["$ANTHROPIC_API_KEY", "$OPENAI_API_KEY"] {
+            assert!(rows.iter().any(|r| r.value.contains(key)), "{key}");
+        }
+        let note = picker_note(&state).expect("step 1 says where a key comes from");
+        assert!(note.contains("never typed here or stored"), "{note}");
+        let ollama = rows
+            .iter()
+            .find(|r| r.value.starts_with("Ollama"))
+            .expect("Ollama is offered")
+            .value
+            .clone();
+
+        assert_eq!(
+            choose(&mut state, "model", &ollama),
+            Err(Refused::Stale),
+            "meant for another dialog"
+        );
+        assert_eq!(
+            choose(&mut state, "connect", "a provider nobody offered"),
+            Err(Refused::NotOffered)
+        );
+        assert_eq!(open_dialog(&state), Some(Dialog::Connect), "still open");
+        assert!(state.setup_pending.is_none(), "and nothing was started");
+
+        // Choosing a provider closes step 1 while its models are fetched;
+        // their arrival is step 2, under the same name.
+        assert_eq!(choose(&mut state, "connect", &ollama), Ok(()));
+        assert_eq!(open_dialog(&state), None);
+        models_arrive(&mut state, &["qwen", "llama3"]);
+        assert_eq!(open_dialog(&state), Some(Dialog::Connect));
+        let (title, rows) = open_picker(&state).expect("step 2 is a picker");
+        assert!(title.contains("step 2/2"), "{title}");
+        let models: Vec<_> = rows.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(models, ["qwen", "llama3"]);
+        assert_eq!(
+            picker_note(&state),
+            None,
+            "a local provider writes no configuration, so nothing says it does"
+        );
+        assert_eq!(
+            choose(&mut state, "connect", &ollama),
+            Err(Refused::NotOffered),
+            "a row of the step that has gone"
+        );
+        assert!(state.llm_selection.is_none(), "and nothing was chosen");
+
+        assert_eq!(close(&mut state, "connect"), Ok(()));
+        assert_eq!(open_dialog(&state), None);
+        assert!(
+            state.setup_pending.is_none(),
+            "closing drops the provider that was waiting"
+        );
+        assert!(state.llm_selection.is_none(), "and chooses nothing");
+        assert_eq!(close(&mut state, "connect"), Err(Refused::Stale));
+        assert_eq!(
+            choose(&mut state, "connect", "qwen"),
+            Err(Refused::Stale),
+            "closed"
+        );
+    }
+
+    /// Step 2 chosen by naming a row connects that model and closes the
+    /// dialog, as Enter on the row does in the terminal.
+    #[test]
+    fn a_model_chosen_in_the_connect_dialog_is_the_one_connected() {
+        let mut state = state(Capabilities::terminal());
+        crate::app::submit_text(&mut state, "/connect".into());
+        let (_, rows) = open_picker(&state).expect("step 1");
+        let ollama = rows
+            .iter()
+            .find(|r| r.value.starts_with("Ollama"))
+            .expect("Ollama is offered")
+            .value
+            .clone();
+        assert_eq!(choose(&mut state, "connect", &ollama), Ok(()));
+        models_arrive(&mut state, &["qwen", "llama3"]);
+
+        assert_eq!(choose(&mut state, "connect", "llama3"), Ok(()));
+        assert_eq!(open_dialog(&state), None, "choosing closes it");
+        assert!(state.setup_pending.is_none());
+        assert_eq!(state.selected_model(), "llama3");
+        assert_eq!(
+            state.current_provider_url.as_deref(),
+            Some("http://localhost:11434/v1")
+        );
+    }
+
     /// The terminal has overlays only it draws. A surface that draws dialogs
     /// from data is told of none, and cannot close one by guessing a name.
     #[test]
@@ -1381,8 +1507,9 @@ mod tests {
         assert!(!state.show_all_projects);
     }
 
-    /// A surface that cannot show the terminal's model-setup wizard is not sent
-    /// into it: with no model, chatting says what to do, and nothing opens.
+    /// A session that does not run `/connect` is not sent into the model
+    /// wizard: with no model, chatting says where one is connected, the
+    /// terminal or ahma's own window, and nothing opens.
     #[test]
     fn chatting_with_a_window_without_a_model_points_at_the_terminal() {
         let mut gui = state(gui_caps());
@@ -1393,7 +1520,8 @@ mod tests {
         );
         assert!(!gui.modal.is_open(), "no wizard opened");
         assert!(gui.chat.entries().iter().any(|e| matches!(e,
-            crate::state::ChatEntry::Assistant { content, .. } if content.contains("ahma tui"))));
+            crate::state::ChatEntry::Assistant { content, .. }
+                if content.contains("`ahma tui` or `ahma desktop`"))));
     }
 
     fn gui_with_a_model() -> AppState {

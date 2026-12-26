@@ -976,7 +976,10 @@ fn program_of(command: &str) -> Option<String> {
 }
 
 /// The dialog a command opened, as data the page draws (SPEC R-GUI.9): the
-/// page's own help and tour, what the sandbox allows, or a picker's rows.
+/// page's own help and tour, what the sandbox allows, or a picker's rows. A
+/// step of `/connect` (SPEC R-DESK.4) is a picker with one section above its
+/// rows: the session's sentence on where a key is read from, or on what
+/// choosing a model writes.
 pub fn dialog(state: &AppState) -> Dialogs {
     use ahma_tui::controller::Dialog as Open;
     let Some(open) = ahma_tui::controller::open_dialog(state) else {
@@ -994,7 +997,7 @@ pub fn dialog(state: &AppState) -> Dialogs {
             scope_sections(state),
             Vec::new(),
         ),
-        Open::Provider | Open::Model => {
+        Open::Provider | Open::Model | Open::Connect => {
             let (title, rows) = ahma_tui::controller::open_picker(state).unwrap_or_default();
             let choices = rows
                 .into_iter()
@@ -1003,7 +1006,12 @@ pub fn dialog(state: &AppState) -> Dialogs {
                     current: row.current,
                 })
                 .collect();
-            (clean(&title), Vec::new(), choices)
+            // The words are the session's: the page is sent them, and
+            // composes nothing about keys or files itself.
+            let sections = ahma_tui::controller::picker_note(state)
+                .map(|note| vec![section(None, vec![line(note)])])
+                .unwrap_or_default();
+            (clean(&title), sections, choices)
         }
     };
     Dialogs {
@@ -1356,6 +1364,99 @@ mod tests {
             vec!["ollama  http://127.0.0.1:11434".into()],
         ));
         assert_eq!(open(&state).id, "provider");
+    }
+
+    /// `/connect` in ahma's own window (SPEC R-DESK.4) is a picker under the
+    /// one name `connect`, with one section above its rows, in the session's
+    /// words. Step 1 says where a cloud provider's key is read from, and that
+    /// it is never typed here or stored. Step 2 says that choosing a model
+    /// saves the provider to the configuration file, naming the reference
+    /// that is written, and says it only when it will: a local server, or a
+    /// provider already registered, writes nothing and is told nothing. A
+    /// browser session, which is refused the command, is shown no step.
+    #[test]
+    fn each_step_of_connect_says_above_its_rows_what_it_reads_and_what_it_writes() {
+        use ahma_common::config::ProviderKind;
+        use ahma_tui::controller::{Intent, apply};
+        use ahma_tui::state::{CloudSetup, ModalState, PickerState, SetupPending};
+        const STEP_TWO: &str = "Connect an LLM · step 2/2 — OpenAI model";
+        const URL: &str = "https://api.openai.com/v1";
+
+        let mut state = state();
+        state.surface = ahma_common::hub::Surface::Desktop;
+        state.caps = crate::policy::desktop_capabilities();
+
+        // Step 1, opened as the window opens it: by the command.
+        let connect = || Intent::Submit {
+            text: "/connect".into(),
+        };
+        apply(&mut state, connect()).unwrap();
+        let step = open(&state);
+        assert_eq!(step.id, "connect");
+        assert!(step.title.contains("step 1/2"), "{}", step.title);
+        assert_eq!(step.sections.len(), 1, "one section, above the rows");
+        assert_eq!(step.sections[0].heading, None);
+        assert!(terms(&step).is_empty());
+        assert_eq!(
+            texts(&step),
+            [
+                "A cloud provider's key is read from the environment this was started with \
+                 (ANTHROPIC_API_KEY, OPENAI_API_KEY): start ahma desktop from a shell that has \
+                 it. The key is never typed here or stored."
+            ]
+        );
+        assert!(
+            step.choices.iter().any(|c| c.value.starts_with("Ollama")),
+            "{:?}",
+            step.choices
+        );
+        assert!(step.choices.iter().all(|c| !c.current), "none is in use");
+
+        // Step 2, as a model list arriving leaves the session.
+        let mut at_step_two = |cloud: Option<CloudSetup>| {
+            state.modal = ModalState::LlmSetupModel {
+                picker: PickerState::new(STEP_TWO, vec!["gpt-a".into(), "gpt-b".into()]),
+                provider_name: "OpenAI".into(),
+                base_url: URL.into(),
+            };
+            state.setup_pending = Some(SetupPending {
+                provider_name: "OpenAI".into(),
+                base_url: URL.into(),
+                cloud,
+                connected: true,
+            });
+            open(&state)
+        };
+
+        let saves = at_step_two(Some(CloudSetup {
+            config_name: "openai",
+            kind: ProviderKind::OpenAi,
+            key_env: "OPENAI_API_KEY",
+        }));
+        assert_eq!(saves.id, "connect", "the same dialog, by name");
+        assert_eq!(saves.title, STEP_TWO);
+        assert_eq!(saves.sections.len(), 1);
+        assert_eq!(
+            texts(&saves),
+            [
+                "Choosing a model saves OpenAI to ~/.ahma/config.toml as the provider \
+                 \"openai\". Its key is written there as ${OPENAI_API_KEY}, never the key itself."
+            ]
+        );
+        let rows: Vec<_> = saves.choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(rows, ["gpt-a", "gpt-b"]);
+
+        let writes_nothing = at_step_two(None);
+        assert!(
+            writes_nothing.sections.is_empty(),
+            "nothing is saved, so nothing says it is: {:?}",
+            writes_nothing.sections
+        );
+        assert_eq!(writes_nothing.choices.len(), 2);
+
+        let mut tab = browser();
+        apply(&mut tab, connect()).unwrap();
+        assert_eq!(dialog(&tab).open, None, "refused there, so no step");
     }
 
     // ── commands ─────────────────────────────────────────────────────────────
