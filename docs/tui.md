@@ -131,25 +131,25 @@ than showing a fabricated `exit 0`.
 
 The in-app help (`/help`, or `?` on an empty box) and the footer are
 generated from the same table the key bindings are tested against, so what they
-say is what the keys do. No letter is a key in the message box or in the work
-list: there a letter is the start of a message, and what the list does is a
-command. The log pane is a viewer with letter keys of its own, shown on its
-bottom edge. The most useful keys:
+say is what the keys do. No letter is a key in the message box, the work list
+or the log pane: a letter is the start of a message wherever the keyboard is,
+and what the list and the pane do is a command. The most useful keys:
 
 | Key | Action |
 |-----|--------|
 | Ctrl-C | Cancel the running chat turn; press again (within 2 s) to quit |
-| `/quit`, or `q` in the log pane | Quit — asks again while operations or a turn are still running |
+| `/quit` | Quit — asks again while operations or a turn are still running |
 | `Esc` (message box) | Clear the box; on an empty box, cancel the running turn, or move to the work list |
 | `Esc` (in a pane) | Back to the message box |
 | `Enter` (empty box, no model) | Connect a model, step by step |
-| `↑`/`↓`, `Home`/`End` | Move the selection; top and bottom (in the log pane also `j`/`k`, `g`/`G`) |
+| `↑`/`↓`, `Home`/`End` | Move the selection or scroll the log; top and bottom |
+| `Enter` (log pane) | Zoom the pane to the full screen, and back |
 | `Enter` / click a header | Open that section and chat with that window; click it again to close it |
 | `Space` / click a task | Expand it into its output (one at a time) |
 | `Enter` on a task | Full-screen operation detail |
 | Wheel | Scroll the view |
-| A letter (in the work list) | Starts a message: the keyboard goes to the box and the letter is typed |
-| `/chat`, or `i` in the log pane | Show or hide the conversation. The message box stays |
+| A letter (in the work list or the log pane) | Starts a message: the keyboard goes to the box and the letter is typed |
+| `/chat` | Show or hide the conversation. The message box stays |
 | `/projects [all\|here]` | This project / all projects |
 | `/cancel [op_id]` | Cancel the selected operation, or the one named |
 | `/pin [op_id]` | Pin the selected operation, or the one named |
@@ -157,11 +157,11 @@ bottom edge. The most useful keys:
 | `Tab` | Cycle the message box, the work list and the log |
 | `PgUp` / `PgDn` | Page the pane the pointer is over, else the one with the keyboard. From the message box that is the conversation, or the work view when no conversation is open |
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |
-| `/` | Command navigator, when the message box is empty (typed in the box or in the work list) |
-| `/help`, or `?` on an empty box | Help (`?` in the log pane too) |
-| `/log wrap`, or `w` in the log pane | Wrap long log lines, or cut them at the edge |
-| `/log files`, or `l` in the log pane | Choose which log file the pane shows. Choosing one that is a link to a file outside the workspace asks "Read this log file?", answered with `y` or `n` |
-| `/log filter [text]`, or `/` in the log pane | Show only the log lines with the text; with no text, every line |
+| `/` | Command navigator, when the message box is empty (typed in the box, the work list or the log pane) |
+| `/help`, or `?` on an empty box | Help |
+| `/log wrap` | Wrap long log lines, or cut them at the edge |
+| `/log files` | Choose which log file the pane shows. Choosing one that is a link to a file outside the workspace asks "Read this log file?", answered with `y` or `n` |
+| `/log filter [text]` | Show only the log lines with the text; with no text, every line |
 | `↑`/`↓` (chat input) | Earlier / later message, from the first / last line |
 | Click a tool call in chat | Open its full arguments and result |
 

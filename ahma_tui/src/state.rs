@@ -1002,8 +1002,8 @@ impl PickerState {
 /// Which panel currently receives keyboard input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Focus {
-    /// The work view: its letters are keys while it has the keyboard, and
-    /// only then (SPEC R24.15.4).
+    /// The work view. It has no letter keys: what is typed while it has the
+    /// keyboard is for the box (SPEC R24.15.8).
     Work,
     /// The message box, which is always on screen and is where the keyboard
     /// starts (SPEC R24.15.1). The conversation above it may be closed.
@@ -2567,7 +2567,6 @@ pub struct AppState {
     /// Scrolling up detaches follow; scrolling back to the bottom re-engages it.
     pub log_follow: bool,
     pub log_filter: String,
-    pub log_filter_active: bool,
     pub log_files: Vec<LogFileInfo>,
     pub active_log_file: Option<String>,
     /// The blocked log being asked about, while the question is on screen.
@@ -3366,7 +3365,6 @@ impl AppState {
             log_scroll: 0,
             log_follow: true,
             log_filter: String::new(),
-            log_filter_active: false,
             log_files: vec![],
             log_link_ask: None,
             log_links_refused: Vec::new(),
@@ -3650,17 +3648,10 @@ impl AppState {
         }
     }
 
-    /// A terminal paste. It goes where the user is typing: the log filter if
-    /// that is active, otherwise the chat input — opened and focused first,
-    /// because text pasted into a closed or unfocused input is text the user
-    /// cannot see until it is sent.
+    /// A terminal paste. It goes to the message box, opened and focused
+    /// first, because text pasted into a closed or unfocused input is text
+    /// the user cannot see until it is sent.
     pub fn handle_paste(&mut self, text: &str) {
-        if self.log_filter_active {
-            let first_line = text.lines().next().unwrap_or_default();
-            self.log_filter.push_str(first_line);
-            self.log_scroll = 0;
-            return;
-        }
         self.chat_open = true;
         self.focus = Focus::Chat;
         self.paste_into_chat_input(text);
@@ -5347,12 +5338,6 @@ mod tests {
         s.handle_paste("cargo test\n");
         assert!(s.chat_open && s.focus == Focus::Chat);
         assert_eq!(s.chat_input_text(), "cargo test");
-
-        let mut s = AppState::new("http://localhost:3000", "HTTP", true);
-        s.log_filter_active = true;
-        s.handle_paste("ERROR\nignored");
-        assert_eq!(s.log_filter, "ERROR");
-        assert!(s.chat_input_is_empty());
     }
 
     #[test]

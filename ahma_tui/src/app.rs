@@ -233,7 +233,6 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
         || handle_navigation_action(&action, state)
         || handle_approval_action(&action, state)
         || handle_operation_action(&action, state)
-        || handle_log_filter_action(&action, state)
         || handle_chat_action(&action, state)
         || handle_navigator_action(&action, state)
     {
@@ -244,8 +243,6 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
         Action::Quit => request_quit(state),
         Action::Tab => state.focus = state.focus.cycle_next_active(state.log_window_open),
         Action::BackTab => state.focus = state.focus.cycle_prev_active(state.log_window_open),
-        Action::ToggleHelp => state.toggle_help(),
-        Action::ToggleChat => toggle_chat_pane(state),
         Action::FocusChat => focus_chat_or_unzoom(state),
         // Typing in the work list is typing a message (SPEC R24.15.8). The
         // key is the box's from here on, so what the box does with a first
@@ -312,8 +309,7 @@ fn handle_key(key: crossterm::event::KeyEvent, state: &mut crate::state::AppStat
     } else if handle_overlay_key(key, state) {
         // handled directly by an overlay/editor widget
     } else {
-        let action =
-            crate::keymap::map_key(key, state.focus, &state.modal, state.log_filter_active);
+        let action = crate::keymap::map_key(key, state.focus, &state.modal);
         handle_action(action, state);
     }
 }
@@ -435,11 +431,7 @@ fn handle_log_link_key(
     use crate::state::{LogEntry, LogLevel};
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.log_link_ask.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.log_link_ask.is_none() || state.text_entry_modal_open() || state.typing_in_chat() {
         return false;
     }
     let read = match (key.code, key.modifiers) {
@@ -577,11 +569,7 @@ fn handle_log_monitor_action(
     // Thin dispatch table: every arm delegates, so adding an action never
     // deepens this function.
     match action {
-        Action::ToggleWrap => {
-            state.log_wrap_enabled = !state.log_wrap_enabled;
-        }
         Action::ToggleZoom => toggle_focused_pane_zoom(state),
-        Action::OpenLogSwitcher => open_log_switcher(state),
         Action::CloseLogSwitcher => close_log_switcher(state),
         Action::SubmitLogSwitcher => submit_log_switcher(state),
         // The guards matter: without them Up/Down would be swallowed here
@@ -1535,41 +1523,6 @@ pub(crate) fn cancel_op(state: &mut crate::state::AppState, key: crate::state::O
             }
         }
     }
-}
-
-fn handle_log_filter_action(
-    action: &crate::keymap::Action,
-    state: &mut crate::state::AppState,
-) -> bool {
-    use crate::keymap::Action;
-
-    match action {
-        Action::StartFilter => {
-            state.log_filter_active = true;
-            state.log_filter.clear();
-            state.log_scroll = 0;
-            state.sync_log_scroll_to_animation();
-        }
-        Action::FilterChar(c) => {
-            state.log_filter.push(*c);
-            state.log_scroll = 0;
-            state.sync_log_scroll_to_animation();
-        }
-        Action::FilterBackspace => {
-            state.log_filter.pop();
-            state.log_scroll = 0;
-            state.sync_log_scroll_to_animation();
-        }
-        Action::FilterEsc => {
-            state.log_filter_active = false;
-            state.log_filter.clear();
-            state.log_scroll = 0;
-            state.sync_log_scroll_to_animation();
-        }
-        _ => return false,
-    }
-
-    true
 }
 
 fn handle_chat_action(action: &crate::keymap::Action, state: &mut crate::state::AppState) -> bool {
@@ -2750,7 +2703,7 @@ fn active_picker_mut(state: &mut crate::state::AppState) -> Option<&mut crate::s
 /// message), forcing the user to Tab away before the global keymap saw it.
 ///
 /// We deliberately bail when a text-entry overlay is active (navigator,
-/// pickers, log filter) so the user can still type a `y`/`n` there.
+/// pickers) so the user can still type a `y`/`n` there.
 fn handle_approval_key(
     key: crossterm::event::KeyEvent,
     state: &mut crate::state::AppState,
@@ -2760,7 +2713,7 @@ fn handle_approval_key(
     if state.approval.is_none() {
         return false;
     }
-    if state.text_entry_modal_open() || state.log_filter_active || state.typing_in_chat() {
+    if state.text_entry_modal_open() || state.typing_in_chat() {
         // The key is text, not an answer, and not the second press of one.
         state.withdraw_always_offer();
         return false;
@@ -2812,11 +2765,7 @@ fn handle_trust_key(key: crossterm::event::KeyEvent, state: &mut crate::state::A
     use crate::state::{LogEntry, LogLevel};
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.trust_prompt.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.trust_prompt.is_none() || state.text_entry_modal_open() || state.typing_in_chat() {
         return false;
     }
     let trust = match (key.code, key.modifiers) {
@@ -2894,10 +2843,7 @@ fn handle_scope_grant_key(
 }
 
 fn is_scope_grant_key_target(state: &crate::state::AppState) -> bool {
-    state.scope_grant.is_some()
-        && !state.text_entry_modal_open()
-        && !state.log_filter_active
-        && !state.typing_in_chat()
+    state.scope_grant.is_some() && !state.text_entry_modal_open() && !state.typing_in_chat()
 }
 
 pub(crate) fn toggle_scope_grant_detail(state: &mut crate::state::AppState) {
@@ -3161,11 +3107,7 @@ fn handle_link_ask_key(
     use ahma_mcp::links::policy::LinkChoice;
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.link_ask.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.link_ask.is_none() || state.text_entry_modal_open() || state.typing_in_chat() {
         return false;
     }
     if scroll_grant_body(key, state) {
@@ -3364,11 +3306,7 @@ fn handle_web_approval_key(
 ) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.web_approval.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.web_approval.is_none() || state.text_entry_modal_open() || state.typing_in_chat() {
         return false;
     }
 
@@ -3471,7 +3409,6 @@ fn handle_chat_input_key(
 
     if state.focus != Focus::Chat
         || state.text_entry_modal_open()
-        || state.log_filter_active
         || matches!(
             state.modal,
             crate::state::ModalState::OperationDetail(_)
@@ -4520,11 +4457,7 @@ fn handle_doctor_confirm_key(
     state: &mut crate::state::AppState,
 ) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
-    if state.doctor_confirm.is_none()
-        || state.text_entry_modal_open()
-        || state.log_filter_active
-        || state.typing_in_chat()
-    {
+    if state.doctor_confirm.is_none() || state.text_entry_modal_open() || state.typing_in_chat() {
         return false;
     }
     let apply = match (key.code, key.modifiers) {
@@ -7392,7 +7325,6 @@ fn handle_log_view_nav_command(cmd: &str, state: &mut crate::state::AppState) ->
         ("files", "") => open_log_switcher(state),
         ("filter", text) => {
             state.log_filter = text.to_string();
-            state.log_filter_active = false;
             state.log_scroll = 0;
             state.sync_log_scroll_to_animation();
             if text.is_empty() {
@@ -12264,6 +12196,66 @@ mod tests {
         assert_eq!(shifted(Focus::Work), shifted(Focus::Chat));
     }
 
+    /// A letter typed in the log pane starts a message, as in the work list
+    /// (SPEC R24.15.8). It used to be a command: `q` quit, `i` hid the
+    /// conversation, `w` changed how lines wrap, `l` opened the list of log
+    /// files and `/` began a filter.
+    #[test]
+    fn a_letter_typed_in_the_log_pane_starts_a_message() {
+        use crate::state::Focus;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.log_window_open = true;
+        state.focus = Focus::Log;
+        let chat_was_open = state.chat_open;
+        let wrapped = state.log_wrap_enabled;
+
+        type_keys(&mut state, "q");
+        assert_eq!(state.focus, Focus::Chat, "the keyboard goes to the box");
+        assert_eq!(state.chat_input_text(), "q");
+        assert!(!state.should_quit && state.quit_armed_at.is_none());
+
+        // Each of the old keys, typed from the pane: all of it is text.
+        for c in "iwlzjkgGyn".chars() {
+            state.focus = Focus::Log;
+            type_keys(&mut state, &c.to_string());
+        }
+        assert_eq!(state.chat_input_text(), "qiwlzjkgGyn");
+        assert!(!state.should_quit && state.quit_armed_at.is_none());
+        assert_eq!(state.chat_open, chat_was_open);
+        assert_eq!(state.log_wrap_enabled, wrapped);
+        assert!(
+            state.log_files_selected().is_none(),
+            "no list of files opened"
+        );
+        assert!(state.zoomed.is_none());
+        assert!(state.log_filter.is_empty());
+    }
+
+    /// From the log pane a first `/` is the box's: it opens the commands, as
+    /// it does typed in the box, and `/log filter` is among them. It no
+    /// longer begins a filter typed into the pane.
+    #[test]
+    fn a_slash_typed_in_the_log_pane_opens_the_commands() {
+        use crate::state::{Focus, ModalState};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.log_window_open = true;
+        state.focus = Focus::Log;
+
+        type_keys(&mut state, "/");
+        assert!(
+            matches!(state.modal, ModalState::Navigator(_)),
+            "the commands open"
+        );
+        assert!(state.log_filter.is_empty(), "no filter was begun");
+
+        // And `?` on an empty box is help, as it is in the box.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.log_window_open = true;
+        state.focus = Focus::Log;
+        type_keys(&mut state, "?");
+        assert!(state.is_help_open());
+    }
+
     /// A letter typed in the work list starts a message (SPEC R24.15.8). It
     /// used to be a command: `c` cancelled the selected command, `q` quit, `i`
     /// hid the conversation.
@@ -12393,7 +12385,6 @@ mod tests {
         // /
         run(&mut state, "/log filter  No Such ");
         assert_eq!(state.log_filter, "No Such");
-        assert!(!state.log_filter_active, "set, not being typed");
         assert!(state.log_window_open, "a filter is shown at work");
         assert_eq!(state.filtered_log().len(), 1, "whatever its case");
         assert!(hint(&state).contains("No Such"), "{}", hint(&state));
@@ -12562,7 +12553,6 @@ mod tests {
     /// not take the keyboard out of it (SPEC R24.15.3).
     #[test]
     fn closing_the_conversation_leaves_the_keyboard_in_the_box() {
-        use crate::keymap::Action;
         use crate::state::Focus;
         let mut state = AppState::new("http://localhost:3000", "HTTP", true);
         state.chat_open = true;
@@ -12570,14 +12560,14 @@ mod tests {
         assert!(!state.chat_open);
         assert_eq!(state.focus, Focus::Chat);
 
-        // From the work list, `i` shows the conversation and goes to the box;
-        // pressed there again it hides the conversation and stays.
+        // With the keyboard in the work list, showing the conversation goes
+        // to the box; hiding it again stays where the keyboard is.
         state.focus = Focus::Work;
-        super::handle_action(Action::ToggleChat, &mut state);
+        super::toggle_chat_pane(&mut state);
         assert!(state.chat_open);
         assert_eq!(state.focus, Focus::Chat);
         state.focus = Focus::Work;
-        super::handle_action(Action::ToggleChat, &mut state);
+        super::toggle_chat_pane(&mut state);
         assert!(!state.chat_open);
         assert_eq!(state.focus, Focus::Work);
     }
@@ -12652,31 +12642,6 @@ mod tests {
         tap(&mut state, KeyCode::Enter);
         assert!(matches!(state.modal, ModalState::None));
         assert!(state.chat.is_empty());
-    }
-
-    /// `i` opens chat from the log pane; where typing is writing, in the box
-    /// and in the work list, it is a typed character (SPEC R24.15.8).
-    #[test]
-    fn i_opens_chat_from_the_log_pane() {
-        use crate::keymap::{Action, map_key};
-        use crate::state::{AppState, Focus, ModalState};
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-        let key = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE);
-        assert_eq!(
-            map_key(key, Focus::Log, &ModalState::None, false),
-            Action::ToggleChat
-        );
-        assert_eq!(
-            map_key(key, Focus::Chat, &ModalState::None, false),
-            Action::InputChar('i'),
-            "in chat it is just a letter"
-        );
-
-        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
-        super::handle_action(Action::ToggleChat, &mut state);
-        assert!(state.chat_open);
-        assert_eq!(state.focus, Focus::Chat);
     }
 
     /// The work view is always on screen, so `/tasks` focuses it, and `/chat`

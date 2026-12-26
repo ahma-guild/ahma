@@ -2739,9 +2739,9 @@ fn footer_keys_for_focus(focus: Focus) -> Vec<(&'static str, &'static str)> {
         Focus::Chat => KeyScope::Chat,
     };
     // In the message box a plain key is text, so of the global keys only the
-    // chords apply there. The work list shows both: its plain keys move in
-    // it, and a letter there is text too, so Ctrl-C is how it is left (SPEC
-    // R24.15.8). The log pane has `q`, which says the same in fewer columns.
+    // chords apply there. The work list and the log pane show both: their
+    // plain keys move in them, and a letter there is text too, so Ctrl-C is
+    // how they are left (SPEC R24.15.8).
     // A key shown is a key that works where it is shown (SPEC R24.15.4).
     let in_the_box = focus == Focus::Chat;
     let is_chord = |doc: &crate::keymap::KeyDoc| {
@@ -2750,13 +2750,7 @@ fn footer_keys_for_focus(focus: Focus) -> Vec<(&'static str, &'static str)> {
             .all(|(_, mods)| mods.contains(crossterm::event::KeyModifiers::CONTROL))
     };
     key_docs(own)
-        .chain(key_docs(KeyScope::Global).filter(|doc| {
-            if is_chord(doc) {
-                focus != Focus::Log
-            } else {
-                !in_the_box
-            }
-        }))
+        .chain(key_docs(KeyScope::Global).filter(|doc| is_chord(doc) || !in_the_box))
         .filter_map(|d| d.footer.map(|short| (d.label, short)))
         .collect()
 }
@@ -3990,9 +3984,7 @@ fn build_tree_op_item(
 // ─── Log pane ─────────────────────────────────────────────────────────────────
 
 fn log_filter_indicator(state: &AppState) -> String {
-    if state.log_filter_active {
-        format!(" filter: {}_", state.log_filter)
-    } else if !state.log_filter.is_empty() {
+    if !state.log_filter.is_empty() {
         format!(" filter: {}", state.log_filter)
     } else {
         String::new()
