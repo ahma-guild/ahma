@@ -779,10 +779,10 @@ const TOOL_ABOUT_CHARS: usize = 200;
 ///
 /// Everything here is already in memory. This runs on every flush, so it reads
 /// no file and asks no server: the servers, and what each offers, are what
-/// this session learned when it started, and a tool's mark is the one the
-/// session last read from the saved answers (`AppState::tool_marks`). A browser session cannot ask again
-/// (`/mcp refresh` starts programs, SPEC R-GUI.9), and a terminal's refresh is
-/// another session's.
+/// this session last learned, and a tool's mark is the one the session last
+/// read from the saved answers (`AppState::tool_marks`). `/mcp refresh` asks
+/// the servers again (SPEC R-GUI.9), and what it finds is in memory by the
+/// next flush; a terminal's refresh is another session's.
 pub fn tools(state: &AppState) -> Tools {
     use ahma_tui::mcp_connections::McpServerKind;
     let servers = &state.mcp_connections.servers;
@@ -1354,7 +1354,13 @@ mod tests {
                 .refused
                 .clone()
         };
-        for runs in ["/help", "/doctor", "/run <tool> {json}", "/export markdown"] {
+        for runs in [
+            "/help",
+            "/doctor",
+            "/run <tool> {json}",
+            "/export markdown",
+            "/mcp refresh",
+        ] {
             assert_eq!(refused(runs), None, "{runs} runs in a browser session");
         }
         for (not_here, why) in [

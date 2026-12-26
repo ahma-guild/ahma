@@ -3607,8 +3607,9 @@ fn handle_window_nav_commands(cmd: &str, state: &mut crate::state::AppState) -> 
 
 /// What to say about a command this session does not run (SPEC R-GUI.9). It is
 /// called only after `allows_command` refused, and decides nothing: a command
-/// with a reason written for it gets that reason, a skill gets the line that
-/// runs it here, and anything else is a command ahma does not know. Telling a
+/// with a reason written for it gets that reason, a skill (on a surface that
+/// runs none) is called a skill, and anything else is a command ahma does not
+/// know. Telling a
 /// typo or a read-only command that it "changes ahma itself" was false, and
 /// taught the human nothing about what to do next.
 fn refused_command_message(cmd: &str, state: &crate::state::AppState) -> String {
@@ -3630,22 +3631,22 @@ fn refused_command_message(cmd: &str, state: &crate::state::AppState) -> String 
              without it runs here."
         );
     }
+    // A skill's name reaches here only where skills do not run: where they
+    // do, the bare name has already run it.
     let name = head.trim_start_matches('/');
-    if find_user_skill(state, name).is_some() {
-        let line = format!("/skill {name} {rest}");
-        let line = line.trim_end();
-        return if state.caps.allows_command(line) {
-            format!("`/{name}` is an Agent Skill. Here, run it as `{line}`.")
-        } else {
+    if !state.caps.runs_bare_skill_names() {
+        return if find_user_skill(state, name).is_some() {
             format!(
                 "`/{name}` is an Agent Skill, and this surface does not run skills. Run it \
                  in `ahma tui`."
             )
+        } else {
+            format!("Unknown command `{head}`. Use /help for the built-in commands.")
         };
     }
     format!(
         "Unknown command `{head}`. Use /help for the built-in commands or /skills for the \
-         Agent Skills you can run with `/skill <name>`."
+         Agent Skills you can run with `/<name>`."
     )
 }
 
@@ -3659,6 +3660,17 @@ pub(crate) fn dispatch_nav_command(cmd: &str, state: &mut crate::state::AppState
 fn run_nav_command(cmd: &str, state: &mut crate::state::AppState) {
     let cmd = cmd.trim();
     if !state.caps.allows_command(cmd) {
+        // What a restricted session has not decided is not a command there.
+        // It may be an Agent Skill, which runs by its bare name wherever
+        // `/skill <name>` runs (SPEC R-GUI.9). Only the skill runner is
+        // reached, never a handler below: the allow-list decides commands.
+        let (head, rest) = split_first_token(cmd);
+        if !state.caps.decides(head)
+            && state.caps.runs_bare_skill_names()
+            && handle_implicit_skill_command(head.trim_start_matches('/'), rest, cmd, state)
+        {
+            return;
+        }
         let said = refused_command_message(cmd, state);
         push_assistant_message(state, said);
         return;
@@ -8717,18 +8729,22 @@ mod tests {
             crate::state::CommandRule {
                 head: "/help",
                 refuse_first_arg: &[],
+                only_first_arg: &[],
             },
             crate::state::CommandRule {
                 head: "/doctor",
                 refuse_first_arg: &["fix"],
+                only_first_arg: &[],
             },
             crate::state::CommandRule {
                 head: "/skills",
                 refuse_first_arg: &[],
+                only_first_arg: &[],
             },
             crate::state::CommandRule {
                 head: "/skill",
                 refuse_first_arg: &[],
+                only_first_arg: &[],
             },
         ];
         const REFUSED: &[crate::state::CommandRefusal] = &[
@@ -8922,7 +8938,7 @@ mod tests {
             assert!(said.starts_with("Unknown command `"), "{typed}: {said}");
             assert!(!said.contains("not available here"), "{typed}: {said}");
             assert!(
-                said.contains("`/skill <name>`"),
+                said.contains("`/<name>`"),
                 "the hint names the form that runs here: {said}"
             );
             assert!(!said.contains("do things"), "arguments are not echoed");
@@ -8934,6 +8950,7 @@ mod tests {
             allow: &[crate::state::CommandRule {
                 head: "/doctor",
                 refuse_first_arg: &["fix"],
+                only_first_arg: &[],
             }],
             refused: &[],
         };
@@ -8945,32 +8962,134 @@ mod tests {
         );
     }
 
-    /// A skill typed as `/<name>` is neither unknown nor forbidden where
-    /// `/skill <name>` runs it: the answer is the line to type.
+    /// A skill typed as `/<name>` runs wherever `/skill <name>` runs it
+    /// (SPEC R-GUI.9, R-SK8): a restricted session does with the bare name
+    /// exactly what it does with the long form.
     #[test]
-    fn a_skill_typed_bare_is_pointed_at_the_form_that_runs_here() {
+    fn a_skill_typed_bare_runs_where_skills_run() {
         let tmp = workspace_with_a_skill();
         let mut state = restricted_state();
         state.workspace = tmp.path().to_string_lossy().into_owned();
 
-        super::dispatch_nav_command("/tui-test write a poem", &mut state);
-        let said = last_notice(&state);
-        assert!(said.contains("is an Agent Skill"), "{said}");
-        assert!(said.contains("`/skill tui-test write a poem`"), "{said}");
-        assert_eq!(state.chat.entries().len(), 1, "the skill must not have run");
+        let what_happened = |state: &AppState| format!("{:?}", state.chat.entries());
+        super::dispatch_nav_command("/skill tui-test write a poem", &mut state);
+        let by_its_long_form = what_happened(&state);
+        assert!(
+            state.active_skills.iter().any(|s| s.name == "tui-test")
+                || by_its_long_form.contains("No LLM configured"),
+            "the long form reaches the skill runner: {by_its_long_form}"
+        );
 
-        // And the listing advertises that same form, not the one that is refused.
+        state.chat.clear();
+        state.active_skills.clear();
+        super::dispatch_nav_command("/tui-test write a poem", &mut state);
+        let bare = what_happened(&state);
+        assert!(!bare.contains("Unknown command"), "{bare}");
+        assert!(!bare.contains("is an Agent Skill"), "{bare}");
+        assert_eq!(
+            bare.replace("/tui-test write a poem", "/skill tui-test write a poem"),
+            by_its_long_form,
+            "the bare name does what the long form does"
+        );
+
+        // And the listing says so.
         state.chat.clear();
         super::dispatch_nav_command("/skills", &mut state);
         let said = last_notice(&state);
-        assert!(said.contains("`/skill <name> [args]`"), "{said}");
-        assert!(!said.contains("`/<name> [args]`"), "{said}");
+        assert!(said.contains("`/<name> [args]`"), "{said}");
+    }
 
-        // The terminal runs the bare name, and says so.
-        let mut terminal = AppState::new("http://127.0.0.1:9", "HTTP", true);
-        terminal.workspace = state.workspace.clone();
-        super::dispatch_nav_command("/skills", &mut terminal);
-        assert!(last_notice(&terminal).contains("`/<name> [args]`"));
+    /// The bare name reaches the skill runner and nothing else. A command the
+    /// session refuses is still refused when a skill has its name, and a
+    /// built-in command the session was never given is not run by typing it:
+    /// the allow-list decides commands, whatever skills exist.
+    #[test]
+    fn a_bare_skill_name_is_not_a_way_to_a_command() {
+        let tmp = workspace_with_a_skill();
+        // A skill named like a command the session refuses with a reason, and
+        // one named like a built-in the session has not decided at all.
+        for name in ["setup", "quit"] {
+            let dir = tmp.path().join(".agents").join("skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Not the command.\n---\nBody.\n"),
+            )
+            .unwrap();
+        }
+        let mut state = restricted_state();
+        state.workspace = tmp.path().to_string_lossy().into_owned();
+
+        super::dispatch_nav_command("/setup set tools.timeout_secs 9", &mut state);
+        let said = last_notice(&state);
+        assert!(said.starts_with("`/setup` is not available here"), "{said}");
+        assert!(
+            state.active_skills.is_empty(),
+            "the skill did not run either"
+        );
+
+        // `/quit` is a built-in this session names nowhere. Typed here it is
+        // the skill of that name, as `/skill quit` is, and never the command.
+        state.chat.clear();
+        super::dispatch_nav_command("/quit", &mut state);
+        assert!(!state.should_quit, "the built-in did not run");
+        let said = format!("{:?}", state.chat.entries());
+        assert!(
+            state.active_skills.iter().any(|s| s.name == "quit")
+                || said.contains("No LLM configured"),
+            "the skill of that name did: {said}"
+        );
+
+        // A session that does not run `/skill` does not run a bare name.
+        state.chat.clear();
+        state.active_skills.clear();
+        state.caps.commands = crate::state::CommandPolicy::Only {
+            allow: &[crate::state::CommandRule {
+                head: "/help",
+                refuse_first_arg: &[],
+                only_first_arg: &[],
+            }],
+            refused: &[],
+        };
+        super::dispatch_nav_command("/tui-test write a poem", &mut state);
+        let said = last_notice(&state);
+        assert!(said.contains("does not run skills"), "{said}");
+        assert!(state.active_skills.is_empty());
+        assert_eq!(state.chat.entries().len(), 1, "{said}");
+    }
+
+    /// A rule can name the only forms of a command that run (`/mcp refresh`):
+    /// the command alone and every other form stay refused, so a form added
+    /// later is closed until someone opens it.
+    #[test]
+    fn a_rule_can_open_one_form_of_a_command() {
+        const ALLOW: &[crate::state::CommandRule] = &[crate::state::CommandRule {
+            head: "/mcp",
+            refuse_first_arg: &[],
+            only_first_arg: &["refresh"],
+        }];
+        const REFUSED: &[crate::state::CommandRefusal] = &[crate::state::CommandRefusal {
+            head: "/mcp",
+            first_args: &[],
+            why: "it changes which MCP servers ahma uses. Run it in `ahma tui`.",
+        }];
+        let mut caps = crate::state::Capabilities::terminal();
+        caps.commands = crate::state::CommandPolicy::Only {
+            allow: ALLOW,
+            refused: REFUSED,
+        };
+        assert!(caps.allows_command("/mcp refresh"));
+        assert!(caps.refusal("/mcp refresh").is_none());
+        for closed in [
+            "/mcp",
+            "/mcp add stdio rm -rf /",
+            "/mcp remove x",
+            "/mcp on",
+            "/mcp refreshx",
+        ] {
+            assert!(!caps.allows_command(closed), "{closed}");
+            assert!(caps.refusal(closed).is_some(), "{closed} says why");
+        }
     }
 
     /// Before the sandbox locks, `sandbox_status` holds the initial `"UNKNOWN"`.

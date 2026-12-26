@@ -4,7 +4,10 @@
 //! A browser tab is reached by a socket on this machine, and what it is trusted
 //! with is less: it watches, chats, and answers questions for the length of the
 //! session. Anything that writes a setting, stores a command that ahma will run
-//! later, or runs one outside the sandbox stays in the terminal.
+//! later, or runs one outside the sandbox stays in the terminal. The one
+//! exception is `/mcp refresh`: it starts again the stdio MCP servers already
+//! configured, which a session starts anyway when it begins, and can name no
+//! new program.
 //!
 //! This is enforced where text is parsed (`ahma_tui::controller`), not by what
 //! the page shows: a `!` or a `/setup` typed into chat reaches the same parser.
@@ -17,8 +20,12 @@ const fn rule(head: &'static str) -> CommandRule {
     CommandRule {
         head,
         refuse_first_arg: &[],
+        only_first_arg: &[],
     }
 }
+
+// An Agent Skill needs no rule: typed as `/<name>` it runs wherever `/skill`
+// does, and only when the name is no command decided here or in `REFUSED`.
 
 /// The slash commands a browser session may run.
 pub const COMMANDS: &[CommandRule] = &[
@@ -38,6 +45,7 @@ pub const COMMANDS: &[CommandRule] = &[
     CommandRule {
         head: "/provider",
         refuse_first_arg: &["add", "numctx"],
+        only_first_arg: &[],
     },
     rule("/tools"),
     rule("/skills"),
@@ -52,9 +60,19 @@ pub const COMMANDS: &[CommandRule] = &[
     CommandRule {
         head: "/doctor",
         refuse_first_arg: &["fix"],
+        only_first_arg: &[],
     },
     // A tool call in the session's own sandboxed MCP session, like chat.
     rule("/run"),
+    // One form of `/mcp` only. It starts again the stdio servers already
+    // configured, the same programs a session starts when it begins, and
+    // takes no argument, so it can name no new one. Every other form changes
+    // which servers ahma uses and stays refused (`REFUSED`).
+    CommandRule {
+        head: "/mcp",
+        refuse_first_arg: &[],
+        only_first_arg: &["refresh"],
+    },
 ];
 
 const fn refusal(head: &'static str, why: &'static str) -> CommandRefusal {
@@ -193,7 +211,10 @@ mod tests {
         heads.sort_unstable();
         heads.dedup();
         for head in heads {
-            let allowed = COMMANDS.iter().any(|r| r.head == head);
+            let rule = COMMANDS.iter().find(|r| r.head == head);
+            // A rule that opens only some forms (`/mcp refresh`) leaves the
+            // command itself refused, so it needs the general reason too.
+            let allowed = rule.is_some_and(|r| r.only_first_arg.is_empty());
             let refused = REFUSED
                 .iter()
                 .any(|r| r.head == head && r.first_args.is_empty());
@@ -204,6 +225,11 @@ mod tests {
             );
             assert_eq!(caps.allows_command(head), allowed, "{head}");
             assert_eq!(caps.refusal(head).is_some(), refused, "{head}");
+            for form in rule.map_or(&[][..], |r| r.only_first_arg) {
+                let cmd = format!("{head} {form}");
+                assert!(caps.allows_command(&cmd), "{cmd}");
+                assert!(caps.refusal(&cmd).is_none(), "{cmd}");
+            }
         }
     }
 
@@ -262,24 +288,23 @@ mod tests {
 
     /// The allow-list is what is enforced; the command table says the most each
     /// command can do (`ahma_tui/SPEC.md` R-UI.7). A browser session goes no
-    /// higher than the workspace: nothing that writes the human's settings or
-    /// starts a program outside the sandbox. What it is refused below that
-    /// line is refused for a reason about the page, and is named here, so a
-    /// new refusal of something harmless is a decision and not an accident.
+    /// higher than the workspace: nothing that writes the human's settings,
+    /// and nothing that starts a program outside the sandbox except the one
+    /// command named below. What it is refused below that line is refused
+    /// for a reason about the page. Both lists are spelled out here, so a new
+    /// exception above the line, or a new refusal of something harmless, is a
+    /// decision and not an accident.
     #[test]
-    fn nothing_above_the_workspace_runs_here_and_what_is_refused_below_it_is_named() {
+    fn what_runs_above_the_workspace_and_what_is_refused_below_it_is_named() {
         use ahma_tui::commands::{Authority, COMMANDS as TABLE, get};
         let caps = capabilities();
         let mut refused_below = Vec::new();
+        let mut allowed_above = Vec::new();
         for row in TABLE {
             let command = get(row.usage).expect(row.usage);
             let allowed = caps.allows_command(command.name());
-            if command.authority > Authority::Workspace {
-                assert!(
-                    !allowed,
-                    "{} can do {:?} and runs in a browser session",
-                    command.usage, command.authority
-                );
+            if allowed && command.authority > Authority::Workspace {
+                allowed_above.push(command.name());
             }
             if !allowed {
                 assert!(
@@ -315,6 +340,14 @@ mod tests {
                 "/quit",
             ]
         );
+        // The one thing above the workspace that runs here, by decision. It
+        // starts again the stdio MCP servers already configured: programs
+        // outside the sandbox, but the same ones a session starts when it
+        // begins, so a tab that can open a session gains nothing by it. It
+        // takes no argument and can name no new program; `/mcp add stdio`,
+        // which can, stays in the terminal.
+        assert_eq!(allowed_above, ["/mcp refresh"]);
+        assert_eq!(get("/mcp refresh").unwrap().authority, Authority::Host);
         // The questions are answered on the page, with their own buttons.
         for answer in ["/approve", "/reject"] {
             assert_eq!(get(answer).unwrap().authority, Authority::Answers);
@@ -365,6 +398,8 @@ mod tests {
             "{why}"
         );
         assert!(!why.contains("ahma tui"), "{why}");
+        // Refreshing changes no server: it is the one form that runs here.
+        assert!(caps.allows_command("/mcp refresh"));
         for changes in ["/mcp add http http://x y", "/mcp remove y", "/mcp off"] {
             let why = caps.refusal(changes).expect(changes).why;
             assert!(
@@ -388,6 +423,13 @@ mod tests {
             ("/provider", true),
             ("/provider add x http://y", false),
             ("/provider numctx 4096", false),
+            // One form of `/mcp` runs; the command alone and the rest do not.
+            ("/mcp refresh", true),
+            ("/mcp", false),
+            ("/mcp on", false),
+            ("/mcp add stdio rm -rf /", false),
+            ("/mcp add http http://x y", false),
+            ("/mcp remove y", false),
             ("/export markdown", true),
             // Things that are not commands at all.
             ("/", false),
