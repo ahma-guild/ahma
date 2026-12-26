@@ -3,8 +3,8 @@
 //! A permission question a hurried human can actually judge carries, in this
 //! order: who is asking, what was blocked, what the agent claims it needs,
 //! the minimum that would work, what a grant lets every later command do, the
-//! risk, and the exact settings line an `always` answer would write — then the
-//! choices, deny first. The elicitation form, the TUI modal, the hook's
+//! risk, and the settings row a saving answer would write ([`settings_block`]) —
+//! then the choices, deny first. The elicitation form, the TUI modal, the hook's
 //! terminal text and the `sandbox_grant` tool result all render *this*
 //! structure, so no surface can quietly be shorter than another, and the
 //! literature's failure mode — a bare "grant X?" reaching someone minutes later
@@ -264,11 +264,86 @@ fn render_risk(risk: Option<&crate::scope_grant::GrantRiskSummary>) -> String {
     s
 }
 
+/// What an answer to a question raised for `reason` saves to
+/// `[[sandbox.persistent_scopes]]`: its access, and whether it is a 24-hour
+/// lease. `None` when it writes no such row: a deny, a once or session answer,
+/// one the question does not offer, or a log target (its `always` answer is a
+/// `[[log_targets.approvals]]` row).
+fn saved_scope(reason: GrantReason, decision: GrantDecision) -> Option<(ScopeAccess, bool)> {
+    // Deny first: `Deny.tier()` is the catch-all `Always`, which a deny is not.
+    let access = decision.access()?;
+    let tier = decision.tier();
+    if reason == GrantReason::LogTarget || !tier.is_persistent() || !reason.offers(decision) {
+        return None;
+    }
+    Some((access, tier == crate::permissions::GrantTier::Lease))
+}
+
+/// The row `persist_grant` writes for a saved answer: the same fields in the
+/// file's order (`PersistentScope`), one per line for reading. It leaves out
+/// `granted_by` and `granted_at`, which record who asked and when, not what
+/// is allowed.
+fn scope_row(path: &str, access: ScopeAccess, lease: bool, workspace: Option<&str>) -> String {
+    let mut row = format!(
+        "[[sandbox.persistent_scopes]]\npath = \"{}\"\naccess = \"{}\"\nworkspace = \"{}\"",
+        path,
+        access.short(),
+        workspace.unwrap_or("<this workspace>")
+    );
+    if lease {
+        // The second is fixed when the answer is given, so this says when
+        // instead of showing a number that would be wrong.
+        row.push_str(&format!(
+            "\nexpires_at = <Unix seconds, {} hours after you answer>",
+            crate::scope_grant::PROMPT_LEASE_SECS / 3_600
+        ));
+    }
+    row
+}
+
+/// A saved answer, by the words its choice starts with (see [`options`]).
+fn saved_answer_name(access: ScopeAccess, lease: bool) -> &'static str {
+    match (access, lease) {
+        (ScopeAccess::Ro, false) => "read-only, always",
+        (ScopeAccess::Rw, false) => "read-write, always",
+        (ScopeAccess::Ro, true) => "read-only for 24 hours",
+        (ScopeAccess::Rw, true) => "read-write for 24 hours",
+    }
+}
+
+fn requester_workspace(req: &ScopeGrantRequest) -> Option<String> {
+    req.context
+        .requester
+        .as_ref()
+        .and_then(|r| r.workspace.as_deref())
+        .map(|w| w.display().to_string())
+}
+
+/// The settings row a saving answer `decision` to `req` writes, as the "If you
+/// choose always" section shows it (SPEC R-PERM.3.4): `access` is that
+/// answer's own, and a 24-hour answer has an `expires_at` line. The second it
+/// expires is fixed only when the answer is given, so that line says when
+/// instead of giving a number.
+///
+/// `None` when the answer writes no `[[sandbox.persistent_scopes]]` row: a
+/// deny, a once or session answer, one the question does not offer, or a log
+/// target.
+pub fn settings_block(req: &ScopeGrantRequest, decision: GrantDecision) -> Option<String> {
+    let (access, lease) = saved_scope(req.reason, decision)?;
+    Some(scope_row(
+        &req.path.display().to_string(),
+        access,
+        lease,
+        requester_workspace(req).as_deref(),
+    ))
+}
+
 fn render_always(
     reason: GrantReason,
     minimum_access: ScopeAccess,
     workspace: Option<&str>,
     path: &str,
+    chosen: Option<GrantDecision>,
 ) -> String {
     if reason == GrantReason::LogTarget {
         // A command to paste never carries a placeholder: with the workspace
@@ -291,11 +366,25 @@ fn render_always(
             "~/.ahma/settings.toml gets:\n[[log_targets.approvals]]\nworkspace = \"{ws}\"\ntargets = [\"{path}\"]\n{revoke}"
         )
     } else if reason.offers_saved_tiers() {
+        // Once a saving answer is chosen, its own row. Before that, the row of
+        // the narrowest `always` answer that would work, and one line on how
+        // the other saving answers differ: no single row is true of them all.
+        let chosen = chosen.and_then(|d| saved_scope(reason, d));
+        let (access, lease) = chosen.unwrap_or((minimum_access, false));
+        let others = if chosen.is_some() {
+            String::new()
+        } else if access.is_write() {
+            "\nA read-only answer writes access = \"ro\"; a 24-hour answer adds expires_at."
+                .to_string()
+        } else {
+            "\nA read-write answer writes access = \"rw\"; a 24-hour answer adds expires_at."
+                .to_string()
+        };
         format!(
-            "~/.ahma/settings.toml gets:\n[[sandbox.persistent_scopes]]\npath = \"{}\"\naccess = \"{}\"\nworkspace = \"{}\"\nRevoke any time with: ahma sandbox revoke {}",
-            path,
-            minimum_access.short(),
-            workspace.unwrap_or("<this workspace>"),
+            "~/.ahma/settings.toml gets, for the answer \"{}\":\n{}{}\nRevoke any time with: ahma sandbox revoke {}",
+            saved_answer_name(access, lease),
+            scope_row(path, access, lease, workspace),
+            others,
             path
         )
     } else if reason == GrantReason::StartupFlag {
@@ -312,13 +401,18 @@ fn render_always(
 
 /// Render `req` into the body every surface shows.
 pub fn render(req: &ScopeGrantRequest) -> PromptBody {
+    render_for_answer(req, None)
+}
+
+/// [`render`], with the "If you choose always" section showing the row
+/// `chosen` writes ([`settings_block`]): what a surface shows between the
+/// first press of a saving answer and the press that takes it (SPEC
+/// R-PERM.3.5). An answer that writes no row leaves the section as [`render`]
+/// gives it.
+pub fn render_for_answer(req: &ScopeGrantRequest, chosen: Option<GrantDecision>) -> PromptBody {
     let ctx = &req.context;
     let path = req.path.display().to_string();
-    let workspace = ctx
-        .requester
-        .as_ref()
-        .and_then(|r| r.workspace.as_deref())
-        .map(|w| w.display().to_string());
+    let workspace = requester_workspace(req);
     // `--tmp` asks for exactly the access the flag means; nothing was refused,
     // so "minimum that would work" is the request itself.
     let startup = req.reason == GrantReason::StartupFlag;
@@ -364,7 +458,13 @@ pub fn render(req: &ScopeGrantRequest) -> PromptBody {
         },
         PromptSection {
             heading: "If you choose always".into(),
-            body: render_always(req.reason, minimum_access, workspace.as_deref(), &path),
+            body: render_always(
+                req.reason,
+                minimum_access,
+                workspace.as_deref(),
+                &path,
+                chosen,
+            ),
         },
     ];
 
@@ -730,6 +830,249 @@ mod tests {
         assert!(revoke.contains("from that workspace"), "{revoke}");
     }
 
+    // ── the settings row a saving answer shows is the row it writes ─────────
+
+    /// The value of `key` in a shown settings row, without its quotes: `None`
+    /// when the row has no such line. Read line by line, not as TOML: a
+    /// Windows path is shown with single backslashes.
+    fn shown_value(block: &str, key: &str) -> Option<String> {
+        let prefix = format!("{key} = ");
+        block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
+            .map(|v| v.trim_matches('"').to_string())
+    }
+
+    fn always_section(body: &PromptBody) -> &str {
+        body.sections
+            .iter()
+            .find(|s| s.heading == "If you choose always")
+            .map(|s| s.body.as_str())
+            .expect("every body has the section")
+    }
+
+    /// The answers that are written to the settings file, in the order offered.
+    fn saving_options(reason: GrantReason) -> Vec<PromptOption> {
+        options_for(reason)
+            .into_iter()
+            .filter(|o| o.decision.access().is_some() && o.decision.tier().is_persistent())
+            .collect()
+    }
+
+    /// SPEC R-PERM.3.4, R-PERM.3.5: for each saving answer, the row shown
+    /// before it is taken and the row `persist_grant` then writes agree on the
+    /// path, the access, the workspace and whether the grant expires. The
+    /// minimum here is read-only, so a body that showed the minimum's row for
+    /// every answer (as it did) fails on both read-write answers, and one
+    /// without an expiry line fails on both 24-hour answers.
+    #[test]
+    fn a_saving_answer_shows_the_row_it_writes() {
+        use crate::approver::ApproverSurface;
+        use crate::config::AhmaSettings;
+        use crate::scope_grant::{
+            GrantContext, GrantRequester, NewGrant, PROMPT_LEASE_SECS, persist_grant,
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        // nextest runs each test in its own process: the override is local.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let file = home.path().join(".ahma").join("settings.toml");
+        let ws = home.path().join("proj");
+        std::fs::create_dir_all(&ws).unwrap();
+        // As a server sends them: resolved, symlinks followed.
+        let ws = dunce::canonicalize(&ws).unwrap();
+
+        let saving = saving_options(GrantReason::StderrHeuristic);
+        assert_eq!(
+            saving.iter().map(|o| o.value).collect::<Vec<_>>(),
+            ["read-only-24h", "read-write-24h", "read-only", "read-write"],
+            "the four saving answers"
+        );
+        for o in saving {
+            let target = home.path().join(format!("cache-{}", o.value));
+            std::fs::create_dir_all(&target).unwrap();
+            let target = dunce::canonicalize(&target).unwrap();
+            // Read+write was asked for but no write was refused, so the
+            // minimum that would work is read-only whatever is answered.
+            let req = ScopeGrantRequest {
+                decision_id: format!("d-{}", o.value),
+                path: target.clone(),
+                access: ScopeAccess::Rw,
+                reason: GrantReason::StderrHeuristic,
+                tool: Some("cargo".into()),
+                context: GrantContext {
+                    requester: Some(GrantRequester {
+                        workspace: Some(ws.clone()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            };
+            let shown = settings_block(&req, o.decision).unwrap();
+            let body = render_for_answer(&req, Some(o.decision));
+            assert!(
+                always_section(&body).contains(&shown),
+                "{}: the body shows that row:\n{}",
+                o.value,
+                always_section(&body)
+            );
+
+            // What the permission broker and the TUI do with this answer.
+            let access = o.decision.access().unwrap();
+            let lease = o.decision.tier() == crate::permissions::GrantTier::Lease;
+            persist_grant(
+                &file,
+                NewGrant {
+                    path: &target,
+                    access,
+                    granted_by: Some("cargo".into()),
+                    granted_at: Some("2026-12-01".into()),
+                    note: None,
+                    surface: &ApproverSurface::Tui,
+                    live_scopes: &[],
+                    workspace: Some(&ws),
+                    expires_at: lease
+                        .then(|| crate::session_grants::now_secs() + PROMPT_LEASE_SECS),
+                },
+            )
+            .unwrap();
+            let settings = AhmaSettings::load_from_result(&file).unwrap();
+            let row = settings
+                .sandbox
+                .find_scope(&target, Some(&ws))
+                .expect("the row was written");
+
+            assert_eq!(
+                shown_value(&shown, "path"),
+                Some(row.path.display().to_string()),
+                "{}: path\n{shown}",
+                o.value
+            );
+            assert_eq!(
+                shown_value(&shown, "access").as_deref(),
+                Some(row.access.short()),
+                "{}: access\n{shown}",
+                o.value
+            );
+            assert_eq!(
+                shown_value(&shown, "workspace"),
+                row.workspace.as_ref().map(|w| w.display().to_string()),
+                "{}: workspace\n{shown}",
+                o.value
+            );
+            assert_eq!(
+                shown_value(&shown, "expires_at").is_some(),
+                row.expires_at.is_some(),
+                "{}: whether it expires\n{shown}",
+                o.value
+            );
+            assert_eq!(row.expires_at.is_some(), lease, "{}", o.value);
+        }
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// Before a saving answer is chosen the section shows one row, the
+    /// narrowest `always` answer's, names that answer, and says how the other
+    /// saving answers differ: it never reads as the row for every answer.
+    #[test]
+    fn before_an_answer_the_section_names_its_row_and_how_the_others_differ() {
+        // Read-only is the minimum.
+        let ro = render(&minimal_request());
+        let section = always_section(&ro);
+        let row = settings_block(&minimal_request(), GrantDecision::GrantRo).unwrap();
+        for needle in [
+            "for the answer \"read-only, always\"",
+            row.as_str(),
+            "A read-write answer writes access = \"rw\"",
+            "a 24-hour answer adds expires_at",
+        ] {
+            assert!(section.contains(needle), "missing {needle:?}:\n{section}");
+        }
+        assert_eq!(shown_value(section, "access").as_deref(), Some("ro"));
+        assert_eq!(shown_value(section, "expires_at"), None, "{section}");
+
+        // A write was refused: read-write is the minimum.
+        let rw = render(&full_request());
+        let section = always_section(&rw);
+        let row = settings_block(&full_request(), GrantDecision::GrantRw).unwrap();
+        for needle in [
+            "for the answer \"read-write, always\"",
+            row.as_str(),
+            "A read-only answer writes access = \"ro\"",
+            "a 24-hour answer adds expires_at",
+        ] {
+            assert!(section.contains(needle), "missing {needle:?}:\n{section}");
+        }
+        assert_eq!(shown_value(section, "access").as_deref(), Some("rw"));
+    }
+
+    /// Once a saving answer is chosen the section is that answer's alone: its
+    /// name, its row, and no line about the others.
+    #[test]
+    fn a_chosen_saving_answer_gets_its_own_section() {
+        let req = minimal_request();
+        for o in saving_options(req.reason) {
+            let body = render_for_answer(&req, Some(o.decision));
+            let section = always_section(&body);
+            let name = o.label.split(" (").next().unwrap();
+            assert!(
+                section.contains(&format!("for the answer \"{name}\"")),
+                "{}: named as its choice is:\n{section}",
+                o.value
+            );
+            assert_eq!(
+                shown_value(section, "access").as_deref(),
+                o.decision.access().map(ScopeAccess::short),
+                "{section}"
+            );
+            assert!(!section.contains("answer writes access"), "{section}");
+            assert!(
+                section.ends_with("Revoke any time with: ahma sandbox revoke /srv/data"),
+                "{section}"
+            );
+            // Nothing else in the question moves.
+            let at_rest = render(&req);
+            assert_eq!(body.title, at_rest.title);
+            assert_eq!(body.options, at_rest.options);
+            assert_eq!(
+                body.sections[..body.sections.len() - 1],
+                at_rest.sections[..at_rest.sections.len() - 1]
+            );
+        }
+    }
+
+    /// An answer that writes no `persistent_scopes` row has no row to show,
+    /// and leaves the question as it was: a deny, a once or session answer,
+    /// the `--tmp` question (never saved) and a log target (its own row).
+    #[test]
+    fn an_answer_that_writes_no_row_changes_nothing() {
+        let req = minimal_request();
+        for d in [
+            GrantDecision::Deny,
+            GrantDecision::GrantRoOnce,
+            GrantDecision::GrantRwSession,
+        ] {
+            assert_eq!(settings_block(&req, d), None, "{d:?}");
+            assert_eq!(render_for_answer(&req, Some(d)), render(&req), "{d:?}");
+        }
+        for req in [
+            tmp_request(),
+            log_target_request(),
+            unknown_reason_request(),
+        ] {
+            for o in options() {
+                assert_eq!(settings_block(&req, o.decision), None, "{}", o.value);
+                assert_eq!(
+                    render_for_answer(&req, Some(o.decision)),
+                    render(&req),
+                    "{:?} {}",
+                    req.reason,
+                    o.value
+                );
+            }
+        }
+    }
+
     // ── golden text, one per surface shape (SPEC R-PERM.3.4) ────────────────
     //
     // Every constant is the exact text a human reads. To accept an intended
@@ -835,11 +1178,12 @@ Risk
   - directory with 12 entries
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-write, always":
   [[sandbox.persistent_scopes]]
   path = "/Users/u/Library/Caches/sccache"
   access = "rw"
   workspace = "/Users/u/github/proj"
+  A read-only answer writes access = "ro"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /Users/u/Library/Caches/sccache
 
 Choices (deny is the default):
@@ -876,11 +1220,12 @@ Risk
   not assessed (no live scope to compare against)
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-only, always":
   [[sandbox.persistent_scopes]]
   path = "/srv/data"
   access = "ro"
   workspace = "<this workspace>"
+  A read-write answer writes access = "rw"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /srv/data
 "#;
 
@@ -906,11 +1251,12 @@ Risk
   not assessed (no live scope to compare against)
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-only, always":
   [[sandbox.persistent_scopes]]
   path = "/srv/data"
   access = "ro"
   workspace = "<this workspace>"
+  A read-write answer writes access = "rw"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /srv/data
 "#;
 
@@ -971,11 +1317,12 @@ Risk
   - directory with 3 entries
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-write, always":
   [[sandbox.persistent_scopes]]
   path = "/opt/cache"
   access = "rw"
   workspace = "/home/u/proj"
+  A read-only answer writes access = "ro"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /opt/cache
 "#;
 
@@ -1107,11 +1454,12 @@ Risk
   - directory with 2 entries
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-write, always":
   [[sandbox.persistent_scopes]]
   path = "/home/u/.cache/neubit"
   access = "rw"
   workspace = "/home/u/proj"
+  A read-only answer writes access = "ro"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /home/u/.cache/neubit
 
 Choices (deny is the default):

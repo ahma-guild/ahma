@@ -1641,6 +1641,11 @@ pub struct ScopeGrantGate {
     /// Keep the "If you choose always" section in view instead of `scroll`:
     /// set by the first press of a saving key, cleared by a scroll key or `?`.
     pub reveal_save_line: bool,
+    /// The saving answer whose settings row the "If you choose always" section
+    /// shows: set by the first press of that answer's key, cleared by `?`.
+    /// Only a second press of the same answer saves (SPEC R-PERM.3.5); `None`
+    /// shows the section as every other surface does.
+    pub save_line_for: Option<ahma_common::scope_grant::GrantDecision>,
     /// What the last frame showed, published by the renderer.
     pub view: std::cell::Cell<GateView>,
     /// No surface has shown this question yet, so it cannot be answered, and
@@ -1687,9 +1692,18 @@ impl ScopeGrantGate {
             harness: None,
             scroll: 0,
             reveal_save_line: false,
+            save_line_for: None,
             view: Default::default(),
             awaiting_presentation: false,
         }
+    }
+
+    /// The question as this surface shows it now: the one prompt body (SPEC
+    /// R-PERM.3.4), its settings section showing the row
+    /// [`Self::save_line_for`] writes once a saving answer was pressed. The
+    /// terminal and the page both draw from this, so they cannot differ.
+    pub fn prompt_body(&self) -> ahma_common::grant_prompt::PromptBody {
+        ahma_common::grant_prompt::render_for_answer(&self.request, self.save_line_for)
     }
 
     /// Start the arming delay again: the question just took the screen. With

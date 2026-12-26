@@ -3000,6 +3000,9 @@ pub(crate) fn toggle_scope_grant_detail(state: &mut crate::state::AppState) {
         gate.show_detail = !gate.show_detail;
         gate.scroll = 0;
         gate.reveal_save_line = false;
+        // The settings section goes back to what every surface shows: a
+        // saving key pressed before this starts over.
+        gate.save_line_for = None;
         // A different body: nothing on it has been seen yet.
         gate.view.set(crate::state::GateView::default());
     }
@@ -3032,9 +3035,27 @@ fn try_select_scope_grant_option(c: char, state: &mut crate::state::AppState) ->
     true
 }
 
-pub(crate) fn reveal_scope_grant_save_line(state: &mut crate::state::AppState) {
+/// Bring the settings row the saving answer `decision` writes into view (SPEC
+/// R-PERM.3.5). The section shows that answer's own row from here on, so a
+/// second press saves what was read, and only a second press of the same
+/// answer does.
+pub(crate) fn reveal_scope_grant_save_line(
+    state: &mut crate::state::AppState,
+    decision: ahma_common::scope_grant::GrantDecision,
+) {
     let already_shown = state.scope_grant.as_mut().is_some_and(|gate| {
-        let shown = gate.show_detail && gate.reveal_save_line;
+        let same = gate.save_line_for == Some(decision);
+        let shown = same && gate.show_detail && gate.reveal_save_line;
+        if !same {
+            gate.save_line_for = Some(decision);
+            // The section now holds another answer's row: whatever a frame
+            // showed before was not this one.
+            let view = gate.view.get();
+            gate.view.set(crate::state::GateView {
+                save_line_visible: false,
+                ..view
+            });
+        }
         gate.show_detail = true;
         gate.reveal_save_line = true;
         shown
@@ -10827,14 +10848,90 @@ mod tests {
         assert!(state.scope_grant.is_none(), "the second press saves");
     }
 
-    /// Draw one frame of the whole TUI, as the event loop does after every key.
-    fn draw_frame(state: &crate::state::AppState, w: u16, h: u16) {
+    /// SPEC R-PERM.3.4, R-PERM.3.5: what a saving key puts on screen is the
+    /// row that answer writes, and only a second press of the same key saves.
+    /// No write was refused here, so the minimum is read-only: the screen used
+    /// to show `access = "ro"` for `Y`, which writes `rw`, and no expiry for
+    /// `L`, which writes one.
+    #[test]
+    fn a_saving_key_puts_its_own_settings_row_on_screen() {
+        use crate::state::AppState;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.scope_grant = Some(test_scope_grant_gate());
+        let press = |state: &mut AppState, key: char| {
+            super::handle_scope_grant_key(
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::SHIFT),
+                state,
+            )
+        };
+
+        // Read-write, always.
+        assert!(press(&mut state, 'Y'));
+        let screen = draw_frame(&state, 80, 24);
+        assert!(screen.contains("access = \"rw\""), "{screen}");
+        assert!(!screen.contains("access = \"ro\""), "{screen}");
+        assert!(!screen.contains("expires_at"), "{screen}");
+
+        // Read-only, always, is another answer: its row replaces the first,
+        // and nothing is saved on the strength of the row shown for `Y`.
+        assert!(press(&mut state, 'R'));
+        assert!(
+            state.scope_grant.is_some(),
+            "a different key is not a second press"
+        );
+        let screen = draw_frame(&state, 80, 24);
+        assert!(screen.contains("access = \"ro\""), "{screen}");
+        assert!(!screen.contains("access = \"rw\""), "{screen}");
+
+        // Read-write for 24 hours: the row says it expires.
+        assert!(press(&mut state, 'L'));
+        assert!(state.scope_grant.is_some());
+        let screen = draw_frame(&state, 80, 24);
+        assert!(screen.contains("access = \"rw\""), "{screen}");
+        assert!(screen.contains("expires_at = "), "{screen}");
+        assert!(
+            state
+                .scope_grant
+                .as_ref()
+                .unwrap()
+                .view
+                .get()
+                .save_line_visible,
+            "the lease's row, one line longer, is on screen whole:\n{screen}"
+        );
+
+        // The same key again, its row shown whole: saved, as that answer.
+        assert!(press(&mut state, 'L'));
+        assert!(
+            state.scope_grant.is_none(),
+            "the second press of the same key saves"
+        );
+        let saved = &state.log.back().expect("the answer is logged").message;
+        assert!(
+            saved.contains("read+write") && saved.contains("24 hours"),
+            "{saved}"
+        );
+    }
+
+    /// Draw one frame of the whole TUI, as the event loop does after every
+    /// key, and return what is on screen, one row per line.
+    fn draw_frame(state: &crate::state::AppState, w: u16, h: u16) -> String {
         let theme = crate::theme::Theme::new(true);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         terminal
             .draw(|f| crate::ui::draw(f, state, &theme))
             .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The second press of a saving key saves only once a frame has shown
