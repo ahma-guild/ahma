@@ -52,6 +52,13 @@ ahma llm test openai
 ahma llm remove openai
 ```
 
+`ahma llm list` never prints a key. A provider shows `no key`, `key: <set>`, or the reference
+itself when the setting is exactly one (`key: ${OPENAI_API_KEY}`). A setting that holds more
+than a bare reference, such as `${OPENAI_API_KEY:-sk-…}`, is shown as `<set>`, because the part
+after `:-` is a key. A URL that carries credentials (`https://user:pass@host/…`, or a query
+such as `?api-key=…`) is listed without them, and says so. Keep the key in an environment
+variable and reference it; do not put it in the URL.
+
 ### Configuring the provider in a tool file
 
 A `livelog` tool names its model inside its `livelog` block:

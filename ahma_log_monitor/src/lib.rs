@@ -1191,14 +1191,17 @@ mod tests {
                 "wJalrXUtnFEMI0K7MDENGbPxRfiCY",
             ),
         ] {
+            // A failure names the case by its key, not by what should have
+            // been hidden: a test's output is a log too.
+            let key = line.split(['=', ':']).next().unwrap_or_default();
             let redacted = redact_sensitive_line(line);
             assert!(
                 !redacted.contains(secret),
-                "expected `{secret}` redacted from `{line}`, got `{redacted}`"
+                "the value of `{key}` was not redacted"
             );
             assert!(
                 redacted.contains("[REDACTED]"),
-                "no redaction marker in `{redacted}`"
+                "no redaction marker for `{key}`"
             );
         }
     }

@@ -78,7 +78,7 @@ async fn send_initialized(http: &Client, base_url: &str, session_id: &str) {
         }))
         .send()
         .await
-        .unwrap_or_else(|e| panic!("notifications/initialized for {session_id} failed: {e}"));
+        .unwrap_or_else(|e| panic!("notifications/initialized failed: {e}"));
     assert!(resp.status().is_success());
 }
 
@@ -91,10 +91,10 @@ async fn open_sse_stream(
     let resp = http
         .get(format!("{}/mcp", base_url))
         .header("Accept", "text/event-stream")
-        .header("Mcp-Session-Id", session_id.clone())
+        .header("Mcp-Session-Id", session_id)
         .send()
         .await
-        .unwrap_or_else(|e| panic!("open SSE for {session_id} failed: {e}"));
+        .unwrap_or_else(|e| panic!("opening the SSE stream failed: {e}"));
     assert!(resp.status().is_success());
     resp.bytes_stream()
 }

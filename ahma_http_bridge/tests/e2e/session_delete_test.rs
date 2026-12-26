@@ -51,7 +51,8 @@ async fn test_delete_session_terminates_subprocess() {
         .session_id()
         .expect("Should receive session ID from initialize")
         .to_string();
-    eprintln!("Got session ID: {}", session_id);
+    // A session id is what lets a request speak for a session: not printed.
+    eprintln!("Got a session id.");
 
     // Step 2: Send DELETE request to terminate the session
     let delete_response = delete_session(&client, &base_url, Some(&session_id)).await;

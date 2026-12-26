@@ -499,14 +499,14 @@ async fn dispatch_llm(args: ahma_mcp::shell::LlmArgs) -> Result<()> {
                     cfg.providers.len()
                 );
                 for p in &cfg.providers {
-                    let key_hint = match &p.api_key {
-                        None => "no key".to_string(),
-                        Some(k) if k.starts_with("${") => format!("key: {k}"),
-                        Some(_) => "key: <set>".to_string(),
-                    };
+                    // Neither the key nor a credential inside the URL is
+                    // printed: this output is read by agents and kept in logs.
                     println!(
                         "  {:<20} {}  ({})  [{}]",
-                        p.name, p.base_url, p.default_model, key_hint
+                        p.name,
+                        ahma_common::config::url_for_display(&p.base_url),
+                        p.default_model,
+                        p.key_hint()
                     );
                 }
             }
@@ -580,11 +580,15 @@ async fn dispatch_llm(args: ahma_mcp::shell::LlmArgs) -> Result<()> {
             let resolved = entry.resolve()?;
             let model_url = format!("{}/models", resolved.base_url.trim_end_matches('/'));
 
-            print!("Testing '{}' at {} ... ", test_args.name, model_url);
+            // What is printed, and what an error names, is the URL without
+            // any credential it carries; the request uses the real one.
+            let shown_url = ahma_common::config::url_for_display(&model_url);
+            print!("Testing '{}' at {} ... ", test_args.name, shown_url);
 
             let service = format!(
                 "the model provider '{}' at {}",
-                test_args.name, resolved.base_url
+                test_args.name,
+                ahma_common::config::url_for_display(&resolved.base_url)
             );
             let client = reqwest::Client::new();
             let resp = match send_with_retry(
