@@ -188,14 +188,9 @@ async fn append_record(path: &Path, record: &HistoryRecord) -> std::io::Result<(
     // Flushed before it returns: a `Flush` ack sent right after must not
     // overtake the last record (a reader on a busy CI runner saw two lines
     // where three were written).
-    crate::jsonl::append(path, record).await?;
-    // 0600: this file names every command run on the user's behalf.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await;
-    }
-    Ok(())
+    // Owner-only, as every `jsonl` log is: this file names every command run on
+    // the user's behalf.
+    crate::jsonl::append(path, record).await
 }
 
 /// Read back the records newer than `cutoff_ms`, oldest first.

@@ -101,7 +101,8 @@ impl TaskVault {
         std::fs::create_dir_all(&vault.trash)
             .with_context(|| format!("Failed to create trash dir: {}", vault.trash.display()))?;
         if !vault.audit_log.exists() {
-            std::fs::write(&vault.audit_log, b"").with_context(|| {
+            // Readable only by the user (root SPEC R-LOG.13).
+            ahma_common::fs_private::open_append(&vault.audit_log).with_context(|| {
                 format!("Failed to create audit log: {}", vault.audit_log.display())
             })?;
         }
@@ -198,6 +199,30 @@ mod tests {
         assert!(vault.outputs.is_dir(), "outputs dir must exist");
         assert!(vault.trash.is_dir(), "trash dir must exist");
         assert!(vault.audit_log.is_file(), "audit.jsonl must exist");
+    }
+
+    /// Root SPEC R-LOG.13: the audit log is readable only by the user, and one
+    /// that others could read is narrowed by the next event. The vault's own
+    /// directory, which the user may have named, keeps its permissions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_audit_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set_mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("vault");
+        std::fs::create_dir(&root).unwrap();
+        set_mode(&root, 0o755);
+
+        let vault = TaskVault::create_at(root.clone()).unwrap();
+        assert_eq!(mode(&vault.audit_log), 0o600);
+        set_mode(&vault.audit_log, 0o644);
+        vault.audit_writer().vault_created("/v", "v").await.unwrap();
+        assert_eq!(mode(&vault.audit_log), 0o600);
+        assert_eq!(mode(&root), 0o755);
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //! Each line is serialized whole, newline included, and handed to the file in
 //! a single write on a file opened with `O_APPEND`, so concurrent writers never
 //! interleave inside a line, and a crash costs at most the last record.
-//! Creating the directory, rotation and file permissions are the caller's:
-//! they differ per log (a missing task-vault directory is an error, not
-//! something to create).
+//! The file is readable only by the user ([`crate::fs_private`], SPEC
+//! R-LOG.13). Creating the directory and rotation are the caller's: they
+//! differ per log (a missing task-vault directory is an error, not something
+//! to create).
 
 use std::io;
 use std::path::Path;
@@ -23,11 +24,7 @@ fn line_of(value: &impl Serialize) -> io::Result<Vec<u8>> {
 pub async fn append(path: &Path, value: &impl Serialize) -> io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
     let line = line_of(value)?;
-    let mut file = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .await?;
+    let mut file = crate::fs_private::open_append_async(path).await?;
     file.write_all(&line).await?;
     // A tokio `File` hands the write to the blocking pool, and `write_all` can
     // return before the bytes reach the OS: a reader told the record is
@@ -39,16 +36,31 @@ pub async fn append(path: &Path, value: &impl Serialize) -> io::Result<()> {
 pub fn append_blocking(path: &Path, value: &impl Serialize) -> io::Result<()> {
     use std::io::Write as _;
     let line = line_of(value)?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(&line)
+    crate::fs_private::open_append(path)?.write_all(&line)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC R-LOG.13: a log is created readable only by the user, and one an
+    /// earlier version left readable by others is narrowed by the next line.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let [from_async, blocking] = ["a.jsonl", "b.jsonl"].map(|n| dir.path().join(n));
+        for _ in 0..2 {
+            append(&from_async, &"line").await.unwrap();
+            append_blocking(&blocking, &"line").unwrap();
+            for path in [&from_async, &blocking] {
+                assert_eq!(mode(path), 0o600, "{}", path.display());
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+    }
 
     /// Writers appending together never interleave inside a line, and every
     /// record lands, through either entry point.

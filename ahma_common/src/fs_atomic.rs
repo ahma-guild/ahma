@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Write `bytes` to `path` atomically. The directory must exist. When the
 /// rename fails, the staging file is removed and the error returned.
 pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
-    write_staged(path, bytes.as_ref(), None)
+    write_staged(path, bytes.as_ref(), None, false)
 }
 
 /// [`write()`] for a file only its owner may read (a token, a launcher): the
@@ -21,7 +21,7 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
 /// elsewhere), so the contents are never readable by anyone else even for a
 /// moment, and it is synced to disk before it replaces the file.
 pub fn write_with_mode(path: &Path, bytes: impl AsRef<[u8]>, mode: u32) -> std::io::Result<()> {
-    write_staged(path, bytes.as_ref(), Some(mode))
+    write_staged(path, bytes.as_ref(), Some(mode), true)
 }
 
 /// [`write()`] from async code, on the blocking pool.
@@ -40,8 +40,18 @@ pub async fn write_with_mode_async(path: &Path, bytes: Vec<u8>, mode: u32) -> st
         .map_err(std::io::Error::other)?
 }
 
-fn write_staged(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+/// The one write behind every entry point here and [`crate::fs_private::write`]:
+/// `mode` is the staging file's from the start (ignored off Unix), and `sync`
+/// puts the bytes on disk before the rename.
+pub(crate) fn write_staged(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    sync: bool,
+) -> std::io::Result<()> {
     use std::io::Write as _;
+    #[cfg(not(unix))]
+    let _ = mode;
     let staged = staging_path(path);
     let written = (|| {
         let mut options = std::fs::OpenOptions::new();
@@ -53,7 +63,7 @@ fn write_staged(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result
         }
         let mut file = options.open(&staged)?;
         file.write_all(bytes)?;
-        if mode.is_some() {
+        if sync {
             file.sync_all()?;
         }
         drop(file);

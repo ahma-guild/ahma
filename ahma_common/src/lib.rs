@@ -44,6 +44,7 @@ pub mod exe_identity;
 pub mod file_uri;
 pub mod fs_atomic;
 pub mod fs_lock;
+pub mod fs_private;
 pub mod git;
 pub mod grant;
 pub mod grant_prompt;

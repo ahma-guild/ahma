@@ -463,6 +463,16 @@ impl AhmaConfig {
         }
     }
 
+    /// Write this configuration to `path`, readable only by the user (SPEC
+    /// R-LOG.13): it can hold an API key. A file that is a symlink (a
+    /// `config.toml` kept with one's dotfiles) stays one, and the file it
+    /// points at is written.
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(self).context("Failed to serialize config to TOML")?;
+        let target = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        write_private_toml(&target, &text)
+    }
+
     /// [`Self::add_provider`] against an explicit path (for tests).
     pub fn add_provider_to(path: &Path, entry: ProviderEntry) -> Result<()> {
         let mut cfg = Self::read_config_for_edit(path)?;
@@ -474,8 +484,7 @@ impl AhmaConfig {
             );
         }
         cfg.providers.push(entry);
-        let text = toml::to_string_pretty(&cfg).context("Failed to serialize config to TOML")?;
-        atomic_write_toml(path, &text)
+        cfg.save_to(path)
     }
 
     /// Set (or clear, with `None`) the `num_ctx` of an existing provider in
@@ -502,8 +511,7 @@ impl AhmaConfig {
             );
         }
         entry.num_ctx = num_ctx;
-        let text = toml::to_string_pretty(&cfg).context("Failed to serialize config to TOML")?;
-        atomic_write_toml(path, &text)
+        cfg.save_to(path)
     }
 
     /// Set (or clear) the context size of the provider at `base_url`, as the
@@ -556,8 +564,7 @@ impl AhmaConfig {
                 num_ctx,
             }),
         }
-        let text = toml::to_string_pretty(&cfg).context("Failed to serialize config to TOML")?;
-        atomic_write_toml(path, &text)
+        cfg.save_to(path)
     }
 
     /// Look up a provider by name and resolve its secrets.
@@ -2777,12 +2784,11 @@ impl AhmaSettings {
                 path.display()
             );
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
-        }
-        std::fs::write(path, Self::default().render_documented())
-            .with_context(|| format!("Failed to write {}", path.display()))
+        write_settings_toml(
+            SettingsFile::for_path(path),
+            path,
+            &Self::default().render_documented(),
+        )
     }
 
     /// Save the current settings to `~/.ahma/settings.toml`.
@@ -2873,18 +2879,9 @@ impl AhmaSettings {
     ///
     /// The write is atomic: contents are written to a temporary sibling file
     /// and then renamed into place, so a crash mid-write never corrupts the
-    /// settings file.
+    /// settings file. Only the user may read it (SPEC R-LOG.13).
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
-        }
-        let toml_text = self.render_documented();
-
-        // Atomic write: a staging file of this writer's own, then a rename.
-        crate::fs_atomic::write(path, toml_text)
-            .with_context(|| format!("Failed to write {}", path.display()))?;
-        Ok(())
+        write_private_toml(path, &self.render_documented())
     }
 
     /// Ensure the settings file at `path` is present and rendered in the current
@@ -2917,7 +2914,7 @@ impl AhmaSettings {
             Ok(contents) => contents,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let text = Self::default().render_documented();
-                atomic_write_toml(path, &text)?;
+                write_private_toml(path, &text)?;
                 return Ok(true);
             }
             // `~/.ahma` is intentionally out of sandbox scope (SPEC R5.4.8), so a
@@ -2951,7 +2948,7 @@ impl AhmaSettings {
         if text == contents {
             return Ok(false);
         }
-        atomic_write_toml(path, &text)?;
+        write_private_toml(path, &text)?;
         Ok(true)
     }
 
@@ -3594,8 +3591,6 @@ impl AhmaSettings {
         );
     }
 
-    /// [`Self::ensure_current`] against the standard `~/.ahma/settings.toml`.
-    /// Returns `Ok(false)` (no-op) when the home directory can't be determined.
     /// Set (`Some(raw)`) or unset (`None`, back to the default) one setting,
     /// `<table>.<key>`, in the settings file at `path` (SPEC R-CFG10).
     ///
@@ -3621,7 +3616,7 @@ impl AhmaSettings {
         raw: Option<&str>,
     ) -> Result<SettingsEdit> {
         let preview = Self::preview_set_as(file, path, key, raw)?;
-        atomic_write_toml(path, &preview.text)?;
+        write_settings_toml(file, path, &preview.text)?;
         // The file on disk, not the struct in hand, is what the next ahma reads.
         let written = Self::load_from_checked(path)
             .map_err(|e| anyhow::anyhow!("the file written does not parse: {}", e.summary()))?;
@@ -3727,7 +3722,16 @@ impl AhmaSettings {
         })
     }
 
+    /// [`Self::ensure_current`] against the standard `~/.ahma/settings.toml`;
+    /// `Ok(false)` when the home directory can't be determined.
+    ///
+    /// Also narrows that file and `~/.ahma/config.toml` to the user (SPEC
+    /// R-LOG.13): one written by hand or by an earlier version, and not
+    /// rewritten since, could be read by other users.
     pub fn ensure_current_default_path() -> Result<bool> {
+        for file in [settings_path(), ahma_config_path()].into_iter().flatten() {
+            crate::fs_private::narrow_file(&file);
+        }
         match settings_path() {
             Some(p) => Self::ensure_current(&p),
             None => Ok(false),
@@ -4408,15 +4412,34 @@ pub fn describe_setting_change(
     out
 }
 
-/// Atomic TOML write (temp sibling → rename), with a pid-scoped temp name so two
-/// processes seeding the file at once don't clobber each other's temp file.
-fn atomic_write_toml(path: &Path, text: &str) -> Result<()> {
+/// Write a settings file: the user's own is readable only by them (SPEC
+/// R-LOG.13), a repository's is committed and gets ordinary permissions.
+fn write_settings_toml(file: SettingsFile, path: &Path, text: &str) -> Result<()> {
+    match file {
+        SettingsFile::User => write_private_toml(path, text),
+        SettingsFile::Project => {
+            create_parent_dir(path)?;
+            crate::fs_atomic::write(path, text)
+                .with_context(|| format!("Failed to write {}", path.display()))
+        }
+    }
+}
+
+/// Atomic TOML write (temp sibling → rename) of a file only the user may read.
+/// The temp name is this writer's own, so two processes seeding the file at
+/// once don't clobber each other's.
+fn write_private_toml(path: &Path, text: &str) -> Result<()> {
+    create_parent_dir(path)?;
+    crate::fs_private::write(path, text)
+        .with_context(|| format!("Failed to write {}", path.display()))
+}
+
+fn create_parent_dir(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create directory {}", parent.display()))?;
     }
-    crate::fs_atomic::write(path, text)
-        .with_context(|| format!("Failed to write {}", path.display()))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -7792,5 +7815,127 @@ timeout_secs = 42
                 .any(|k| k == "tools.not_a_real_key"),
             "an unrecognised key is reported, not silently ignored: {load:?}"
         );
+    }
+}
+
+/// SPEC R-LOG.13: who may read the configuration files ahma writes.
+#[cfg(all(test, unix))]
+mod private_file_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn provider(name: &str) -> ProviderEntry {
+        ProviderEntry {
+            name: name.into(),
+            kind: ProviderKind::OpenAi,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            default_model: "m".into(),
+            api_key: None,
+            num_ctx: None,
+        }
+    }
+
+    #[test]
+    fn the_users_settings_file_is_readable_only_by_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+
+        assert!(AhmaSettings::ensure_current(&file).unwrap(), "created");
+        assert_eq!(mode(&file), 0o600);
+        set_mode(&file, 0o644);
+        AhmaSettings::default().save_to(&file).unwrap();
+        assert_eq!(mode(&file), 0o600);
+        set_mode(&file, 0o640);
+        AhmaSettings::set_in_file_as(
+            SettingsFile::User,
+            &file,
+            "tools.timeout_secs",
+            Some("3600"),
+        )
+        .unwrap();
+        assert_eq!(mode(&file), 0o600);
+        set_mode(&file, 0o644);
+        AhmaSettings::write_defaults(&file, true).unwrap();
+        assert_eq!(mode(&file), 0o600);
+    }
+
+    #[test]
+    fn a_settings_file_the_user_made_read_only_stays_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        AhmaSettings::default().save_to(&file).unwrap();
+        set_mode(&file, 0o400);
+        AhmaSettings::default().save_to(&file).unwrap();
+        assert_eq!(mode(&file), 0o400);
+    }
+
+    /// A repository's file is committed, so it is like the files around it.
+    #[test]
+    fn a_repositorys_settings_file_has_ordinary_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary = dir.path().join("ordinary");
+        std::fs::write(&ordinary, "").unwrap();
+        let file = dir.path().join(".ahma").join("settings.toml");
+        AhmaSettings::set_in_file_as(
+            SettingsFile::Project,
+            &file,
+            "tools.timeout_secs",
+            Some("3600"),
+        )
+        .unwrap();
+        assert_eq!(mode(&file), mode(&ordinary));
+    }
+
+    #[test]
+    fn the_provider_file_is_readable_only_by_the_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        AhmaConfig::add_provider_to(&file, provider("one")).unwrap();
+        assert_eq!(mode(&file), 0o600);
+        set_mode(&file, 0o644);
+        AhmaConfig::add_provider_to(&file, provider("two")).unwrap();
+        assert_eq!(mode(&file), 0o600);
+    }
+
+    #[test]
+    fn a_symlinked_provider_file_stays_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("dotfiles.toml");
+        std::fs::write(&kept, "").unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&kept, &link).unwrap();
+
+        AhmaConfig::add_provider_to(&link, provider("one")).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("one"));
+        assert_eq!(mode(&kept), 0o600);
+    }
+
+    /// A file written by hand is never rewritten by ahma, so the start of a
+    /// command is what narrows it.
+    #[test]
+    fn a_hand_written_configuration_is_narrowed_at_startup() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let files = [settings_path().unwrap(), ahma_config_path().unwrap()];
+        AhmaSettings::ensure_current_default_path().unwrap();
+        std::fs::write(&files[1], "").unwrap();
+        for file in &files {
+            set_mode(file, 0o644);
+        }
+        let changed = AhmaSettings::ensure_current_default_path().unwrap();
+        assert!(!changed, "the file is current, so it is not rewritten");
+        for file in &files {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
     }
 }

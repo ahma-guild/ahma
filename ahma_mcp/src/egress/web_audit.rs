@@ -108,17 +108,20 @@ pub fn record(
     }
 }
 
+/// File name of the web request log inside the project log directory.
+pub(crate) const WEB_EGRESS_LOG_FILE_NAME: &str = "web_egress.jsonl";
+
 /// Append `record` as one JSON line to `<log_dir>/web_egress.jsonl`. Best-effort
 /// (R-WEB.9.3): any error is logged at debug and swallowed so it never blocks or
-/// fails the request.
+/// fails the request. Only the user may read the file (SPEC R-LOG.13).
 ///
 /// Nothing rotates or deletes this file: the startup sweep of the log
 /// directory does not match its name, and it has no size limit.
 pub async fn append(record: &WebAuditRecord) {
-    let path = crate::utils::logging::project_log_dir().join("web_egress.jsonl");
+    let path = crate::utils::logging::project_log_dir().join(WEB_EGRESS_LOG_FILE_NAME);
     let write = async {
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+            crate::utils::logging::prepare_log_dir_async(parent).await?;
         }
         ahma_common::jsonl::append(&path, record).await
     };
@@ -153,6 +156,34 @@ mod tests {
             }
             other => panic!("expected Deny, got {other:?}"),
         }
+    }
+
+    /// SPEC R-LOG.13: where requests went is readable only by the user, new and
+    /// left readable by others by an earlier version.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_LOG_DIR", tmp.path()) };
+        let path = tmp.path().join(WEB_EGRESS_LOG_FILE_NAME);
+        let r = record(
+            "fetch_webpage",
+            "https://api.github.com/x",
+            "api.github.com",
+            &WebDecision::Allow {
+                matched: "*.github.com".into(),
+            },
+            "2026-07-02T00:00:00Z".into(),
+        );
+        for _ in 0..2 {
+            append(&r).await;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        unsafe { std::env::remove_var("AHMA_TEST_LOG_DIR") };
     }
 
     #[test]

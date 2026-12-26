@@ -48,6 +48,8 @@ A rule that binds two surfaces lives here (or in the SPEC it cites), never as a 
 - `hook_consent`, `net_approval`, `web_approval`, `web_policy`: the terminal-hook fall-open
   consent ledger (R5.5.3), subprocess-egress and `fetch_webpage` session approvals, and the
   web domain policy (R-WEB).
+- `fs_private`: the one way ahma creates a file or directory only the user may read (logs,
+  audit trails, transcripts, configuration), and narrows one that others can (R-LOG.13).
 - `doctor`: the read-only checks shared by `ahma doctor` and the TUI's `/doctor`
   (R-DOCTOR); fixes are applied by callers, only with consent.
 

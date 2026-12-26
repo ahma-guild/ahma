@@ -5386,15 +5386,20 @@ fn handle_export_nav_command(cmd: &str, state: &mut crate::state::AppState) -> b
     };
 
     let out_dir = dir.join(".ahma").join("exports");
-    let _ = std::fs::create_dir_all(&out_dir);
     let file = out_dir.join(format!(
         "chat-{}.md",
         ahma_common::timestamp::local_now().strftime("%Y%m%d-%H%M%S")
     ));
 
     let md = chat_to_markdown(&state.chat);
-    match std::fs::write(&file, md) {
-        Ok(_) => push_assistant_message(state, format!("Exported chat to `{}`", file.display())),
+    // A whole conversation, inside the project: only the user may read it, and
+    // git ignores it (root SPEC R-LOG.13).
+    let written = ahma_common::fs_private::create_dir(&out_dir).and_then(|()| {
+        crate::agent_config::ignore_self(&out_dir);
+        ahma_common::fs_private::write(&file, md)
+    });
+    match written {
+        Ok(()) => push_assistant_message(state, format!("Exported chat to `{}`", file.display())),
         Err(e) => push_assistant_message(state, format!("Export failed: {e}")),
     }
     true
@@ -9550,10 +9555,46 @@ mod tests {
         let exports = ws.path().join(".ahma").join("exports");
         let written = std::fs::read_dir(&exports)
             .unwrap_or_else(|e| panic!("{}: {e}", exports.display()))
+            .filter(|e| e.as_ref().unwrap().file_name() != ".gitignore")
             .count();
         assert_eq!(written, 1);
         let said = last_notice(&state);
         assert!(said.contains(&exports.display().to_string()), "{said}");
+    }
+
+    /// An export holds a whole conversation: only the user may read it, and it
+    /// is not committed by accident (root SPEC R-LOG.13). A directory an earlier
+    /// version made gets both; the workspace's `.ahma/`, which holds committed
+    /// files, keeps its permissions.
+    #[test]
+    fn an_export_is_private_and_ignored_by_git() {
+        let ws = tempfile::tempdir().unwrap();
+        let exports = ws.path().join(".ahma").join("exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for dir in [ws.path().join(".ahma"), exports.clone()] {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+
+        super::dispatch_nav_command("/export markdown", &mut session_for(ws.path()));
+        let ignored = std::fs::read_to_string(exports.join(".gitignore")).unwrap();
+        assert!(ignored.lines().any(|l| l == "*"), "{ignored}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            let export = std::fs::read_dir(&exports)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|x| x == "md"))
+                .expect("an export");
+            assert_eq!((mode(&exports), mode(&export)), (0o700, 0o600));
+            assert_eq!(mode(&ws.path().join(".ahma")), 0o755);
+        }
     }
 
     /// The session file is written to the session's workspace, and the next

@@ -73,9 +73,11 @@ pub fn append_transcript_entry(
     entry: &serde_json::Value,
 ) -> Result<()> {
     let dir = transcripts_dir(cwd, profile_name);
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("Failed to create {}", dir.display()))?;
+    let is_new = !dir.exists();
+    // Only the user may read it (root SPEC R-LOG.13).
+    ahma_common::fs_private::create_dir(&dir)
+        .with_context(|| format!("Failed to create {}", dir.display()))?;
+    if is_new {
         // Chat transcripts are plaintext conversation logs written *into the
         // user's project*. Committing them by accident is the surprise worth
         // preventing, so the directory ignores itself the moment it is created
@@ -104,7 +106,7 @@ fn transcripts_dir(cwd: &Path, profile_name: &str) -> PathBuf {
 /// user's project. Self-contained (`*` plus an un-ignore for the file itself),
 /// so it needs no edit to the repository's own `.gitignore` and cannot conflict
 /// with one. Best-effort: failing to write it must never fail the transcript.
-fn ignore_self(dir: &Path) {
+pub(crate) fn ignore_self(dir: &Path) {
     let marker = dir.join(".gitignore");
     if marker.exists() {
         return;
@@ -317,6 +319,29 @@ mod tests {
         assert_eq!(lines.len(), 2, "two appended lines");
         assert_eq!(lines[0], r#"{"role":"user","text":"hi"}"#);
         assert_eq!(lines[1], r#"{"role":"assistant","text":"yo"}"#);
+    }
+
+    /// Root SPEC R-LOG.13, new and left readable by others by an earlier
+    /// version.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let tmp = tempdir().unwrap();
+        let dir = transcripts_dir(tmp.path(), "agent");
+        for _ in 0..2 {
+            append_transcript_entry(tmp.path(), "agent", &serde_json::json!({"role": "user"}))
+                .unwrap();
+            let log = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|x| x == "jsonl"))
+                .expect("a dated log");
+            assert_eq!((mode(&dir), mode(&log)), (0o700, 0o600));
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        }
     }
 
     /// Transcripts are plaintext conversation logs written into the user's

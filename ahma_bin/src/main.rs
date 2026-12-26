@@ -550,14 +550,7 @@ async fn dispatch_llm(args: ahma_mcp::shell::LlmArgs) -> Result<()> {
                 num_ctx: add_args.num_ctx,
             });
 
-            // Ensure the directory exists before writing
-            if let Some(parent) = config_path.parent() {
-                std::fs::create_dir_all(parent).context("Failed to create ~/.ahma/ directory")?;
-            }
-            let toml_text =
-                toml::to_string_pretty(&cfg).context("Failed to serialize config to TOML")?;
-            std::fs::write(&config_path, toml_text)
-                .with_context(|| format!("Failed to write {}", config_path.display()))?;
+            cfg.save_to(&config_path)?;
 
             println!("Added provider '{}'.", add_args.name);
             Ok(())
@@ -637,10 +630,7 @@ async fn dispatch_llm(args: ahma_mcp::shell::LlmArgs) -> Result<()> {
                 );
             }
 
-            let toml_text =
-                toml::to_string_pretty(&cfg).context("Failed to serialize config to TOML")?;
-            std::fs::write(&config_path, toml_text)
-                .with_context(|| format!("Failed to write {}", config_path.display()))?;
+            cfg.save_to(&config_path)?;
 
             println!("Removed provider '{}'.", rm_args.name);
             Ok(())

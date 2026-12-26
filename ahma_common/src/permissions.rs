@@ -2107,6 +2107,38 @@ mod tests {
         assert_eq!(back, e);
     }
 
+    /// SPEC R-LOG.13: the audit log names folders, hosts and tools, so only the
+    /// user may read it. The directory it is in is not its own, and keeps its
+    /// permissions.
+    #[cfg(unix)]
+    #[test]
+    fn the_audit_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set_mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let home = tempdir().unwrap();
+        let dir = home.path().join(".ahma");
+        std::fs::create_dir(&dir).unwrap();
+        set_mode(&dir, 0o755);
+        let log = dir.join("permissions-audit.jsonl");
+        let entry = AuditEntry::new(
+            "2026-07-12T10:00:00+02:00",
+            AuditAction::Grant,
+            GrantKind::FsScope,
+            "/cache",
+            GrantTier::Always,
+        );
+
+        append_audit_at(&log, &entry).unwrap();
+        assert_eq!(mode(&log), 0o600);
+        set_mode(&log, 0o644);
+        append_audit_at(&log, &entry).unwrap();
+        assert_eq!(mode(&log), 0o600);
+        assert_eq!(mode(&dir), 0o755);
+    }
+
     #[test]
     fn audit_log_appends_one_json_object_per_line() {
         let dir = tempdir().unwrap();
