@@ -562,8 +562,11 @@ takes is a seam, and these rules keep it.
   two windows of one client are told apart everywhere and no surface calls one window two things. A
   session's own work is in a section named for where the human is (`work_view::own_section_name`):
   *this terminal (you)* in `ahma tui`, *this page (you)* in a browser tab, *this window (you)* in ahma's
-  window. Another session's section is named *terminal (pid N)* on every surface: an instance does not
-  say which surface it is, so a tab or a window open elsewhere is named as a terminal is. The
+  window. Another session's section is named for where *its* human is
+  (`work_view::other_session_name`): *terminal (pid N)*, *window (pid N)* or *page (pid N)*, from the
+  surface the session said it is when it registered with the hub (`hub::Surface::session_label`, sent
+  as the registration's label). A session from a build that does not say is named as a terminal, and
+  a browser tab registers nothing with the hub today, so no *page* section is listed yet. The
   terminal's own keys still open and close a window's chat with one key (R24); they do not go through
   `Intent::ChatWith`.
 - **R-UI.9 — Asking about an operation names it, and asks ahma.** `Intent::AskAbout` names the operation

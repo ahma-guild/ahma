@@ -815,7 +815,10 @@ mod tests {
             .unwrap();
         let _snapshot = recv_msg::<_, HubMsg>(&mut sub_reader).await.unwrap();
 
-        let reporter = crate::tui_reporter::spawn_tui_reporter(dir.path().display().to_string());
+        let reporter = crate::tui_reporter::spawn_tui_reporter(
+            dir.path().display().to_string(),
+            ahma_common::hub::Surface::Tui,
+        );
         let op_id = crate::tui_reporter::next_bang_op_id(reporter.session_id());
         let report = BangReport {
             reporter: reporter.clone(),

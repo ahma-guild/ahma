@@ -24,7 +24,7 @@
 
 use std::time::Duration;
 
-use ahma_common::hub::{ClientMsg, HubEvent, connect_to_hub, send_msg};
+use ahma_common::hub::{ClientMsg, HubEvent, Surface, connect_to_hub, send_msg};
 use tokio::sync::mpsc;
 use tracing::debug;
 
@@ -68,12 +68,16 @@ impl TuiReporter {
 
 /// The identity the TUI registers under. Split out so the register message and
 /// the tests agree on it by construction rather than by transcription.
-pub fn register_msg(session_id: &str, workspace: &str) -> ClientMsg {
+///
+/// `surface` goes in the label, which is only ever shown: another session
+/// reads it to say "window" or "terminal" (SPEC R-UI.8). The client stays
+/// `ahma-tui` on every surface, the name the work view already groups by.
+pub fn register_msg(session_id: &str, workspace: &str, surface: Surface) -> ClientMsg {
     ClientMsg::Register {
         pid: std::process::id(),
         mode: ahma_common::hub::InstanceMode::Tui.as_str().to_string(),
         scope: workspace.to_string(),
-        label: "ahma-tui".to_string(),
+        label: surface.session_label().to_string(),
         client: Some("ahma-tui".to_string()),
         session_id: Some(session_id.to_string()),
         // The TUI is its own client: the pid that asked and the pid that ran
@@ -132,14 +136,14 @@ fn now_ms() -> Option<u64> {
 }
 
 /// Start the reporter connection. Returns immediately.
-pub fn spawn_tui_reporter(workspace: String) -> TuiReporter {
+pub fn spawn_tui_reporter(workspace: String, surface: Surface) -> TuiReporter {
     let session_id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = mpsc::channel::<HubEvent>(REPORT_QUEUE);
     let handle = TuiReporter {
         tx,
         session_id: session_id.clone(),
     };
-    tokio::spawn(reporter_task(session_id, workspace, rx));
+    tokio::spawn(reporter_task(session_id, workspace, surface, rx));
     handle
 }
 
@@ -148,14 +152,19 @@ pub fn spawn_tui_reporter(workspace: String) -> TuiReporter {
 /// Events raised while disconnected wait in the channel and go out on the next
 /// connection — which is what makes a `!` command run before the hub came up
 /// still show its finish.
-async fn reporter_task(session_id: String, workspace: String, mut rx: mpsc::Receiver<HubEvent>) {
+async fn reporter_task(
+    session_id: String,
+    workspace: String,
+    surface: Surface,
+    mut rx: mpsc::Receiver<HubEvent>,
+) {
     let mut backoff = RETRY_START;
     loop {
         match connect_to_hub().await {
             Ok(stream) => {
                 backoff = RETRY_START;
                 let (_read, mut writer) = tokio::io::split(stream);
-                if send_msg(&mut writer, &register_msg(&session_id, &workspace))
+                if send_msg(&mut writer, &register_msg(&session_id, &workspace, surface))
                     .await
                     .is_err()
                 {
@@ -217,7 +226,7 @@ mod tests {
         // The initial snapshot.
         let _ = recv_msg::<_, HubMsg>(&mut sub_reader).await.unwrap();
 
-        let reporter = spawn_tui_reporter("/work/project".to_string());
+        let reporter = spawn_tui_reporter("/work/project".to_string(), Surface::Tui);
         let op = next_bang_op_id(reporter.session_id());
         reporter.report(bang_started(&op, "rm -rf build", "/work/project"));
         reporter.report(HubEvent::OpOutput {
@@ -304,7 +313,7 @@ mod tests {
     #[tokio::test]
     async fn reporting_without_a_hub_neither_blocks_nor_panics() {
         let _guard = isolate();
-        let reporter = spawn_tui_reporter("/work".to_string());
+        let reporter = spawn_tui_reporter("/work".to_string(), Surface::Tui);
         for i in 0..10 {
             let _ = i;
             reporter.report(bang_started(&next_bang_op_id("s"), "echo hi", "/work"));
@@ -339,7 +348,7 @@ mod tests {
     /// (you)": `work_view` keys that off `mode == "tui"`.
     #[test]
     fn the_registration_identifies_this_terminal() {
-        match register_msg("s1", "/w") {
+        match register_msg("s1", "/w", Surface::Tui) {
             ClientMsg::Register {
                 mode,
                 client,
@@ -354,5 +363,32 @@ mod tests {
             }
             other => panic!("expected Register, got {other:?}"),
         }
+    }
+
+    /// Another session names this one by its surface, and reads it from the
+    /// label: the client stays the name everything else already keys off.
+    #[test]
+    fn the_registration_says_which_surface_it_is() {
+        for (surface, expected) in [
+            (Surface::Tui, "ahma-tui"),
+            (Surface::Web, "ahma-web"),
+            (Surface::Desktop, "ahma-desktop"),
+        ] {
+            match register_msg("s1", "/w", surface) {
+                ClientMsg::Register { label, client, .. } => {
+                    assert_eq!(label, expected);
+                    assert_eq!(Surface::of_session_label(&label), surface);
+                    assert_eq!(client.as_deref(), Some("ahma-tui"));
+                }
+                other => panic!("expected Register, got {other:?}"),
+            }
+        }
+        // A label this build does not know is a terminal's, as every session
+        // was before a session said which it is.
+        assert_eq!(Surface::of_session_label("ahma"), Surface::Tui);
+        assert_eq!(
+            Surface::of_session_label("ahma-something-new"),
+            Surface::Tui
+        );
     }
 }
