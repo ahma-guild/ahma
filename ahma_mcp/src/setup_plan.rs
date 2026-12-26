@@ -503,8 +503,8 @@ fn validate_set(
         risk: setting_risk(key),
         preview: format!(
             "{key}: {} -> {} ({scope} settings)",
-            preview.edit.before_text(),
-            preview.edit.after_text()
+            preview.edit.before_text(key),
+            preview.edit.after_text(key)
         ),
         undo: undo_command(file, key, preview.edit.before_toml().as_deref()),
         already: !preview.edit.changed(),
@@ -758,8 +758,8 @@ fn write_setting(
     }
     Ok(format!(
         "{key}: {} -> {}",
-        edit.before_text(),
-        edit.after_text()
+        edit.before_text(key),
+        edit.after_text(key)
     ))
 }
 

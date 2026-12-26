@@ -2365,14 +2365,26 @@ impl SettingsEdit {
         self.after.as_ref().map(ToString::to_string)
     }
 
-    /// The value before, as a person reads it.
-    pub fn before_text(&self) -> String {
-        self.before_toml().unwrap_or_else(|| UNSET_TEXT.to_string())
+    /// The value before, as a person reads it. It takes the key because a
+    /// secret key's value is never shown, only whether it was set
+    /// ([`SettingKey::is_redacted`]): `settings set auth.require_token`
+    /// printed the old token and the new one.
+    pub fn before_text(&self, key: &str) -> String {
+        shown_text(key, self.before_toml())
     }
 
-    /// The value after, as a person reads it.
-    pub fn after_text(&self) -> String {
-        self.after_toml().unwrap_or_else(|| UNSET_TEXT.to_string())
+    /// The value after, as a person reads it ([`before_text`](Self::before_text)).
+    pub fn after_text(&self, key: &str) -> String {
+        shown_text(key, self.after_toml())
+    }
+}
+
+/// A setting's value as a person is shown it: `(unset)`, or the value as
+/// every report shows it ([`crate::settings_origin::shown_value`]).
+fn shown_text(key: &str, value: Option<String>) -> String {
+    match value {
+        None => UNSET_TEXT.to_string(),
+        Some(value) => crate::settings_origin::shown_value(key, &value).to_string(),
     }
 }
 
@@ -4140,6 +4152,11 @@ pub fn undo_command(file: SettingsFile, key: &str, before: Option<&str>) -> Stri
 }
 
 fn undo_with_flag(flag: &str, key: &str, before: Option<&str>) -> String {
+    // A secret's old value is not printed, so no command can put it back.
+    // With no old value there is nothing to hide: `unset` undoes it, below.
+    if before.is_some() && SettingKey::from_dotted(key).is_some_and(SettingKey::is_redacted) {
+        return format!("set {key} again to the value it had, which is not shown here");
+    }
     // Back to the default is `unset`, which also leaves the file tidy.
     let Some(before) = before.filter(|before| {
         !setting_docs()
@@ -4177,13 +4194,13 @@ pub fn describe_setting_change(
     let mut out = if changed {
         format!(
             "{key} changed in {file}\n  was: {}\n  now: {}\n\n",
-            edit.before_text(),
-            edit.after_text()
+            edit.before_text(key),
+            edit.after_text(key)
         )
     } else {
         format!(
             "{key} is already {} in {file}. Nothing changed.\n\n",
-            edit.after_text()
+            edit.after_text(key)
         )
     };
     let doc = setting_docs().iter().find(|d| d.dotted() == key);
@@ -7099,6 +7116,60 @@ mod project_settings_tests {
         );
     }
 
+    /// A key whose value is a secret (`auth.require_token`, the one key marked
+    /// redacted) is never printed by `settings set`: not the value before,
+    /// not the value after, and not in a command that would put the old one
+    /// back. What is printed stays in a terminal's scrollback and, when an
+    /// agent ran the command, in that agent's transcript.
+    #[test]
+    fn a_changed_secret_setting_is_described_without_either_value() {
+        const OLD: &str = "CANARYold0123456789";
+        const NEW: &str = "CANARYnew0123456789";
+        const KEY: &str = "auth.require_token";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let edit = |before: Option<&str>, after: Option<&str>| SettingsEdit {
+            before: before.map(|v| toml::Value::String(v.into())),
+            after: after.map(|v| toml::Value::String(v.into())),
+        };
+        let first = edit(None, Some(OLD));
+        let changed = edit(Some(OLD), Some(NEW));
+        let same = edit(Some(NEW), Some(NEW));
+        let unset = edit(Some(NEW), None);
+        for (n, edit) in [&first, &changed, &same, &unset].into_iter().enumerate() {
+            let text = describe_setting_change(KEY, edit, &file, SettingsReach::OnlyThisFile);
+            assert!(
+                !text.contains(OLD) && !text.contains(NEW),
+                "change {n} is described with a token"
+            );
+            let undo = undo_command(SettingsFile::User, KEY, edit.before_toml().as_deref());
+            assert!(
+                !undo.contains(OLD) && !undo.contains(NEW),
+                "the undo of change {n} holds a token"
+            );
+        }
+        let text = describe_setting_change(KEY, &changed, &file, SettingsReach::OnlyThisFile);
+        assert!(
+            text.contains("\n  was: <redacted>\n  now: <redacted>\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("To undo: set auth.require_token again to the value it had"),
+            "it says what to do, without the value: {text}"
+        );
+        // From unset, what undoes it holds no value, so it is still a command.
+        let text = describe_setting_change(KEY, &first, &file, SettingsReach::OnlyThisFile);
+        assert!(
+            text.contains("\n  was: (unset)\n  now: <redacted>\n"),
+            "whether it was set is not a secret: {text}"
+        );
+        assert!(text.contains("To undo: ahma settings unset"), "{text}");
+        assert_eq!(
+            (changed.before_text(KEY), unset.after_text(KEY)),
+            ("<redacted>".to_string(), UNSET_TEXT.to_string())
+        );
+    }
+
     /// An optional key with no value is `None` in the edit, and reads
     /// `(unset)` only where a person reads it.
     #[test]
@@ -7122,7 +7193,10 @@ mod project_settings_tests {
         let unset = AhmaSettings::set_in_file(&file, "tools.context_length", None).unwrap();
         assert_eq!(unset.after, None);
         assert_eq!(
-            (unset.before_text(), unset.after_text()),
+            (
+                unset.before_text("tools.context_length"),
+                unset.after_text("tools.context_length")
+            ),
             ("8192".to_string(), UNSET_TEXT.to_string())
         );
     }
