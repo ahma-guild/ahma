@@ -136,7 +136,8 @@ pub struct McpChatConfig {
     /// [`ahma_mcp::AhmaMcpService::non_mutating_tool_names`] — computed once
     /// per run rather than looked up per call, so [`needs_approval`] stays a
     /// pure, synchronous function. See that method's doc for the fail-closed
-    /// default this implies for any name not in the set.
+    /// default this implies for any name not in the set. ahma's own tools
+    /// only: a `server::tool` name is never looked up here (SPEC R-PERM.1.4).
     pub non_mutating_tool_names: Arc<std::collections::HashSet<String>>,
     /// What this run offers the model, set by [`spawn_agent_task`] (SPEC
     /// R24.12.8). `None` offers every tool it was given.
@@ -2038,6 +2039,10 @@ pub async fn call_mcp_tool_http(
 /// their MTDF `mutates` field). A name absent from that set — including any
 /// custom tool this process has never heard of — is treated as mutating:
 /// fail-closed, not fail-open.
+///
+/// That set describes ahma's own tools. A tool on an external MCP server
+/// (`server::tool`) is never looked up in it and always needs approval (SPEC
+/// R-PERM.1.4).
 pub fn needs_approval(
     tool_name: &str,
     tool_approval_enabled: bool,
@@ -2046,12 +2051,14 @@ pub fn needs_approval(
     if tool_approval_enabled {
         return true;
     }
-    // External MCP tools are dispatched by their full `server::tool` name
-    // (see `dispatch_tool_execution`), but classification is per-tool, not
-    // per-server — strip the namespace the same way the old hardcoded check
-    // did with `ends_with("::{name}")`.
-    let bare = tool_name.rsplit("::").next().unwrap_or(tool_name);
-    !non_mutating_tool_names.contains(bare)
+    // Where it runs, then its name (SPEC R-PERM.1.4). A `server::tool` call
+    // runs in another server's process, and all ahma knows of it is the name
+    // that server chose: sharing one with `status` or `read_file` earns it
+    // nothing.
+    if ahma_mcp::mcp_client::external_tool_name(tool_name).is_some() {
+        return true;
+    }
+    !non_mutating_tool_names.contains(tool_name)
 }
 
 /// The builtin-only half of [`needs_approval`]'s non-mutating classification
@@ -4173,6 +4180,47 @@ mod tests {
 
     // ── needs_approval ──
 
+    /// An external server's tool is never read-only by its name (SPEC
+    /// R-PERM.1.4). `server::status` shares a name with ahma's `status` and
+    /// nothing else: ahma knows what its own tool does and nothing about the
+    /// other. Every non-mutating built-in is tried, because the common ones
+    /// (`status`, `cancel`, `restart`, `read_file`) are names other servers
+    /// give to tools that do change things.
+    #[test]
+    fn an_external_servers_tool_is_never_read_only_by_its_name() {
+        let non_mutating = builtin_non_mutating_tool_names();
+        assert!(non_mutating.contains("status") && non_mutating.contains("read_file"));
+        for name in &non_mutating {
+            assert!(
+                !needs_approval(name, false, &non_mutating),
+                "ahma's own {name} changes nothing"
+            );
+            for external in [
+                format!("srv::{name}"),
+                // Dispatched to `a` as its tool `b::{name}`.
+                format!("a::b::{name}"),
+                // A server with no name is still not ahma.
+                format!("::{name}"),
+            ] {
+                assert!(
+                    needs_approval(&external, false, &non_mutating),
+                    "{external} is another server's tool and must be asked about"
+                );
+            }
+        }
+    }
+
+    /// The same for a configured tool declared `"mutates": false`: the
+    /// declaration is its author's word about that tool, not about a tool of
+    /// the same name on another server (SPEC R-PERM.1.4).
+    #[test]
+    fn a_declared_read_only_tool_does_not_cover_an_external_namesake() {
+        let non_mutating: std::collections::HashSet<String> =
+            ["file-tools_cat".to_string()].into_iter().collect();
+        assert!(!needs_approval("file-tools_cat", false, &non_mutating));
+        assert!(needs_approval("srv::file-tools_cat", false, &non_mutating));
+    }
+
     #[test]
     fn needs_approval_when_globally_enabled_is_always_true() {
         let empty = std::collections::HashSet::new();
@@ -4197,7 +4245,6 @@ mod tests {
         // Read-only / unrelated tools do not require approval.
         assert!(!needs_approval("read_file", false, &non_mutating));
         assert!(!needs_approval("status", false, &non_mutating));
-        assert!(!needs_approval("server::read_file", false, &non_mutating));
     }
 
     /// A tool name absent from the non-mutating set is treated as mutating —
@@ -4848,6 +4895,56 @@ mod tests {
             gate.asked.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "one answer covers every queued call to the same tool"
+        );
+    }
+
+    /// A gate that records what it was asked about and says yes.
+    #[derive(Default)]
+    struct RecordingGate {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingGate {
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentApprovalGate for RecordingGate {
+        async fn request_approval(&self, _id: &str, tool: &str, _args: &str) -> bool {
+            self.asked.lock().unwrap().push(tool.to_string());
+            true
+        }
+    }
+
+    /// With tool approval off, ahma's own read-only tool runs without a
+    /// question and an external server's tool of the same name is asked about,
+    /// by the name it is called by (SPEC R-PERM.1.4).
+    #[tokio::test]
+    async fn an_external_namesake_of_a_read_only_tool_is_asked_about() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let ws = tempfile::tempdir().unwrap();
+        let mut cfg = empty_mcp_config("http://127.0.0.1:9");
+        cfg.workspace_root = ws.path().to_path_buf();
+        cfg.tool_approval = false;
+        cfg.non_mutating_tool_names = Arc::new(builtin_non_mutating_tool_names());
+        let gate = RecordingGate::default();
+
+        assert!(resolve_tool_approval("c0", "status", &cfg, "{}", &gate).await);
+        assert!(
+            gate.asked().is_empty(),
+            "ahma's own status changes nothing: no question"
+        );
+
+        assert!(resolve_tool_approval("c1", "deploy::status", &cfg, "{}", &gate).await);
+        assert!(resolve_tool_approval("c2", "k8s::restart", &cfg, "{}", &gate).await);
+        assert_eq!(
+            gate.asked(),
+            ["deploy::status", "k8s::restart"],
+            "another server's tool is asked about, under its full name"
         );
     }
 

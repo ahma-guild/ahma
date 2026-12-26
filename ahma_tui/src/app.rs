@@ -9674,9 +9674,10 @@ mod tests {
         assert!(needs_approval("replace_in_file", false, &non_mutating));
         assert!(needs_approval("srv::write_file", false, &non_mutating));
         assert!(needs_approval("srv::replace_in_file", false, &non_mutating));
-        // Not gating read_file by default
+        // Not gating ahma's own read_file by default. Another server's tool
+        // of that name is not ahma's, and is asked about (SPEC R-PERM.1.4).
         assert!(!needs_approval("read_file", false, &non_mutating));
-        assert!(!needs_approval("srv::read_file", false, &non_mutating));
+        assert!(needs_approval("srv::read_file", false, &non_mutating));
         // Not gating the tools that raise their own grant question: a tool
         // prompt first would ask the human twice for one decision.
         assert!(!needs_approval("sandbox_grant", false, &non_mutating));

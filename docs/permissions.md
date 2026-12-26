@@ -236,7 +236,9 @@ look, such as `status`, `await`, `logs_read` and the file readers, are marked re
 Anything that changes the workspace, asks for a grant or reaches the network is not. A
 configured tool is read-only only when its definition says `"mutates": false`, or declares
 the read-only lane on a platform whose kernel enforces it. Tools ahma re-exports from other
-MCP servers carry no hints. The hints are advice to the client. ahma's sandbox and its own
+MCP servers carry no hints. ahma's own chat holds them to the same rule: a tool on another
+server is never taken to be read-only because of its name, and an answer you save is for
+that server's tool alone (SPEC R-PERM.1.4). The hints are advice to the client. ahma's sandbox and its own
 questions apply whatever the client does with them (SPEC R1.5.6).
 
 What a client does with them is its own choice. Measured 2026-11-07 with Claude Code

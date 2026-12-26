@@ -191,7 +191,7 @@ pub async fn is_tool_approved(workspace: &Path, tool: &str) -> bool {
 /// [crosses it](ahma_mcp::builtin_tool::BuiltinTool::crosses_sandbox_boundary).
 /// Unknown names are MTDF tools, which ahma runs inside its own sandbox.
 pub fn covered_by_trust(tool: &str) -> bool {
-    if tool.contains("::") {
+    if ahma_mcp::mcp_client::external_tool_name(tool).is_some() {
         return false;
     }
     ahma_mcp::builtin_tool::BuiltinTool::from_name(tool)

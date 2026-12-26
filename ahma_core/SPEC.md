@@ -25,7 +25,9 @@ User guide: [docs/ahma-core-library.md](../docs/ahma-core-library.md).
   execute the tool calls it makes through ahma over MCP (the shared Streamable HTTP client,
   `ahma_http_mcp_client::streamable`), feed results back, and repeat until the model
   answers. Progress is reported as `AgentEvent`s.
-- Every tool call passes an `AgentApprovalGate` before it runs.
+- Every tool call passes an `AgentApprovalGate` before it runs. With tool approval off, only
+  ahma's own tools known to change nothing skip the question; an external server's tool
+  never does, whatever it is called (root R-PERM.1.4).
 - Context budgets: with `--context-length` a single tool result may use a quarter of the
   window and the conversation three quarters (≈4 chars/token), with proactive compaction;
   without it, `small_model_harness` selects tighter fixed budgets. Truncation keeps the
