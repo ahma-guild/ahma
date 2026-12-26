@@ -62,6 +62,10 @@ Models trained on other harnesses can use those names: `Read`, `Write`, `Edit`,
 
 ## Reference
 
+A relative path is below the workspace: `src/lib.rs` is `<workspace>/src/lib.rs`, wherever
+ahma's own process runs. An absolute path is used as given. Either way the file must be inside
+the sandbox scope.
+
 | Tool | Key arguments | Behaviour |
 |---|---|---|
 | `read_file` | `path`, `start_line`/`offset`, `end_line`/`limit` | Numbered lines, 2000 by default, lines cut at 2000 chars, binary refused |

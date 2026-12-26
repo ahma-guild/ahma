@@ -2621,6 +2621,19 @@ equivalents (Claude Desktop, Claude Code, Cursor, VS Code: `BuiltinTool::is_harn
   reads the result, a call **must not** record the read R26.1 asks for, its result **must
   not** carry an operation that finished (R2.7.5), which is the model's to receive, and the
   harness guard that stops a model repeating a failed call **must not** count it.
+- **R26.8 — A relative path is below the workspace.** A path a model gives one of these tools
+  (`path` of `read_file`, `write_file`, `replace_in_file`, `multi_edit` and `list_dir`;
+  `base_dir` of `file_search`, `grep_search` and `apply_patch`) names a file as given when it
+  is absolute, and otherwise the file below the workspace, which is the session's first
+  scope. With no folder given, `list_dir` and the three `base_dir` tools mean the workspace
+  itself. It **must not** be read against the server process's own directory: a hub's worker
+  runs in the hub's runtime directory (R-HUB.12), so `read_file {"path": "src/lib.rs"}` named
+  a file that was not there, while `apply_patch` and the two searches already looked below
+  the workspace, and a read of `a.rs` and a patch to `a.rs` were two different files.
+  Resolving decides nothing about access: the resolved path is checked against the scopes
+  like any other (R5), team policy and the trust-handoff guard see the resolved path, and a
+  relative path that climbs out of the workspace is refused. The two surface tools of R26.7
+  are different on purpose: they refuse a relative path.
 
 ---
 

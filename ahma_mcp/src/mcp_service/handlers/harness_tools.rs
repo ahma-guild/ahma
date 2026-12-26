@@ -152,14 +152,44 @@ impl AhmaMcpService {
         }
     }
 
-    /// Resolves the `base_dir` argument shared by `file_search`/`grep_search`:
-    /// the explicit value if given, else the first sandbox scope, else `.`.
+    /// The file or folder a path argument names (SPEC R26.8): as given when
+    /// absolute, else below the workspace, which is the first sandbox scope.
+    ///
+    /// Never below the process's own directory. A hub's worker runs in the
+    /// hub's runtime directory (SPEC R-HUB.12), so read against that,
+    /// `src/lib.rs` named a file that is not there. Resolving decides nothing
+    /// about access: every caller still checks the result against the scopes,
+    /// so `../x` is refused as an absolute path outside would be.
+    fn workspace_path(&self, given: &str) -> PathBuf {
+        let given = Path::new(given);
+        if given.is_absolute() {
+            return given.to_path_buf();
+        }
+        match self.adapter.sandbox().scopes().first() {
+            Some(workspace) => workspace.join(given),
+            None => given.to_path_buf(),
+        }
+    }
+
+    /// The folder a folder argument names, or the workspace itself when none
+    /// is given (SPEC R26.8).
+    fn workspace_folder(&self, given: Option<&str>) -> PathBuf {
+        match given {
+            Some(given) => self.workspace_path(given),
+            None => self
+                .adapter
+                .sandbox()
+                .scopes()
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(".")),
+        }
+    }
+
+    /// The `base_dir` argument shared by `file_search`, `grep_search` and
+    /// `apply_patch`.
     fn resolve_base_dir(&self, args: &Map<String, Value>) -> PathBuf {
-        args.get("base_dir")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .or_else(|| self.adapter.sandbox().scopes().first().cloned())
-            .unwrap_or_else(|| PathBuf::from("."))
+        self.workspace_folder(args.get("base_dir").and_then(Value::as_str))
     }
 
     pub async fn handle_read_file(
@@ -176,14 +206,15 @@ impl AhmaMcpService {
         let end_line = num("end_line")
             .or_else(|| num("limit").map(|limit| start_line.unwrap_or(1) + limit.max(1) - 1));
 
-        self.ensure_policy_allows(ahma_common::policy::Action::Read, Path::new(path))?;
+        let path = self.workspace_path(path);
+        self.ensure_policy_allows(ahma_common::policy::Action::Read, &path)?;
         let scopes = self.adapter.sandbox().scopes().to_vec();
         let result = self
             .file_ops_provider
-            .read_file(&scopes, Path::new(path), start_line, end_line)
+            .read_file(&scopes, &path, start_line, end_line)
             .await
             .map_err(|e| mcp_internal(e.to_string()))?;
-        self.stamp(Path::new(path)).await;
+        self.stamp(&path).await;
 
         Ok(text_result(result))
     }
@@ -192,12 +223,12 @@ impl AhmaMcpService {
         &self,
         args: Map<String, Value>,
     ) -> Result<CallToolResult, McpError> {
-        let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
+        let path = self.workspace_folder(args.get("path").and_then(Value::as_str));
         let scopes = self.adapter.sandbox().scopes().to_vec();
 
         let entries = self
             .file_ops_provider
-            .list_dir(&scopes, Path::new(path))
+            .list_dir(&scopes, &path)
             .await
             .map_err(|e| mcp_internal(e.to_string()))?;
         let body = serde_json::to_string_pretty(&entries)
@@ -637,7 +668,8 @@ impl AhmaMcpService {
             .and_then(Value::as_str)
             .ok_or_else(|| mcp_invalid_params("'content' is required"))?;
 
-        let path_ref = Path::new(path);
+        let path = self.workspace_path(path);
+        let path_ref = path.as_path();
         self.ensure_policy_allows(ahma_common::policy::Action::Write, path_ref)?;
         self.ensure_workspace_not_busy(path_ref)?;
         // Creating is free; overwriting needs to have seen what is there.
@@ -686,8 +718,7 @@ impl AhmaMcpService {
             new_str: new_str.to_string(),
             replace_all: bool_arg(&args, "replace_all"),
         }];
-        self.edit_file(Path::new(path), &edits, "replace_in_file")
-            .await
+        self.edit_file(path, &edits, "replace_in_file").await
     }
 
     /// `multi_edit`: several edits to one file, applied in order, all or
@@ -722,7 +753,7 @@ impl AhmaMcpService {
                     .unwrap_or(false),
             });
         }
-        self.edit_file(Path::new(path), &edits, "multi_edit").await
+        self.edit_file(path, &edits, "multi_edit").await
     }
 
     /// The shared edit path: read-before-edit, container narrowing, the
@@ -730,10 +761,13 @@ impl AhmaMcpService {
     /// shows the changed lines.
     async fn edit_file(
         &self,
-        path: &Path,
+        given: &str,
         edits: &[ahma_harness_tools::edit::Edit],
         tool: &str,
     ) -> Result<CallToolResult, McpError> {
+        // The file is named in the result as the caller named it.
+        let path = self.workspace_path(given);
+        let path = path.as_path();
         self.ensure_policy_allows(ahma_common::policy::Action::Write, path)?;
         self.ensure_workspace_not_busy(path)?;
         self.ensure_read_and_unchanged(path).await?;
@@ -759,8 +793,7 @@ impl AhmaMcpService {
         self.stamp(path).await;
 
         let summary = format!(
-            "Edited {} ({} replacement{}):\n{}",
-            path.display(),
+            "Edited {given} ({} replacement{}):\n{}",
             outcome.replacements,
             if outcome.replacements == 1 { "" } else { "s" },
             outcome.snippet
