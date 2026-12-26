@@ -1460,6 +1460,28 @@ mod tests {
         .expect("an instance as the hub sends it")
     }
 
+    /// The session's own work is in a section named for where the human is
+    /// (`ahma_tui/SPEC.md` R-UI.8): a tab is a page and ahma's window is a
+    /// window. Both said "this terminal (you)".
+    #[test]
+    fn the_sessions_own_work_is_named_for_the_page_or_the_window() {
+        use ahma_common::hub::Surface;
+        for (surface, name) in [
+            (Surface::Web, "this page (you)"),
+            (Surface::Desktop, "this window (you)"),
+        ] {
+            let mut s = state();
+            s.surface = surface;
+            s.operations.push(Operation::new(
+                "1",
+                "run_terminal_command",
+                OpStatus::Running,
+            ));
+            let titles: Vec<String> = work(&s).sections.into_iter().map(|x| x.title).collect();
+            assert_eq!(titles, vec![name.to_string()], "{surface:?}");
+        }
+    }
+
     /// The page says who the next message goes to beside where it is typed
     /// (`ahma_tui/SPEC.md` R-UI.8). An instance key is a UUID: the name is the
     /// one the work list shows for that window, so the two can be matched by

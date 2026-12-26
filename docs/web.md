@@ -90,7 +90,9 @@ The tab's icon is the ahma head, so the tab is easy to find among others.
 - **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
   the page says who the next message goes to: **To ahma** until you press *Chat with this
   window* in the work list, then that window by the name the list gives it, with *Talk to ahma
-  instead* beside it. Each keeps its own conversation. Who you are talking to does not change
+  instead* beside it. The page's own work (a tool the chat ran, a `/run`) is in the section
+  named **this page (you)**; in ahma's window it is **this window (you)**. Another ahma session
+  on this machine is listed as *terminal (pid N)*, whether it is a terminal, a tab or a window. Each keeps its own conversation. Who you are talking to does not change
   while a reply is coming; the page says so if you ask. A reply's Markdown is drawn as headings,
   lists, quotes, code and tables; a table wider than the conversation scrolls sideways in its
   own box. Text the writer struck out (`~~like this~~`) is shown with a line through it.

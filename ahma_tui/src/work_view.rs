@@ -15,7 +15,7 @@ use crate::task_tree::{
     GroupCounts, LOCAL_GROUP, RowKind, TreeOptions, TreeRow, emit_group_ops, scope_matches_project,
     short_path,
 };
-use ahma_common::hub::{InstanceInfo, InstanceMode};
+use ahma_common::hub::{InstanceInfo, InstanceMode, Surface};
 use std::collections::{HashMap, HashSet};
 
 /// What a section represents. Ordering of the variants is display order.
@@ -101,6 +101,9 @@ pub struct SectionOptions<'a> {
     pub collapsed: &'a HashSet<String>,
     /// How many output lines an expanded operation shows.
     pub tail_lines: usize,
+    /// Where the human is, which is what the session's own section is named
+    /// for ([`own_section_name`]).
+    pub surface: Surface,
 }
 
 /// How many output lines fit an expanded operation, given the space available.
@@ -296,7 +299,7 @@ fn section_for(
         key: key.to_string(),
         header: SectionHeader {
             kind: kind_for(key, info),
-            client: client_name(key, info),
+            client: client_name(key, info, opts.surface),
             ordinal: None,
             scope_short: scope_for(key, info, ops, &member_idx),
             counts,
@@ -327,25 +330,36 @@ fn kind_for(key: &str, info: Option<&InstanceInfo>) -> SectionKind {
     }
 }
 
-fn client_name(key: &str, info: Option<&InstanceInfo>) -> String {
+/// What a session calls the section of its own work (SPEC R-UI.8): the thing
+/// the human is looking at. A browser tab is not a terminal, and saying it is
+/// one sends the reader looking for a terminal they did not open.
+pub fn own_section_name(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Tui => "this terminal (you)",
+        Surface::Web => "this page (you)",
+        Surface::Desktop => "this window (you)",
+    }
+}
+
+fn client_name(key: &str, info: Option<&InstanceInfo>, surface: Surface) -> String {
     if key == HOOKS_KEY {
         return "hooks".to_string();
     }
     if key == LOCAL_GROUP {
-        return "this terminal (you)".to_string();
+        return own_section_name(surface).to_string();
     }
     match info {
-        Some(i) if i.kind() == InstanceMode::Tui => tui_client_name(i),
+        Some(i) if i.kind() == InstanceMode::Tui => tui_client_name(i, surface),
         Some(i) => external_client_name(i),
         None => "ended session".to_string(),
     }
 }
 
-fn tui_client_name(info: &InstanceInfo) -> String {
+fn tui_client_name(info: &InstanceInfo, surface: Surface) -> String {
     if info.ended_epoch_ms.is_some() {
         "ended session".to_string()
     } else if info.pid == std::process::id() {
-        "this terminal (you)".to_string()
+        own_section_name(surface).to_string()
     } else {
         format!("terminal (pid {})", info.pid)
     }
@@ -637,6 +651,42 @@ mod tests {
             expanded_op: None,
             collapsed,
             tail_lines: 12,
+            surface: Surface::Tui,
+        }
+    }
+
+    /// The session's own section is named for where the human is (SPEC
+    /// R-UI.8). The page and ahma's window build their list with this
+    /// function, and both called their own work "this terminal (you)".
+    #[test]
+    fn the_sessions_own_section_is_named_for_where_the_human_is() {
+        let named = [
+            (Surface::Tui, "this terminal (you)"),
+            (Surface::Web, "this page (you)"),
+            (Surface::Desktop, "this window (you)"),
+        ];
+        let collapsed = HashSet::new();
+        for (surface, name) in named {
+            // Work with no instance: a `!` command, a chat tool call.
+            let ops = vec![op("1", None, OpStatus::Running)];
+            let mut o = opts(&[], &collapsed, None);
+            o.surface = surface;
+            let sections = build_sections(&ops, &o);
+            assert_eq!(sections[0].key, LOCAL_GROUP);
+            assert_eq!(sections[0].header.client, name, "{surface:?}");
+
+            // The session's own reporter, registered with the hub.
+            let mut own = instance("me", None, "/work/proj", "tui");
+            own.pid = std::process::id();
+            assert_eq!(client_name("me", Some(&own), surface), name, "{surface:?}");
+
+            // Another session is not this one, whatever this one is.
+            let other = instance("them", None, "/work/proj", "tui");
+            assert_eq!(
+                client_name("them", Some(&other), surface),
+                "terminal (pid 7)",
+                "{surface:?}"
+            );
         }
     }
 
@@ -993,10 +1043,13 @@ mod tests {
     #[test]
     fn modern_client_is_disambiguated_and_ahma_tui_folded() {
         let agy_inst = instance("agy-1", Some("modern-client"), "", "unix");
-        assert_eq!(client_name("agy-1", Some(&agy_inst)), "agy");
+        assert_eq!(client_name("agy-1", Some(&agy_inst), Surface::Tui), "agy");
 
         let ide_inst = instance("ide-1", Some("modern-client"), "/Users/proj", "unix");
-        assert_eq!(client_name("ide-1", Some(&ide_inst)), "Antigravity IDE");
+        assert_eq!(
+            client_name("ide-1", Some(&ide_inst), Surface::Tui),
+            "Antigravity IDE"
+        );
 
         let tui_inst = instance("tui-tool", Some("ahma-tui"), "/Users/proj", "unix");
         assert!(is_agent_tool_session(&tui_inst));
@@ -1004,6 +1057,9 @@ mod tests {
         let mut ended_tui = instance("old-tui", Some("ahma-tui"), "/Users/proj", "tui");
         ended_tui.ended_epoch_ms = Some(1234567);
         assert_eq!(kind_for("old-tui", Some(&ended_tui)), SectionKind::Ended);
-        assert_eq!(client_name("old-tui", Some(&ended_tui)), "ended session");
+        assert_eq!(
+            client_name("old-tui", Some(&ended_tui), Surface::Tui),
+            "ended session"
+        );
     }
 }
