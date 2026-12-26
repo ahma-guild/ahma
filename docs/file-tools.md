@@ -88,6 +88,9 @@ do not.
 | `files_list` | `path`, `root`, `query` | One folder: folders first, then files by name; what `.gitignore` leaves out and hidden entries are not listed; ≤ 2000 entries, `truncated` says when there were more. With `query`: files below `path` whose path has every word, a match in the file's own name first, ≤ 50. JSON `{path, entries: [{name, is_dir, size_bytes}], truncated}` |
 | `files_read` | `path`, `root` | The whole file exactly as it is on disk, with no line numbers; refused above 1 MiB, for a binary file and for a folder |
 
+`ahma tui`'s `/files` view is the first panel that uses them
+([Browsing files](tui.md#browsing-files)).
+
 Both need `path` and `root`, the folder the panel is rooted at, as absolute
 paths. A surface reads through the session's own MCP worker and never by
 itself, so what a browser tab can show is what the session's tools can read:

@@ -33,6 +33,12 @@ pub fn build_configured_client(base_url: impl Into<String>, model: impl Into<Str
 
 pub enum BridgeEvent {
     Error(String),
+    /// The worker's answer to a request the Files view made (SPEC R24.16):
+    /// the tool's text, or its words for why not.
+    FilesAnswered {
+        id: u64,
+        result: Result<String, String>,
+    },
     /// A chat turn's message could not be delivered to the hub; the turn
     /// is ended with this reason rather than left spinning.
     TurnSendFailed(String),
@@ -244,6 +250,21 @@ async fn call_tool_in_session(
         }
         Err(err) => (format!("Error: {err}"), true),
     }
+}
+
+/// Ask the session's worker for a folder or a document, for the Files view
+/// (SPEC R24.16). The call is made in the session, as `/run`'s is, so the
+/// worker decides what may be read. It is not a tool call of the
+/// conversation: no model is shown it, and it leaves no entry there.
+pub fn spawn_files_task(ask: crate::files::Ask, mcp: McpChatConfig, tx: Sender<BridgeEvent>) {
+    tokio::spawn(async move {
+        let (tool, arguments) = ask.tool_call();
+        let (text, failed) = call_tool_in_session(tool, arguments, &mcp, &tx).await;
+        let result = if failed { Err(text) } else { Ok(text) };
+        let _ = tx
+            .send(BridgeEvent::FilesAnswered { id: ask.id, result })
+            .await;
+    });
 }
 
 pub fn spawn_tool_call_task(

@@ -319,6 +319,14 @@ pub const COMMANDS: &[Command] = &[
         Category::Work,
         Authority::Shows,
     ),
+    // Read through the session's worker, which decides what may be shown.
+    row(
+        "/files [folder]",
+        "Browse files",
+        "browse this workspace's folders and read a document",
+        Category::Work,
+        Authority::Workspace,
+    ),
     // A `log_monitor` tool call in the session's own MCP session.
     row(
         "/log file <path> [prompt]",

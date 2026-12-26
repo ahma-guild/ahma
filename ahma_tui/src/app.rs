@@ -1183,6 +1183,12 @@ fn handle_navigation_action(
 ) -> bool {
     use crate::keymap::Action;
 
+    // The Files view has its own keys, and its own meaning for the shared
+    // ones (SPEC R24.16).
+    if matches!(state.modal, crate::state::ModalState::Files(_)) {
+        return handle_files_action(action, state);
+    }
+
     // The full-screen detail overlays capture navigation while open.
     if matches!(
         state.modal,
@@ -1205,6 +1211,124 @@ fn handle_navigation_action(
         _ => return false,
     }
 
+    true
+}
+
+/// What a key does in the Files view (SPEC R24.16). `false` for an action
+/// that is not the view's own, which the caller then handles as anywhere
+/// (Ctrl-C, and Esc on a folder, which closes the view).
+fn handle_files_action(action: &crate::keymap::Action, state: &mut crate::state::AppState) -> bool {
+    use crate::keymap::Action;
+    let ask = match action {
+        Action::Up => return move_in_files(-1, state),
+        Action::Down => return move_in_files(1, state),
+        Action::Top => return move_in_files(isize::MIN, state),
+        Action::Bottom => return move_in_files(isize::MAX, state),
+        Action::Enter => files_enter(state),
+        Action::FilesBack => files_back(state),
+        // Esc leaves a document for its folder; on a folder it is not the
+        // view's, and closes it.
+        Action::DetailClose if files_document_open(state) => files_back(state),
+        _ => return false,
+    };
+    if let Some(ask) = ask {
+        send_files_ask(state, ask);
+    }
+    true
+}
+
+fn files_document_open(state: &crate::state::AppState) -> bool {
+    matches!(&state.modal, crate::state::ModalState::Files(files) if files.document.is_some())
+}
+
+/// Move in the Files view by `rows`, up when negative: through a document's
+/// text when one is open, else the highlight through the folder. `false`
+/// when the view is not open.
+fn move_in_files(rows: isize, state: &mut crate::state::AppState) -> bool {
+    let max = state.detail_max_scroll.get();
+    let crate::state::ModalState::Files(files) = &mut state.modal else {
+        return false;
+    };
+    match &mut files.document {
+        Some(doc) => doc.scroll = doc.scroll.saturating_add_signed(rows).min(max),
+        None => files.move_by(rows),
+    }
+    true
+}
+
+/// Open the Files view on `folder`, a path below the workspace as typed
+/// (nothing for the workspace itself), and return what to ask the worker.
+/// `None`, with the reason said, when `folder` is not below the workspace.
+fn open_files_view(state: &mut crate::state::AppState, folder: &str) -> Option<crate::files::Ask> {
+    let root = std::path::PathBuf::from(&state.workspace);
+    match crate::files::FilesState::open(&root, folder) {
+        Ok((files, ask)) => {
+            state.detail_max_scroll.set(0);
+            state.modal = crate::state::ModalState::Files(files);
+            Some(ask)
+        }
+        Err(crate::files::NotBelow) => {
+            push_assistant_message(
+                state,
+                format!(
+                    "`{}` is not a folder inside this workspace. /files shows the workspace; \
+                     name a folder inside it, as in `/files docs`.",
+                    folder.trim()
+                ),
+            );
+            None
+        }
+    }
+}
+
+/// Enter in the Files view: what to ask the worker for, if anything.
+fn files_enter(state: &mut crate::state::AppState) -> Option<crate::files::Ask> {
+    let crate::state::ModalState::Files(files) = &mut state.modal else {
+        return None;
+    };
+    let ask = files.enter();
+    if ask.is_some() {
+        state.detail_max_scroll.set(0);
+    }
+    ask
+}
+
+/// Back in the Files view: out of a document, or up a folder. At the
+/// workspace itself it does nothing, and the view stays open.
+fn files_back(state: &mut crate::state::AppState) -> Option<crate::files::Ask> {
+    let crate::state::ModalState::Files(files) = &mut state.modal else {
+        return None;
+    };
+    match files.back() {
+        crate::files::Back::Up(ask) => Some(ask),
+        crate::files::Back::ToFolder | crate::files::Back::Nowhere => None,
+    }
+}
+
+/// Send a Files request to the session's worker. Its answer comes back as
+/// `BridgeEvent::FilesAnswered`. A session with no way to its worker says so
+/// in the view, where the folder would have been.
+fn send_files_ask(state: &mut crate::state::AppState, ask: crate::files::Ask) {
+    if let Some(tx) = &state.bridge_tx {
+        crate::llm_bridge::spawn_files_task(ask, mcp_chat_config(state), tx.clone());
+    } else if let crate::state::ModalState::Files(files) = &mut state.modal {
+        files.answer(
+            ask.id,
+            Err("This session cannot reach its worker, so nothing can be read.".to_string()),
+        );
+    }
+}
+
+/// `/files [folder]`: browse the workspace (SPEC R24.16).
+fn handle_files_nav_command(cmd: &str, state: &mut crate::state::AppState) -> bool {
+    let folder = match cmd.strip_prefix("/files") {
+        Some("") => "",
+        Some(rest) if rest.starts_with(char::is_whitespace) => rest,
+        _ => return false,
+    };
+    if let Some(ask) = open_files_view(state, folder) {
+        send_files_ask(state, ask);
+    }
     true
 }
 
@@ -3423,13 +3547,7 @@ fn handle_chat_input_key(
     use crate::state::Focus;
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    if state.focus != Focus::Chat
-        || state.text_entry_modal_open()
-        || matches!(
-            state.modal,
-            crate::state::ModalState::OperationDetail(_)
-                | crate::state::ModalState::LogLineDetail(_)
-        )
+    if state.focus != Focus::Chat || state.text_entry_modal_open() || state.full_screen_view_open()
     {
         return false;
     }
@@ -3644,6 +3762,7 @@ fn run_nav_command(cmd: &str, state: &mut crate::state::AppState) {
         || handle_run_nav_command(cmd, state)
         || handle_log_view_nav_command(cmd, state)
         || handle_log_file_nav_command(cmd, state)
+        || handle_files_nav_command(cmd, state)
         || handle_work_nav_command(cmd, state)
         || handle_analyze_nav_command(cmd, state)
         || handle_skills_nav_command(cmd, state)
@@ -6255,6 +6374,12 @@ pub(crate) fn handle_bridge_event(
         BridgeEvent::SessionEstablished { session_id } => {
             state.session_id = Some(session_id);
         }
+        BridgeEvent::FilesAnswered { id, result } => {
+            // A view closed since it asked has no use for the answer.
+            if let crate::state::ModalState::Files(files) = &mut state.modal {
+                files.answer(id, result);
+            }
+        }
     }
 }
 
@@ -7882,7 +8007,11 @@ fn handle_mouse_click(col: u16, row: u16, state: &mut crate::state::AppState) {
         return;
     }
 
-    if state.settings_editor.open || handle_window_rect_click(col, row, state) {
+    // The Files view owns the screen: a click is not for a pane under it.
+    if state.settings_editor.open
+        || matches!(state.modal, crate::state::ModalState::Files(_))
+        || handle_window_rect_click(col, row, state)
+    {
         return;
     }
 
@@ -7913,6 +8042,9 @@ fn open_clicked_tool_call_detail(col: u16, row: u16, state: &mut crate::state::A
 }
 
 fn scroll_overlay(up: bool, state: &mut crate::state::AppState) -> bool {
+    if move_in_files(if up { -1 } else { 1 }, state) {
+        return true;
+    }
     let detail_max = state.detail_max_scroll.get();
     let overlay_scroll = match &mut state.modal {
         crate::state::ModalState::OperationDetail(d) => Some(&mut d.scroll),
@@ -8106,6 +8238,9 @@ fn page_overlay_scroll(up: bool, state: &mut crate::state::AppState) -> bool {
         crossterm::event::KeyModifiers::NONE,
     );
     if scroll_grant_body(key, state) {
+        return true;
+    }
+    if move_in_files(if up { -10 } else { 10 }, state) {
         return true;
     }
     let detail_max = state.detail_max_scroll.get();
@@ -14193,5 +14328,316 @@ mod tests {
         log.state.caps.persistent_answers = false;
         super::ask_about_blocked_log(&mut log.state, true);
         assert!(log.state.log_link_ask.is_none());
+    }
+}
+
+#[cfg(test)]
+mod files_view_tests {
+    use crate::files::{Body, FilesState, Want};
+    use crate::llm_bridge::BridgeEvent;
+    use crate::state::{AppState, ModalState};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn state_in(dir: &std::path::Path) -> AppState {
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace = dir.display().to_string();
+        state
+    }
+
+    fn files(state: &AppState) -> &FilesState {
+        match &state.modal {
+            ModalState::Files(files) => files,
+            other => panic!("the Files view is not open: {other:?}"),
+        }
+    }
+
+    fn listing(entries: &[(&str, bool)]) -> String {
+        serde_json::json!({
+            "path": "unused",
+            "entries": entries
+                .iter()
+                .map(|(name, is_dir)| serde_json::json!({
+                    "name": name, "is_dir": is_dir, "size_bytes": 4200
+                }))
+                .collect::<Vec<_>>(),
+            "truncated": false,
+        })
+        .to_string()
+    }
+
+    fn answer(state: &mut AppState, id: u64, result: Result<String, String>) {
+        super::handle_bridge_event(BridgeEvent::FilesAnswered { id, result }, state);
+    }
+
+    fn press(state: &mut AppState, code: KeyCode) {
+        super::handle_key(KeyEvent::new(code, KeyModifiers::NONE), state);
+    }
+
+    /// The view open on the workspace, with its first folder answered.
+    fn opened(state: &mut AppState, entries: &[(&str, bool)]) {
+        let ask = super::open_files_view(state, "").expect("the workspace opens");
+        answer(state, ask.id, Ok(listing(entries)));
+    }
+
+    /// `/files` opens the view on the workspace and asks the session's worker
+    /// for it (SPEC R24.16). Nothing is read by the terminal itself: a
+    /// session with no way to its worker shows that, not the folder, though
+    /// the folder is right there on disk.
+    #[test]
+    fn files_asks_the_worker_and_reads_nothing_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("on-disk.md"), "# here").unwrap();
+        let mut state = state_in(dir.path());
+
+        super::run_nav_command("/files", &mut state);
+
+        assert_eq!(files(&state).title(), ".");
+        assert!(
+            matches!(&files(&state).listing, Body::Failed(why) if why.contains("cannot reach its worker")),
+            "{:?}",
+            files(&state).listing
+        );
+
+        // What it would have asked: the tool that lists for a person, with
+        // the workspace as the root it may not leave.
+        let ask = super::open_files_view(&mut state, "").unwrap();
+        assert_eq!(ask.want, Want::Folder);
+        let (tool, args) = ask.tool_call();
+        assert_eq!(tool, "files_list");
+        assert_eq!(args["root"], dir.path().display().to_string());
+        assert_eq!(args["path"], dir.path().display().to_string());
+    }
+
+    /// `/files <folder>` opens on a folder below the workspace. A path that
+    /// is not below it opens nothing and says why.
+    #[test]
+    fn files_opens_only_below_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+
+        super::run_nav_command("/files docs", &mut state);
+        assert_eq!(files(&state).title(), "docs");
+        state.close_modal();
+
+        let above = std::path::Path::new("..").join("elsewhere");
+        for outside in [
+            above.display().to_string(),
+            dir.path().display().to_string(),
+        ] {
+            super::run_nav_command(&format!("/files {outside}"), &mut state);
+            assert!(!state.modal_open(), "{outside} opened the view");
+            let said = match state.chat.entries().iter().next_back() {
+                Some(crate::state::ChatEntry::Assistant { content, .. }) => content.clone(),
+                other => panic!("no reply: {other:?}"),
+            };
+            assert!(
+                said.contains("not a folder inside this workspace"),
+                "{said}"
+            );
+            assert!(said.contains(&outside), "{said}");
+        }
+
+        // Another word that starts the same is not this command.
+        super::run_nav_command("/filesystem", &mut state);
+        assert!(!state.modal_open());
+    }
+
+    /// Enter reads the highlighted document, Esc returns to its folder, and
+    /// Esc again closes the view. Nothing typed meanwhile reaches the
+    /// message box.
+    #[test]
+    fn a_document_opens_over_its_folder_and_esc_steps_back_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        opened(&mut state, &[("docs", true), ("notes.md", false)]);
+
+        press(&mut state, KeyCode::Down);
+        assert_eq!(files(&state).selected, 1);
+        let ask = super::files_enter(&mut state).expect("notes.md is read");
+        assert_eq!(ask.tool_call().0, "files_read");
+        assert_eq!(ask.path, dir.path().join("notes.md"));
+        answer(&mut state, ask.id, Ok("# Notes\n\nbody".to_string()));
+        let doc = files(&state).document.as_ref().expect("a document is open");
+        assert_eq!(doc.body, Body::Ready("# Notes\n\nbody".to_string()));
+        assert!(doc.is_markdown());
+
+        for c in ['x', '/', '?', 'q'] {
+            press(&mut state, KeyCode::Char(c));
+        }
+        assert_eq!(state.chat_input_text(), "", "the view's keys are not text");
+        assert!(files(&state).document.is_some());
+
+        press(&mut state, KeyCode::Esc);
+        assert!(files(&state).document.is_none(), "Esc left the document");
+        assert_eq!(files(&state).selected, 1, "and the folder is as it was");
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.modal_open(), "Esc on a folder closes the view");
+    }
+
+    /// Left and Backspace go up a folder and stop at the workspace: the view
+    /// stays open there and asks for nothing above it.
+    #[test]
+    fn going_up_stops_at_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        opened(&mut state, &[("docs", true), ("src", true)]);
+
+        press(&mut state, KeyCode::Down);
+        let ask = super::files_enter(&mut state).expect("src is listed");
+        assert_eq!(
+            (ask.want.clone(), ask.path.clone()),
+            (Want::Folder, dir.path().join("src"))
+        );
+        answer(&mut state, ask.id, Ok(listing(&[("lib.rs", false)])));
+        assert_eq!(files(&state).title(), "src");
+
+        let ask = super::files_back(&mut state).expect("the workspace is asked for again");
+        assert_eq!(ask.path, dir.path());
+        answer(
+            &mut state,
+            ask.id,
+            Ok(listing(&[("docs", true), ("src", true)])),
+        );
+        assert_eq!(
+            files(&state).selected,
+            1,
+            "src, the folder come from, is highlighted"
+        );
+
+        for key in [KeyCode::Left, KeyCode::Backspace] {
+            press(&mut state, key);
+            assert!(files(&state).at_root());
+            assert!(
+                matches!(files(&state).listing, Body::Ready(_)),
+                "nothing was asked for above the workspace"
+            );
+        }
+    }
+
+    /// Enter, Right, Left and Backspace are the view's when it is open,
+    /// whichever pane had the keyboard: each asks the worker, which this
+    /// session cannot reach, so each shows that where the folder would be.
+    #[test]
+    fn enter_and_left_are_the_views_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        for focus in [crate::state::Focus::Chat, crate::state::Focus::Work] {
+            for (into, out) in [
+                (KeyCode::Enter, KeyCode::Left),
+                (KeyCode::Right, KeyCode::Backspace),
+            ] {
+                let mut state = state_in(dir.path());
+                state.focus = focus;
+                opened(&mut state, &[("docs", true)]);
+
+                press(&mut state, into);
+                assert_eq!(files(&state).title(), "docs", "{into:?} in {focus:?}");
+                assert!(
+                    matches!(&files(&state).listing, Body::Failed(why) if why.contains("worker"))
+                );
+
+                press(&mut state, out);
+                assert_eq!(files(&state).title(), ".", "{out:?} in {focus:?}");
+                assert_eq!(state.focus, focus, "the keyboard is where it was");
+                assert_eq!(state.chat_input_text(), "");
+            }
+        }
+    }
+
+    /// The arrow keys, the page keys and the wheel move the highlight in a
+    /// folder and scroll the text of a document, within what was drawn.
+    #[test]
+    fn the_same_keys_move_in_a_folder_and_scroll_a_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        let names: Vec<String> = (0..30).map(|n| format!("f{n:02}.md")).collect();
+        let entries: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
+        opened(&mut state, &entries);
+
+        press(&mut state, KeyCode::PageDown);
+        assert_eq!(files(&state).selected, 10);
+        press(&mut state, KeyCode::End);
+        assert_eq!(files(&state).selected, 29);
+        press(&mut state, KeyCode::Down);
+        assert_eq!(files(&state).selected, 29);
+        press(&mut state, KeyCode::PageUp);
+        assert_eq!(files(&state).selected, 19);
+        press(&mut state, KeyCode::Home);
+        assert_eq!(files(&state).selected, 0);
+        assert!(
+            super::scroll_overlay(false, &mut state),
+            "the wheel is the view's"
+        );
+        assert_eq!(files(&state).selected, 1);
+
+        let ask = super::files_enter(&mut state).expect("f01.md is read");
+        answer(&mut state, ask.id, Ok("text".to_string()));
+        // What drawing found: the text is 25 rows longer than the view.
+        state.detail_max_scroll.set(25);
+        let scroll = |state: &AppState| files(state).document.as_ref().unwrap().scroll;
+
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Down);
+        assert_eq!(scroll(&state), 2);
+        press(&mut state, KeyCode::PageDown);
+        assert_eq!(scroll(&state), 12);
+        press(&mut state, KeyCode::PageDown);
+        press(&mut state, KeyCode::PageDown);
+        assert_eq!(scroll(&state), 25, "not past the end");
+        press(&mut state, KeyCode::Up);
+        assert_eq!(scroll(&state), 24);
+        press(&mut state, KeyCode::Home);
+        assert_eq!(scroll(&state), 0);
+        press(&mut state, KeyCode::End);
+        assert_eq!(scroll(&state), 25);
+        assert!(super::scroll_overlay(true, &mut state));
+        assert_eq!(scroll(&state), 24);
+        assert_eq!(
+            files(&state).selected,
+            1,
+            "the folder's highlight did not move"
+        );
+    }
+
+    /// An answer that arrives after the view was closed, or for a view that
+    /// has since gone elsewhere, changes nothing.
+    #[test]
+    fn an_answer_for_a_view_no_longer_open_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        let ask = super::open_files_view(&mut state, "").unwrap();
+        state.close_modal();
+
+        answer(&mut state, ask.id, Ok(listing(&[("late", false)])));
+        assert!(!state.modal_open());
+
+        let again = super::open_files_view(&mut state, "").unwrap();
+        answer(&mut state, ask.id, Ok(listing(&[("late", false)])));
+        assert_eq!(
+            files(&state).listing,
+            Body::Loading,
+            "the old view's answer is not this one's"
+        );
+        answer(&mut state, again.id, Err("docs is not shown.".to_string()));
+        assert_eq!(
+            files(&state).listing,
+            Body::Failed("docs is not shown.".to_string())
+        );
+    }
+
+    /// A click while the view is open is not for a pane under it.
+    #[test]
+    fn a_click_does_not_reach_what_is_under_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        opened(&mut state, &[("docs", true)]);
+        state.focus = crate::state::Focus::Work;
+        state
+            .chat_area
+            .set(ratatui::layout::Rect::new(0, 0, 40, 10));
+
+        super::handle_mouse_click(5, 5, &mut state);
+
+        assert_eq!(state.focus, crate::state::Focus::Work);
+        assert!(matches!(state.modal, ModalState::Files(_)));
     }
 }

@@ -134,6 +134,12 @@ pub const REFUSED: &[CommandRefusal] = &[
             "it changes which MCP servers ahma uses, and can store a command ahma runs later."
         ),
     ),
+    refusal(
+        "/files",
+        in_the_terminal!(
+            "it opens a view of this workspace's files, which this page does not have yet."
+        ),
+    ),
     CommandRefusal {
         head: "/agent",
         first_args: &["list"],
@@ -297,6 +303,12 @@ pub const DESKTOP_REFUSED: &[CommandRefusal] = &[
     refusal("/tasks", "the work list is always on this page."),
     refusal("/chat", "the conversation is always on this page."),
     refusal("/pin", "pins are not shown on this page."),
+    refusal(
+        "/files",
+        in_the_terminal!(
+            "it opens a view of this workspace's files, which this page does not have yet."
+        ),
+    ),
 ];
 
 /// What ahma's own window may do (SPEC R-DESK.4). It is the human's own, as a
@@ -465,6 +477,8 @@ mod tests {
                 "/log wrap",
                 "/log files",
                 "/log filter",
+                // Read through the worker, and the page has no panel for it yet.
+                "/files",
                 // A tool call, but on any path the human names.
                 "/log file",
                 // Read, and not shown on the page yet.
@@ -708,6 +722,8 @@ mod tests {
                 "/log wrap",
                 "/log files",
                 "/log filter",
+                // Read through the worker, and the page has no panel for it yet.
+                "/files",
                 // Answered with the question's own buttons.
                 "/approve",
                 "/reject",

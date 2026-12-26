@@ -15,6 +15,7 @@ pub mod app;
 pub mod commands;
 pub mod connection;
 pub mod controller;
+pub mod files;
 pub mod harness_asks;
 pub mod hub_source;
 pub mod intro;
