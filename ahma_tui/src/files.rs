@@ -31,6 +31,14 @@ pub struct Listing {
     pub truncated: bool,
 }
 
+impl Listing {
+    /// The worker's answer to `files_list`, read. Every surface reads it here,
+    /// so they agree on what a listing is.
+    pub fn from_worker(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+
 /// Something asked of the worker, and what came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body<T> {
@@ -57,9 +65,28 @@ pub struct Document {
 impl Document {
     /// Whether it is drawn as Markdown, by its name.
     pub fn is_markdown(&self) -> bool {
-        let name = self.name.to_ascii_lowercase();
-        name.ends_with(".md") || name.ends_with(".markdown")
+        is_markdown_name(&self.name)
     }
+}
+
+/// Whether a file of this name is shown as Markdown: every surface decides
+/// by this, so a document is the same kind in the terminal and on the page.
+pub fn is_markdown_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".md") || name.ends_with(".markdown")
+}
+
+/// Whether `name` is one file or folder name and nothing else: not empty, not
+/// `.` or `..`, and with no separator, root or drive in it. A path made only
+/// of such names, joined below a root, cannot name a place outside it.
+pub fn is_one_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    // One ordinary part, and all of `name` is it: `a/` is one part too, but
+    // not one name.
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(only)), None) if only == std::ffi::OsStr::new(name)
+    )
 }
 
 /// What to ask the worker for.
@@ -84,6 +111,25 @@ pub struct Ask {
 }
 
 impl Ask {
+    /// A request for what `names` lead to below `root`, for a surface that
+    /// holds no view here (a page, which shows what it asked for itself).
+    /// Each must be one name ([`is_one_name`]). No names at all is `root`
+    /// itself, which is a folder and never a document.
+    pub fn below(root: &Path, want: Want, names: &[String]) -> Result<Self, NotBelow> {
+        let a_document_without_a_name = want == Want::Document && names.is_empty();
+        if a_document_without_a_name || !names.iter().all(|name| is_one_name(name)) {
+            return Err(NotBelow);
+        }
+        Ok(Self {
+            id: next_id(),
+            want,
+            root: root.to_path_buf(),
+            path: names
+                .iter()
+                .fold(root.to_path_buf(), |dir, name| dir.join(name)),
+        })
+    }
+
     /// The tool that answers it, and its arguments.
     pub fn tool_call(&self) -> (&'static str, serde_json::Value) {
         let mut arguments = serde_json::json!({
@@ -291,7 +337,7 @@ impl FilesState {
             }
             None => {
                 self.listing = match result {
-                    Ok(json) => match serde_json::from_str::<Listing>(&json) {
+                    Ok(json) => match Listing::from_worker(&json) {
                         Ok(listing) => Body::Ready(listing),
                         Err(e) => {
                             Body::Failed(format!("The folder's listing was not understood: {e}"))
@@ -639,6 +685,73 @@ mod tests {
         assert_eq!(empty.selected, 0);
         assert!(matches!(&empty.listing, Body::Ready(l) if l.truncated));
         assert!(empty.enter().is_none());
+    }
+
+    /// A page names what it wants as names below the workspace, and each is
+    /// one name: nothing in the list can climb out or start elsewhere.
+    #[test]
+    fn a_request_made_of_names_cannot_name_a_place_outside_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        let ask = Ask::below(root.path(), Want::Document, &names(&["docs", "guide.md"])).unwrap();
+        assert_eq!(ask.path, root.path().join("docs").join("guide.md"));
+        assert_eq!(ask.root, root.path());
+        assert_eq!(ask.tool_call().0, "files_read");
+        let ask = Ask::below(root.path(), Want::Folder, &names(&["a b", "ünï", ".x"])).unwrap();
+        assert_eq!(ask.path, root.path().join("a b").join("ünï").join(".x"));
+        assert_eq!(ask.tool_call().0, "files_list");
+
+        // No names is the root: a folder, never a document.
+        let ask = Ask::below(root.path(), Want::Folder, &[]).unwrap();
+        assert_eq!(ask.path, root.path());
+        assert_eq!(
+            Ask::below(root.path(), Want::Document, &[]).err(),
+            Some(NotBelow)
+        );
+
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        let absolute = root.path().display().to_string();
+        let joined = format!("a{sep}b");
+        for bad in [
+            "..",
+            ".",
+            "",
+            "a/b",
+            joined.as_str(),
+            sep.as_str(),
+            absolute.as_str(),
+        ] {
+            assert!(!is_one_name(bad), "{bad:?}");
+            for want in [Want::Folder, Want::Document] {
+                assert_eq!(
+                    Ask::below(root.path(), want.clone(), &names(&["docs", bad])).err(),
+                    Some(NotBelow),
+                    "{bad:?}"
+                );
+                assert_eq!(
+                    Ask::below(root.path(), want, &names(&[bad, "x"])).err(),
+                    Some(NotBelow),
+                    "{bad:?}"
+                );
+            }
+        }
+        for good in ["a", "a.b", "...", "..a", "a b", "日本"] {
+            assert!(is_one_name(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn a_document_is_markdown_by_its_name() {
+        for (name, is) in [
+            ("README.md", true),
+            ("notes.MARKDOWN", true),
+            ("md", false),
+            ("a.md.txt", false),
+            ("lib.rs", false),
+        ] {
+            assert_eq!(is_markdown_name(name), is, "{name}");
+        }
     }
 
     /// What a file holds reaches the terminal as text and nothing else.

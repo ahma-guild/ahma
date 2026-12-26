@@ -45,6 +45,15 @@ pub enum WebInput {
         tab: TabId,
         report: WireReport,
     },
+    /// A tab asks to see a folder or a document of the workspace (SPEC
+    /// R-GUI.14). The session's worker reads it; its text, or its words for
+    /// why not, are the handler's to answer that one request with.
+    Files {
+        want: ahma_tui::files::Want,
+        /// The names walked down from the workspace.
+        path: Vec<String>,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
 }
 
 /// Why an intent changed nothing, for the page to display.
@@ -381,6 +390,11 @@ impl Frontend for WebFrontend {
                 let _ = reply.send(result);
             }
             WebInput::Report { tab, report } => self.report(tab, report, session),
+            // Only read: the answer is the asking request's, and nothing
+            // of the session changes, so no region does (SPEC R-GUI.14).
+            WebInput::Files { want, path, reply } => {
+                ahma_tui::app::ask_worker_for_files(&session.state, want, &path, reply)
+            }
         }
         Ok(())
     }
@@ -516,6 +530,19 @@ mod tests {
             answer.await.unwrap()
         }
 
+        /// What a tab's request for a folder or a document is answered with.
+        async fn files(
+            &self,
+            want: ahma_tui::files::Want,
+            path: &[&str],
+        ) -> Result<String, String> {
+            let (reply, answer) = oneshot::channel();
+            let path = path.iter().map(|name| name.to_string()).collect();
+            let sent = self.inputs.send(WebInput::Files { want, path, reply });
+            assert!(sent.await.is_ok(), "the frontend takes inputs");
+            answer.await.expect("a files request is always answered")
+        }
+
         async fn visible(&self, tab: TabId) {
             self.report(
                 tab,
@@ -578,6 +605,40 @@ mod tests {
         let (result, ()) = tokio::join!(run_session(session, &mut frontend), drive);
         result.unwrap();
         (frontend, published)
+    }
+
+    /// A tab's request for files is answered to that request and to nothing
+    /// else (SPEC R-GUI.14). The session is only read to answer it, so no
+    /// region can change and no other tab sees it; nothing is said in the
+    /// conversation. This session has no way to its worker, and says that:
+    /// it does not read the disk itself.
+    #[tokio::test]
+    async fn a_files_request_is_answered_to_its_asker_and_changes_nothing() {
+        use ahma_tui::files::Want;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("on-disk.md"), "# here").unwrap();
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace = dir.path().display().to_string();
+        let said_before = state.chat.entries().len();
+        let mut session = Session::detached(state);
+
+        run(&mut session, |d, _published| async move {
+            d.open(TAB_A).await;
+            d.open(TAB_B).await;
+
+            let said = d.files(Want::Folder, &[]).await.unwrap_err();
+            assert!(said.contains("cannot reach its worker"), "{said}");
+            let said = d.files(Want::Document, &["on-disk.md"]).await.unwrap_err();
+            assert!(said.contains("cannot reach its worker"), "{said}");
+            let said = d.files(Want::Folder, &[".."]).await.unwrap_err();
+            assert!(said.contains("not inside this workspace"), "{said}");
+        })
+        .await;
+        assert!(
+            !session.state.modal_open(),
+            "no view was opened in the session"
+        );
+        assert_eq!(session.state.chat.entries().len(), said_before);
     }
 
     /// A tab that has not reported the question on screen cannot grant it, and

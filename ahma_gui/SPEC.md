@@ -105,6 +105,14 @@ What follows is how this crate meets them.
   `Intent`; the controller's refusal is returned as a typed error.
 - `POST /api/report`: what this tab showed (`GateVisible`, `GateHidden`), which is what starts
   a grant's arming delay (R-GUI.6).
+- `POST /api/files/list`, `POST /api/files/read`: a folder or a document of the workspace, for
+  the tab that asked (R-GUI.14). The body is `{"path": [names]}`. The handler checks the names,
+  hands the request to the session thread with a one-shot reply (`WebInput::Files`), and the
+  session asks its worker (`ahma_tui::app::ask_worker_for_files`). The handler turns the
+  worker's text into `WireFolder` or `WireDocument` (`dto.rs`); Markdown is parsed on the
+  blocking pool. Errors: `bad_request` (400), `not_shown` (422, the worker's sentence),
+  `bad_answer` (502), `busy` (503). The page does not call these yet: its Files panel is the
+  next change.
 - **A request's body is parsed in one place** (`server::parse_body`). A body is at most 64 KiB:
   the router refuses a longer one before a handler runs, and the function checks the length
   again. It is parsed into the route's own type, which refuses a field it does not name

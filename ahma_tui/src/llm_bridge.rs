@@ -258,13 +258,37 @@ async fn call_tool_in_session(
 /// conversation: no model is shown it, and it leaves no entry there.
 pub fn spawn_files_task(ask: crate::files::Ask, mcp: McpChatConfig, tx: Sender<BridgeEvent>) {
     tokio::spawn(async move {
-        let (tool, arguments) = ask.tool_call();
-        let (text, failed) = call_tool_in_session(tool, arguments, &mcp, &tx).await;
-        let result = if failed { Err(text) } else { Ok(text) };
+        let result = ask_worker(&ask, &mcp, &tx).await;
         let _ = tx
             .send(BridgeEvent::FilesAnswered { id: ask.id, result })
             .await;
     });
+}
+
+/// [`spawn_files_task`] for a surface that shows the answer itself (a page,
+/// root SPEC R-GUI.14): the worker's text, or its words for why not, go to
+/// `reply` and are no event of the session's.
+pub fn spawn_files_reply_task(
+    ask: crate::files::Ask,
+    mcp: McpChatConfig,
+    tx: Sender<BridgeEvent>,
+    reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+) {
+    tokio::spawn(async move {
+        // A surface that stopped waiting has dropped its end.
+        let _ = reply.send(ask_worker(&ask, &mcp, &tx).await);
+    });
+}
+
+/// The worker's text for `ask`, or its words for why not.
+async fn ask_worker(
+    ask: &crate::files::Ask,
+    mcp: &McpChatConfig,
+    tx: &Sender<BridgeEvent>,
+) -> Result<String, String> {
+    let (tool, arguments) = ask.tool_call();
+    let (text, failed) = call_tool_in_session(tool, arguments, mcp, tx).await;
+    if failed { Err(text) } else { Ok(text) }
 }
 
 pub fn spawn_tool_call_task(
