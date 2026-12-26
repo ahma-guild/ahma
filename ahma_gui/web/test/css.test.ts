@@ -54,3 +54,17 @@ test("the composer's textarea takes the space the button leaves", () => {
   assert.equal(input.get("min-width"), "0");
   assert.equal(input.get("width"), "auto");
 });
+
+// The `@` file list names its keys on its bottom edge. Its rows scroll inside
+// it, so that line, and what the list says, stay in view however many files
+// are listed.
+test("the file list's rows scroll, and its keys stay on its bottom edge", () => {
+  const box = declarations(".mention-menu");
+  assert.equal(box.get("display"), "flex");
+  assert.equal(box.get("flex-direction"), "column");
+  assert.equal(box.get("overflow-y"), "hidden");
+  const list = declarations(".mention-list");
+  assert.equal(list.get("overflow-y"), "auto");
+  assert.equal(list.get("min-height"), "0");
+  assert.equal(declarations(".mention-keys").get("flex"), "0 0 auto");
+});

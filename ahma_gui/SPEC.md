@@ -52,6 +52,13 @@ Criteria in the root SPEC are cited by id, not restated.
   the folders walked into, the folder's listing, the open document, and the number of the
   newest request of each kind, which is what makes a late answer a no-op. `api.ts` takes a
   200 only when it has the shape asked for (`asFolder`, `asDocument`).
+- **The `@` file list (R-GUI.17)**: `web/src/mention.ts` holds its rules with no DOM in them:
+  where a typed `@` starts a name, what is typed of it, the one search on its way, the rows
+  that match what is typed, what a key does, and the edit that choosing makes.
+  `web/src/view/chat.ts` wires the message box's events to them and draws the list above the
+  box, where the `/` menu opens. What a chosen file is written as comes from the server
+  (`WireFoundFile.written`, from `ahma_tui::mention::written`), so the page holds no quoting
+  rule of its own. Like the Files panel, the list is not a region.
 - **What ahma can call (R-GUI.13)**: `project::tools` sends ahma's own tools and each configured
   external MCP server as its own region, from what the session already holds (it reads no file
   and asks no server). `dto::ToolGroup` has no field for an address or a command line:
@@ -117,6 +124,14 @@ What follows is how this crate meets them.
   worker's text into `WireFolder` or `WireDocument` (`dto.rs`); Markdown is parsed on the
   blocking pool. Errors: `bad_request` (400), `not_shown` (422, the worker's sentence),
   `bad_answer` (502), `busy` (503). The page's Files panel is what calls them (R-GUI.15).
+- `POST /api/files/find`: the workspace's files whose path has what was typed, for the tab
+  that asked (R-GUI.14). The body is `{"query": text}`, at most 200 characters, and names no
+  place: the whole workspace is searched. It goes to the session as the two routes above do
+  (`WebInput::Files`, with `Want::Search` and no names), and the handler turns the worker's
+  listing into `WireFound` (`dto.rs`): each file's path, what naming it in a message writes
+  (`ahma_tui::mention::written`, the terminal's own rule) and its size. A file whose path
+  would have to be cleaned to be shown is left out. The errors are the same four. The page's
+  `@` list is what calls it (R-GUI.17).
 - **A request's body is parsed in one place** (`server::parse_body`). A body is at most 64 KiB:
   the router refuses a longer one before a handler runs, and the function checks the length
   again. It is parsed into the route's own type, which refuses a field it does not name
@@ -143,7 +158,8 @@ attached too (root SPEC R-HUB.6).
   the SSE parser, the reducer, the formatters, the intent an answer sends (`answer.ts`), and
   the rules of the `/` menu and of a dialog's keys (`slash.ts`, `dialog.ts`), the Tools
   panel's filter (`tools.ts`), and the Files panel's steps, its late answers and the requests
-  it sends (`files.ts`, `api.ts` against a stubbed `fetch`).
+  it sends (`files.ts`, `api.ts` against a stubbed `fetch`), and the `@` list's rules and
+  the answer it takes (`mention.ts`).
   The DOM layer has no automated test; no browser driver is a dependency (Out of Scope).
 - **Speed**: the server sends only changed regions; the page updates only regions whose
   revision advanced, batched per animation frame.

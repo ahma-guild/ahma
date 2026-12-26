@@ -235,7 +235,8 @@ conversation shows exactly what the model was given.
 - A file whose name holds a control character is not listed. Type its path by
   hand.
 
-`@` is in the terminal only for now.
+`ahma web` and `ahma desktop` have the same list in the page's message box
+([naming a file with `@`](web.md#naming-a-file-with-)).
 
 ## Setup
 

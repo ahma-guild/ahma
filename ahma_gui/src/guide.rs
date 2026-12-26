@@ -20,9 +20,17 @@ pub const HELP: &[(&str, &str)] = &[
         "/",
         "Lists every command. The ones that do not run here say why.",
     ),
+    (
+        "@",
+        "Lists this workspace's files as you type a name. Enter puts the highlighted file's \
+         path in the message.",
+    ),
     ("Enter", "Sends the message. Shift+Enter starts a new line."),
     ("Stop", "Ends the reply in progress."),
-    ("Esc", "Closes this dialog, or the command list."),
+    (
+        "Esc",
+        "Closes this dialog, the command list or the file list.",
+    ),
 ];
 
 /// What the help says after the commands that run here.
@@ -65,8 +73,10 @@ pub const TOUR: &[Topic] = &[
         title: "Chat",
         summary: "Type in the message box and press Enter. The line under the conversation says \
                   what the model is doing.",
-        detail: "Stop ends a reply. /compact shrinks a long conversation, /resume brings back the \
-                 saved one, and /clear empties it.",
+        detail: "Stop ends a reply. Type @ where a word starts to list this workspace's files; \
+                 choosing one puts its path in your message, and the model reads the file itself. \
+                 /compact shrinks a long conversation, /resume brings back the saved one, and \
+                 /clear empties it.",
     },
     Topic {
         title: "Models",
@@ -118,6 +128,24 @@ mod tests {
             files.detail.contains("not to the model"),
             "{}",
             files.detail
+        );
+    }
+
+    /// The message box's `@` lists the workspace's files (SPEC R-GUI.17). The
+    /// help names the key, and the tour says that a path is what goes in the
+    /// message and that the model does the reading.
+    #[test]
+    fn the_help_and_the_tour_say_what_at_does() {
+        let at = HELP.iter().find(|(key, _)| *key == "@");
+        let (_, at) = at.expect("the help has a row for @");
+        assert!(at.contains("files") && at.contains("path"), "{at}");
+        let chat = TOUR.iter().find(|t| t.title == "Chat");
+        let chat = chat.expect("the tour has a Chat topic");
+        assert!(chat.detail.contains("Type @"), "{}", chat.detail);
+        assert!(
+            chat.detail.contains("reads the file itself"),
+            "{}",
+            chat.detail
         );
     }
 

@@ -83,6 +83,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../web/dist/md.js").as_bytes(),
     },
     Asset {
+        path: "/dist/mention.js",
+        content_type: JS,
+        body: include_str!("../web/dist/mention.js").as_bytes(),
+    },
+    Asset {
         path: "/dist/slash.js",
         content_type: JS,
         body: include_str!("../web/dist/slash.js").as_bytes(),

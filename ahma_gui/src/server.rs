@@ -17,12 +17,14 @@
 //!         POST /api/report                           what the tab shows
 //!         POST /api/files/list                       a folder of the workspace
 //!         POST /api/files/read                       a document of the workspace
+//!         POST /api/files/find                       files of the workspace, by name
 //! ```
 
 use crate::assets;
 use crate::auth::{Auth, PairError, TabId};
 use crate::dto::{
-    PROTOCOL, WireDocument, WireFileEntry, WireFilesRequest, WireFolder, WireIntent, WireReport,
+    PROTOCOL, WireDocument, WireFileEntry, WireFilesFind, WireFilesRequest, WireFolder, WireFound,
+    WireFoundFile, WireIntent, WireReport,
 };
 use crate::frontend::{IntentError, Published, WebInput};
 use crate::{guard, headers, project};
@@ -52,9 +54,13 @@ const MAX_BODY: usize = 64 * 1024;
 /// How long an intent waits to be applied before the page is told the server is
 /// busy.
 const INTENT_WAIT: Duration = Duration::from_secs(5);
-/// How long a folder or a document is waited for: the session's worker reads
-/// it, and may have to be reached first.
+/// How long a folder, a document or a search is waited for: the session's
+/// worker reads it, and may have to be reached first.
 const FILES_WAIT: Duration = Duration::from_secs(30);
+/// The most characters a search for a file may hold. What is searched for is
+/// part of a name as it is typed, and the worker looks for it in every path
+/// it walks.
+const QUERY_MAX_CHARS: usize = 200;
 
 /// What the handlers share.
 pub struct AppCtx {
@@ -96,6 +102,7 @@ pub fn router(ctx: Arc<AppCtx>) -> Router {
         .route("/report", post(report))
         .route("/files/list", post(files_list))
         .route("/files/read", post(files_read))
+        .route("/files/find", post(files_find))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(ctx.clone(), require_session));
     Router::new()
@@ -508,7 +515,8 @@ async fn intent(
 // What a tab is shown of the workspace's files (SPEC R-GUI.14). Nothing is
 // read here: the session's worker reads, and decides what may be read (SPEC
 // R26.7). The answer is this request's alone. No region carries it, so no
-// other tab sees a folder or a document this one opened.
+// other tab sees a folder or a document this one opened, or what it searched
+// for.
 
 /// The worker's text for what the request names, with the names it gave.
 /// The names are checked here, so a path that could leave the workspace is
@@ -526,17 +534,21 @@ async fn ask_files(
     if !named {
         return Err(error(StatusCode::BAD_REQUEST, "bad_request", NOT_NAMED));
     }
+    let text = ask_session(ctx, want, path.clone()).await?;
+    Ok((path, text))
+}
+
+/// Hand one request for files to the session, and wait for its worker's
+/// text. `path` is the names walked down from the workspace, already
+/// checked.
+async fn ask_session(ctx: &AppCtx, want: Want, path: Vec<String>) -> Result<String, Response> {
     let (reply, answer) = oneshot::channel();
-    let asked = WebInput::Files {
-        want,
-        path: path.clone(),
-        reply,
-    };
+    let asked = WebInput::Files { want, path, reply };
     if ctx.inputs.try_send(asked).is_err() {
         return Err(busy());
     }
     match tokio::time::timeout(FILES_WAIT, answer).await {
-        Ok(Ok(Ok(text))) => Ok((path, text)),
+        Ok(Ok(Ok(text))) => Ok(text),
         // The worker's own sentence: it names what is not shown, and why.
         Ok(Ok(Err(why))) => Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -611,6 +623,51 @@ async fn files_read(State(ctx): State<Arc<AppCtx>>, body: Bytes) -> Response {
             "ahma could not write its answer.",
         ),
     }
+}
+
+/// The files of the workspace whose path has what was typed after `@`
+/// (SPEC R-GUI.14). The worker finds them, as it lists a folder: the best 50,
+/// a match in the file's own name first, and whether more matched. A file is
+/// sent with what naming it in a message writes, which is the terminal's own
+/// rule (`ahma_tui::mention::written`), so the two surfaces write the same
+/// text. One whose path cannot be shown as it is, is not sent: what goes in
+/// the message must be what the row showed.
+async fn files_find(State(ctx): State<Arc<AppCtx>>, body: Bytes) -> Response {
+    const NOT_A_SEARCH: &str = "That is not a search for a file of this workspace.";
+    let WireFilesFind { query } = match parse_body(&body, NOT_A_SEARCH) {
+        Ok(find) => find,
+        Err(refusal) => return refusal,
+    };
+    if query.chars().count() > QUERY_MAX_CHARS {
+        return error(StatusCode::BAD_REQUEST, "bad_request", NOT_A_SEARCH);
+    }
+    // No names: the search is of the workspace itself.
+    let text = match ask_session(&ctx, Want::Search(query), Vec::new()).await {
+        Ok(text) => text,
+        Err(refusal) => return refusal,
+    };
+    let Ok(listing) = files::Listing::from_worker(&text) else {
+        return error(
+            StatusCode::BAD_GATEWAY,
+            "bad_answer",
+            "The files found were not understood.",
+        );
+    };
+    json(&WireFound {
+        files: listing
+            .entries
+            .into_iter()
+            .filter(|entry| !entry.is_dir && label(&entry.name) == entry.name)
+            .filter_map(|entry| {
+                Some(WireFoundFile {
+                    written: ahma_tui::mention::written(&entry.name)?,
+                    size: files::human_size(entry.size_bytes),
+                    path: entry.name,
+                })
+            })
+            .collect(),
+        truncated: listing.truncated,
+    })
 }
 
 async fn report(
@@ -896,6 +953,7 @@ mod tests {
             (Method::POST, "/api/report"),
             (Method::POST, "/api/files/list"),
             (Method::POST, "/api/files/read"),
+            (Method::POST, "/api/files/find"),
             (Method::GET, "/api/nonexistent"),
             (Method::POST, "/api/anything/else"),
         ] {
@@ -1162,6 +1220,7 @@ mod tests {
             ),
             ("/api/files/list", format!(r#"{{"path":["{pad}"]}}"#)),
             ("/api/files/read", format!(r#"{{"path":["{pad}"]}}"#)),
+            ("/api/files/find", format!(r#"{{"query":"{pad}"}}"#)),
         ];
         for (path, body) in &bodies {
             let builder = match *path {
@@ -1463,6 +1522,7 @@ mod tests {
         for (route, body) in [
             ("/api/files/list", r#"{"path":["target"]}"#),
             ("/api/files/read", r#"{"path":["big.md"]}"#),
+            ("/api/files/find", r#"{"query":"big"}"#),
         ] {
             let request = send(&h.ctx, authed(Method::POST, route, &token), body);
             let why = "/ws/it is not shown\u{202e}";
@@ -1477,14 +1537,15 @@ mod tests {
             );
         }
 
-        let request = send(
-            &h.ctx,
-            authed(Method::POST, "/api/files/list", &token),
-            r#"{"path":[]}"#,
-        );
-        let (r, _) = tokio::join!(request, answer_files(&mut h.inputs, Ok("not a listing")));
-        assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(body_json(r).await["error"]["code"], "bad_answer");
+        for (route, body) in [
+            ("/api/files/list", r#"{"path":[]}"#),
+            ("/api/files/find", r#"{"query":"big"}"#),
+        ] {
+            let request = send(&h.ctx, authed(Method::POST, route, &token), body);
+            let (r, _) = tokio::join!(request, answer_files(&mut h.inputs, Ok("not a listing")));
+            assert_eq!(r.status(), StatusCode::BAD_GATEWAY, "{route}");
+            assert_eq!(body_json(r).await["error"]["code"], "bad_answer");
+        }
     }
 
     /// A path that is not names below the workspace is refused here: the
@@ -1528,35 +1589,150 @@ mod tests {
         assert!(h.inputs.try_recv().is_err(), "nothing was forwarded");
     }
 
+    /// A search is asked of the session as one, of the whole workspace, and
+    /// what the worker found is sent made safe (SPEC R-GUI.14): a file with
+    /// its path, what naming it in a message writes, and its size. A file
+    /// whose path cannot be shown as it is, is left out, and so is anything
+    /// that is not a file.
+    #[tokio::test]
+    async fn the_files_found_are_sent_with_what_naming_one_writes() {
+        use ahma_tui::files::Want;
+        let mut h = harness();
+        let token = paired(&h).await;
+        let found = serde_json::json!({
+            "path": "/ws",
+            "entries": [
+                {"name": "docs/plan.md", "is_dir": false, "size_bytes": 4200},
+                {"name": "my notes/plan b.md", "is_dir": false, "size_bytes": 10},
+                {"name": "src/pla\u{202e}n.rs", "is_dir": false, "size_bytes": 10},
+                {"name": "a\u{200d}plan.md", "is_dir": false, "size_bytes": 10},
+                {"name": "plan\nb.md", "is_dir": false, "size_bytes": 10},
+                {"name": "plans", "is_dir": true, "size_bytes": 0},
+            ],
+            "truncated": true,
+        })
+        .to_string();
+
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/find", &token),
+            r#"{"query":"pla"}"#,
+        );
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(&found)));
+        assert_eq!(asked, (Want::Search("pla".to_string()), vec![]));
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers().get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            body_json(r).await,
+            serde_json::json!({
+                "files": [
+                    {"path": "docs/plan.md", "written": "docs/plan.md", "size": "4.2 kB"},
+                    {
+                        "path": "my notes/plan b.md",
+                        "written": "`my notes/plan b.md`",
+                        "size": "10 B",
+                    },
+                ],
+                "truncated": true,
+            })
+        );
+
+        // Nothing typed yet is a search too: the worker's first files.
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/find", &token),
+            r#"{"query":""}"#,
+        );
+        let empty = r#"{"path":"/ws","entries":[],"truncated":false}"#;
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(empty)));
+        assert_eq!(asked, (Want::Search(String::new()), vec![]));
+        assert_eq!(
+            body_json(r).await,
+            serde_json::json!({"files": [], "truncated": false})
+        );
+    }
+
+    /// A search that is not one never reaches the session: a body of another
+    /// shape, a field the route does not name (a place above all), and text
+    /// too long to be part of a name.
+    #[tokio::test]
+    async fn a_search_that_is_not_one_never_reaches_the_session() {
+        use ahma_tui::files::Want;
+        let mut h = harness();
+        let token = paired(&h).await;
+        let long = serde_json::json!({ "query": "a".repeat(QUERY_MAX_CHARS + 1) }).to_string();
+        for body in [
+            r#"{}"#,
+            r#"{"query":7}"#,
+            r#"{"query":["a"]}"#,
+            r#"{"query":"a","path":[]}"#,
+            r#"{"query":"a","root":"/"}"#,
+            r#"{"path":[]}"#,
+            "not json",
+            long.as_str(),
+        ] {
+            let r = send(
+                &h.ctx,
+                authed(Method::POST, "/api/files/find", &token),
+                body,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body_json(r).await["error"]["code"], "bad_request");
+        }
+        // A folder and a document take no search.
+        for route in ["/api/files/list", "/api/files/read"] {
+            let r = send(
+                &h.ctx,
+                authed(Method::POST, route, &token),
+                r#"{"path":["a.md"],"query":"a"}"#,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{route}");
+        }
+        assert!(h.inputs.try_recv().is_err(), "nothing was forwarded");
+
+        // The limit counts characters, not bytes.
+        let at_limit = "\u{e9}".repeat(QUERY_MAX_CHARS);
+        let body = serde_json::json!({ "query": &at_limit }).to_string();
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/find", &token),
+            &body,
+        );
+        let empty = r#"{"path":"/ws","entries":[],"truncated":false}"#;
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(empty)));
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(asked.0, Want::Search(at_limit));
+    }
+
     /// A session that is busy, or gone before it answered, is said to be
     /// busy; the request does not hang.
     #[tokio::test]
     async fn a_files_request_a_session_does_not_answer_is_a_busy() {
         let mut h = harness_with(1);
         let token = paired(&h).await;
+        let routes = [
+            ("/api/files/list", r#"{"path":[]}"#),
+            ("/api/files/read", r#"{"path":["a.md"]}"#),
+            ("/api/files/find", r#"{"query":"a"}"#),
+        ];
         // Taken, and dropped unanswered.
-        let request = send(
-            &h.ctx,
-            authed(Method::POST, "/api/files/list", &token),
-            r#"{"path":[]}"#,
-        );
-        let dropped = async { drop(h.inputs.recv().await) };
-        let (r, ()) = tokio::join!(request, dropped);
-        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body_json(r).await["error"]["code"], "busy");
+        for (route, body) in routes {
+            let request = send(&h.ctx, authed(Method::POST, route, &token), body);
+            let dropped = async { drop(h.inputs.recv().await) };
+            let (r, ()) = tokio::join!(request, dropped);
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{route}");
+            assert_eq!(body_json(r).await["error"]["code"], "busy");
+        }
 
         // The queue is full: nothing has taken what is in it.
         h.ctx
             .inputs
             .try_send(WebInput::TabClosed(TabId(9)))
             .unwrap();
-        for route in ["/api/files/list", "/api/files/read"] {
-            let r = send(
-                &h.ctx,
-                authed(Method::POST, route, &token),
-                r#"{"path":["a.md"]}"#,
-            )
-            .await;
+        for (route, body) in routes {
+            let r = send(&h.ctx, authed(Method::POST, route, &token), body).await;
             assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{route}");
         }
     }

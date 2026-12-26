@@ -5,7 +5,8 @@
 // frozen global before this code runs (SPEC R-DESK.2), and nothing pairs.
 
 import { asDocument, asFolder } from "./files.ts";
-import type { ErrorBody, FileDocument, Folder, WireIntent, WireReport } from "./wire.ts";
+import { asFound } from "./mention.ts";
+import type { ErrorBody, FileDocument, Folder, Found, WireIntent, WireReport } from "./wire.ts";
 
 let token: string | null = null;
 let onUnauthorized: () => void = () => {};
@@ -150,6 +151,14 @@ export function listFolder(path: readonly string[]): Promise<Folder> {
 /** One document of the workspace. Rejects with the server's sentence when it is not shown. */
 export function readDocument(path: readonly string[]): Promise<FileDocument> {
   return ask("/api/files/read", { path }, asDocument);
+}
+
+/**
+ * The workspace's files whose path has `query`, best first, at most 50
+ * (SPEC R-GUI.14). The query is what was typed, and names no place.
+ */
+export function findFiles(query: string): Promise<Found> {
+  return ask("/api/files/find", { query }, asFound);
 }
 
 /** Open the event stream; the caller reads `response.body`. */

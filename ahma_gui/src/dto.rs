@@ -587,6 +587,36 @@ pub struct WireFileEntry {
     pub size: Option<String>,
 }
 
+/// What a tab asks to find among the workspace's files (SPEC R-GUI.14): part
+/// of a file's name as it is typed. It names no place: the whole workspace is
+/// searched, and the worker looks for the text in the paths it would list.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WireFilesFind {
+    pub query: String,
+}
+
+/// The files a search found, as the tab that asked for them lists them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireFound {
+    pub files: Vec<WireFoundFile>,
+    /// More files matched than these.
+    pub truncated: bool,
+}
+
+/// One file a search found. A file whose path would have to be cleaned to be
+/// shown is not sent at all, so `path` is shown as it is.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireFoundFile {
+    /// Its path below the workspace, with `/` between its parts.
+    pub path: String,
+    /// What naming the file in a message writes: the path, between backticks
+    /// when it holds white space (`ahma_tui` R24.17.3).
+    pub written: String,
+    /// Its size as a person reads it.
+    pub size: String,
+}
+
 /// One document, as the tab that asked for it shows it: Markdown as the tree
 /// a reply is (SPEC R-GUI.5), any other text cleaned.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

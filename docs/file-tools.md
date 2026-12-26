@@ -94,9 +94,10 @@ do not.
 
 `ahma tui`'s `/files` view uses them ([Browsing files](tui.md#browsing-files)),
 and so does the Files panel of `ahma web` and `ahma desktop`
-([what you see](web.md#what-you-see)). The list that `@` opens in the terminal's
-message box uses `files_list` with `query`
-([Naming a file with `@`](tui.md#naming-a-file-with-)).
+([what you see](web.md#what-you-see)). The list that `@` opens in the message
+box uses `files_list` with `query`, in the terminal
+([Naming a file with `@`](tui.md#naming-a-file-with-)) and on the page
+([Naming a file with `@`](web.md#naming-a-file-with-)).
 
 Both need `path` and `root`, the folder the panel is rooted at, as absolute
 paths. A surface reads through the session's own MCP worker and never by

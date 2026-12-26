@@ -496,7 +496,9 @@ tree. The view must be correct **at startup**, not only for events that happen a
     shown in the list's own line and narrows it; ↑ and ↓ move the highlight and wrap; Enter
     or Tab puts the highlighted file's path in the message; Esc closes the list. These are
     the command navigator's keys, and the list's bottom edge names them (R24.15.4). The
-    box's own line says `@` is there.
+    box's own line says `@` is there. A browser tab and ahma's own window have the same
+    list in the page's message box, by these rules; root R-GUI.17 says what being a page
+    changes.
     - **R24.17.1 — Found by the worker.** The files **must** be asked of the session's MCP
       worker, with `files_list` and a `query`, rooted at the workspace (root R26.7), in the
       session `/run` uses (R25). R24.16.1 applies as it stands: a hidden file, one
