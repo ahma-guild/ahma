@@ -120,6 +120,48 @@ async fn cancel_all(mcp: &InProcessMcp) {
     let _ = call(mcp, "cancel", json!({ "all": true })).await;
 }
 
+/// SPEC R2.7.12: `read_only: true`, sent the way a client sends it, reaches the
+/// queue. The queue honoured the option all along; the tool accepted it and
+/// never passed it on, so a CI watcher asked to be read-only held the workspace
+/// until it ended.
+///
+/// The line is one the classifier takes for a writer (a shell running a file),
+/// so only the option can keep it out of the queue. Where the kernel cannot
+/// enforce the lane, it waits and is told that the option was not honoured.
+#[tokio::test]
+async fn a_command_asked_to_be_read_only_does_not_wait_for_a_writer() -> Result<()> {
+    init_test_logging();
+    let (mcp, temp) = server().await?;
+    let wd = temp.path().join("ws");
+    tokio::fs::write(wd.join("watch.sh"), "echo watched\n").await?;
+
+    let writer = op_id(&run(&mcp, &writer_cmd(3), &wd).await?);
+    let watcher = call(
+        &mcp,
+        "run_terminal_command",
+        json!({
+            "command": "sh ./watch.sh",
+            "working_directory": wd.to_string_lossy(),
+            "read_only": true,
+        }),
+    )
+    .await?;
+    let watcher = result_text(&watcher);
+    if mcp.service.adapter.sandbox().can_enforce_read_only() {
+        assert!(
+            !watcher.contains("NOT started") && watcher.contains("watched"),
+            "a command asked to be read-only must not wait behind {writer}, got: {watcher}"
+        );
+    } else {
+        assert!(
+            watcher.contains("`read_only` was asked for"),
+            "a wait must say the option was not honoured, got: {watcher}"
+        );
+    }
+    cancel_all(&mcp).await;
+    Ok(())
+}
+
 /// R2.7.1 + R2.7.3: the second writer does not start while the first runs, says
 /// so, and then runs after it.
 #[tokio::test]

@@ -414,10 +414,7 @@ impl Adapter {
             if self.sandbox.can_enforce_read_only() {
                 return (Lane::ReadOnly, None);
             }
-            let reason = "`read_only` was asked for, but the kernel cannot hold a command to \
-                          the read-only lane here (Windows, or ahma inside another sandbox), \
-                          so it takes its turn";
-            return (Lane::Exclusive, Some(reason.to_string()));
+            return (Lane::Exclusive, Some(READ_ONLY_NOT_HONOURED.to_string()));
         }
         self.classify_shell_line(line, working_dir)
     }
@@ -1614,16 +1611,22 @@ fn watch_links(
     }));
 }
 
-/// The shell command line of a `run_terminal_command`-style call (`command`
-/// plus `c_flag`), which is what the lane classifier and the mutex groups must
+/// Why a command asked to be read-only takes its turn all the same: the reason
+/// its wait gives, and the note its result carries (SPEC R2.7.12).
+pub(crate) const READ_ONLY_NOT_HONOURED: &str = "`read_only` was asked for, but the kernel cannot \
+     hold a command to the read-only lane here (Windows, or ahma inside another sandbox), so it \
+     takes its turn";
+
 /// Whether `run_terminal_command` was asked to run in the read-only lane
 /// (`read_only: true`, SPEC R2.7.12).
-fn asks_read_only(args: Option<&Map<String, serde_json::Value>>) -> bool {
+pub(crate) fn asks_read_only(args: Option<&Map<String, serde_json::Value>>) -> bool {
     args.and_then(|a| a.get("read_only"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
 }
 
+/// The shell command line of a `run_terminal_command`-style call (`command`
+/// plus `c_flag`), which is what the lane classifier and the mutex groups must
 /// look at — the adapter's own `command` is then only the shell program.
 fn shell_command_line(args: Option<&Map<String, serde_json::Value>>) -> Option<&str> {
     let args = args?;
