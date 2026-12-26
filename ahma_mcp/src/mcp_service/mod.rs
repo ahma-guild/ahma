@@ -737,8 +737,14 @@ impl AhmaMcpService {
         self.task_vault_root().map(|root| root.join("trash"))
     }
 
+    /// What a configured tool's call records in the task vault's audit log
+    /// (`args_summary`): the arguments as the execution audit log records
+    /// them, redacted and cut to `MAX_ARGS_SUMMARY_CHARS`
+    /// (`adapter::audit::args_summary`). Never the raw map: an argument can
+    /// hold a secret, and the vault's `audit.jsonl` is a file a sandboxed
+    /// command can read.
     fn summarize_arguments(arguments: &serde_json::Map<String, serde_json::Value>) -> String {
-        serde_json::to_string(arguments).unwrap_or_else(|_| "{}".to_string())
+        crate::adapter::audit::args_summary(Some(arguments))
     }
 
     async fn append_audit_line(
@@ -3428,6 +3434,44 @@ mod tests {
 
         let args = obj(json!({"a": 1}));
         assert_eq!(AhmaMcpService::summarize_arguments(&args), "{\"a\":1}");
+    }
+
+    /// The task vault's `tool_call` line for a configured tool held the whole
+    /// argument map as given: a secret in any argument, at any length. It is
+    /// redacted and bounded as the execution audit log's is. The values are
+    /// fixtures, in two shapes the redaction rules know.
+    #[tokio::test]
+    async fn a_secret_in_a_tool_argument_does_not_reach_the_vault_audit_file() {
+        let secrets = ["CANARYvalue0123456789", "CANARYvalue9876543210"];
+        let args = obj(json!({
+            "header": format!("Authorization: Bearer {}", secrets[0]),
+            "env": format!("DEPLOY_API_KEY={}", secrets[1]),
+            "notes": "n".repeat(20_000),
+        }));
+
+        let summary = AhmaMcpService::summarize_arguments(&args);
+        assert!(
+            summary.chars().count() <= crate::adapter::audit::MAX_ARGS_SUMMARY_CHARS + 20,
+            "the summary is bounded, got {} characters",
+            summary.chars().count()
+        );
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        AhmaMcpService::append_tool_call_event(&path, "op1", "deploy", &summary)
+            .await
+            .unwrap();
+        let content = tokio::fs::read_to_string(&path).await.unwrap();
+        for (i, secret) in secrets.iter().enumerate() {
+            assert!(
+                !content.contains(secret),
+                "value {i} reached the vault audit line"
+            );
+        }
+        assert!(
+            content.contains("[REDACTED]"),
+            "the line says a value was removed"
+        );
     }
 
     #[test]

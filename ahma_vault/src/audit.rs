@@ -57,7 +57,10 @@ pub enum AuditEventKind {
     ToolCall {
         operation_id: String,
         tool_name: String,
-        /// Human-readable summary of key arguments.  Secrets are redacted.
+        /// Summary of the arguments. Its writer redacts and bounds it:
+        /// `ahma_mcp`, which writes a vault's log, passes each value through
+        /// the redaction and the length limits of its execution audit log.
+        /// [`AuditWriter::tool_call`] writes the text it is given, unchanged.
         args_summary: String,
     },
 

@@ -23,6 +23,13 @@ easy one.* User guide: [docs/task-vault.md](../docs/task-vault.md).
   `trash/` instead of deleting them; `trash::TrashManager` stages, lists and purges.
 - `audit::AuditEvent` is the append-only JSONL wire format. The execution audit log
   (R-HANDOFF.10) uses the same format field for field.
+- A `tool_call` line never holds a command or an argument as it was given. `ahma_mcp`, which
+  writes the log, passes each string of `args_summary` through the redaction and the length
+  limits of the execution audit log (root SPEC R-HANDOFF.10) before the line is written: the
+  command, the working directory and the session id of a `run_terminal_command` call, and
+  the whole argument map of any other tool. A `run_terminal_command` summary is still a JSON
+  object afterwards. `audit.jsonl` is inside the sandbox scope, so a command the vault runs
+  can read it. `audit::AuditWriter::tool_call` writes the summary it is given, unchanged.
 
 ## 3. Non-Functional Requirements
 

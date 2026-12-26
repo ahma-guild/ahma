@@ -195,15 +195,37 @@ impl LinkTarget {
     /// port and path, and only the length of the query and fragment, which
     /// is where tokens live.
     pub fn audit_form(&self) -> String {
-        let mut base = self.url.clone();
-        let query = base.query().map_or(0, str::len);
-        let fragment = base.fragment().map_or(0, str::len);
-        base.set_query(None);
-        base.set_fragment(None);
-        match (query, fragment) {
-            (0, 0) => base.to_string(),
-            _ => format!("{base} (query {query} bytes, fragment {fragment} bytes)"),
-        }
+        audit_form_of(&self.url)
+    }
+}
+
+/// What an audit file keeps of a web address, a link a command opened (SPEC
+/// R-LINK.9) or one `fetch_webpage` asked for (SPEC R-WEB.9.1): scheme,
+/// host, port and path. The query and the fragment are where tokens live,
+/// so only their lengths are kept. A user name and password are dropped, and
+/// the text says `credentials removed`. A [`LinkTarget`] never has them
+/// ([`LinkTarget::parse`] refuses one); a fetched address can.
+pub fn audit_form_of(url: &url::Url) -> String {
+    let mut base = url.clone();
+    let query = base.query().map_or(0, str::len);
+    let fragment = base.fragment().map_or(0, str::len);
+    let credentials = !base.username().is_empty() || base.password().is_some();
+    base.set_query(None);
+    base.set_fragment(None);
+    // Both fail only for an address with no host, which has neither.
+    let _ = base.set_username("");
+    let _ = base.set_password(None);
+    let mut left_out = Vec::new();
+    if query > 0 || fragment > 0 {
+        left_out.push(format!("query {query} bytes, fragment {fragment} bytes"));
+    }
+    if credentials {
+        left_out.push("credentials removed".to_string());
+    }
+    if left_out.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} ({})", left_out.join(", "))
     }
 }
 
@@ -1879,6 +1901,32 @@ mod tests {
             "https://github.com/login/device (query 11 bytes, fragment 4 bytes)"
         );
         assert_eq!(t("https://docs.rs/url").audit_form(), "https://docs.rs/url");
+    }
+
+    /// `fetch_webpage` takes an address with a user name and password, which
+    /// a link target never has. The audit form drops both and says so. The
+    /// values are fixtures.
+    #[test]
+    fn the_audit_form_of_an_address_keeps_no_credentials() {
+        let secrets = ["CANARYuser01234", "CANARYpass56789", "CANARYquery0123"];
+        let url = url::Url::parse(&format!(
+            "https://{}:{}@example.com:8443/a/b?sig={}#top",
+            secrets[0], secrets[1], secrets[2]
+        ))
+        .unwrap();
+        let form = audit_form_of(&url);
+        for (i, secret) in secrets.iter().enumerate() {
+            assert!(!form.contains(secret), "value {i} is in the audit form");
+        }
+        assert_eq!(
+            form,
+            "https://example.com:8443/a/b (query 19 bytes, fragment 3 bytes, credentials removed)"
+        );
+        let plain = url::Url::parse("http://user@example.com/").unwrap();
+        assert_eq!(
+            audit_form_of(&plain),
+            "http://example.com/ (credentials removed)"
+        );
     }
 
     #[test]

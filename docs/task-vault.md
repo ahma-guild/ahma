@@ -52,6 +52,16 @@ In vault mode, `audit.jsonl` receives one JSON line per event — `tool_call` an
 {"timestamp":"…","type":"file_staged","original_path":"…","trash_path":"…"}
 ```
 
+`args_summary` holds the call's arguments, redacted and cut to a length the way the
+[execution audit log](execution-audit-log.md#redaction) does it. For `run_terminal_command`
+it is a JSON object with the command (at most 2,048 characters), the working directory
+(1,024) and, for a session or terminal call, `session_id` and `pty`. For any other tool it is
+the argument map, cut to 1,024 characters, so a long one is not complete JSON. A value that
+matches a secret rule is written as `[REDACTED]`. The line does not hold a command or an
+argument as it was given. The rules are patterns: a secret in a shape no rule knows is
+written as given, and `audit.jsonl` is inside the sandbox scope, so a command the vault runs
+can read it.
+
 The same schema (`ahma_vault::audit::AuditEvent`) is the wire format of the
 [execution audit log](execution-audit-log.md), which records every tool call under the
 project log directory whether or not a vault is in use.

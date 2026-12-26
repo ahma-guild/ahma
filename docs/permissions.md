@@ -326,6 +326,16 @@ on_redirect_to_new_domain = "prompt"   # or "policy" (default), "block"
 > The default is now `"policy"`, so nothing changes unless your settings file
 > sets the key — but a file that explicitly says `"block"` now really blocks.
 
+Every `fetch_webpage` request, allowed or refused, is one line in `web_egress.jsonl` in the
+project log directory, next to the [execution audit log](execution-audit-log.md); so is a
+redirect to another host that `"prompt"` asks about. A line holds the time, the tool, the
+host, the decision, the pattern that matched, and the address's scheme, host, port and path.
+It does not hold the query, the fragment, or a user name and password, which is where signed
+links and tokens are: the line gives the lengths of the query and the fragment, and says
+`credentials removed` when the address had a user name or password. An address ahma refuses
+because it is not `http` or `https`, or does not parse, is written as its length only (SPEC
+R-WEB.9.1). ahma does not rotate or delete this file.
+
 ## Git authentication (SSH and HTTPS)
 
 `git push` over SSH goes through ahma's [SSH key broker](ssh-agent-broker.md): it signs for a server once you allow that key for it (`ssh-sign` grants: the Claude Code dialog for a session, `ahma permissions grant ssh-sign` for good). An unencrypted ed25519 key in `~/.ssh` needs nothing else. MCP commands use it too; a refused one says so in an alert, and you grant with `ahma permissions grant ssh-sign`.

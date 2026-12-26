@@ -506,6 +506,81 @@ async fn fetch_webpage_never_allow_blocks() {
     assert!(allowed.is_ok(), "unlisted domain must pass in allow mode");
 }
 
+/// `fetch_webpage` wrote the whole address of every request to
+/// `web_egress.jsonl`: the query of a signed link, a fragment, a user name and
+/// password. For an address it refused as malformed it wrote the text twice,
+/// the second time as the record's `domain`. A line keeps where the request
+/// went (SPEC R-WEB.9.1). The values are fixtures.
+#[tokio::test]
+async fn fetch_webpage_keeps_what_an_address_carries_out_of_the_web_audit_file() {
+    // Isolate the settings and the log directory.
+    // SAFETY: nextest runs each test in its own process.
+    let home = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    unsafe {
+        std::env::set_var("AHMA_TEST_HOME", home.path());
+        std::env::set_var("AHMA_TEST_LOG_DIR", logs.path());
+    }
+
+    let svc = make_service_with(
+        Arc::new(MockFileOpsProvider::default()),
+        Arc::new(MockWebPageFetcher::default()),
+    )
+    .await;
+    let secrets = [
+        "CANARYuser01234",
+        "CANARYpass56789",
+        "CANARYquery0123",
+        "CANARYfrag45678",
+        "CANARYvalue0123456789",
+    ];
+    let signed = format!(
+        "https://{}:{}@files.example.com/report/q4.pdf?X-Signature={}#{}",
+        secrets[0], secrets[1], secrets[2], secrets[3]
+    );
+    let malformed = format!("files.example.com/x?token={}", secrets[4]);
+    let fetched = svc
+        .handle_fetch_webpage(make_args(&[("url", json!(signed.as_str()))]))
+        .await;
+    let refused = svc
+        .handle_fetch_webpage(make_args(&[("url", json!(malformed.as_str()))]))
+        .await;
+    let written = std::fs::read_to_string(logs.path().join("web_egress.jsonl"));
+
+    unsafe {
+        std::env::remove_var("AHMA_TEST_HOME");
+        std::env::remove_var("AHMA_TEST_LOG_DIR");
+    }
+
+    assert!(fetched.is_ok(), "an address the policy allows is fetched");
+    assert!(refused.is_err(), "an address with no scheme is refused");
+    let written = written.expect("each request is one line in web_egress.jsonl");
+    for (i, secret) in secrets.iter().enumerate() {
+        assert!(
+            !written.contains(secret),
+            "value {i} reached the web audit file"
+        );
+    }
+    let lines: Vec<Value> = written
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a line is JSON"))
+        .collect();
+    assert_eq!(lines.len(), 2, "one line for each request");
+    assert_eq!(
+        lines[0]["url"],
+        "https://files.example.com/report/q4.pdf (query 27 bytes, fragment 15 bytes, \
+         credentials removed)"
+    );
+    assert_eq!(lines[0]["domain"], "files.example.com");
+    assert_eq!(lines[0]["decision"], "allow");
+    assert_eq!(
+        lines[1]["url"],
+        format!("(not an http or https address, {} bytes)", malformed.len())
+    );
+    assert_eq!(lines[1]["domain"], "");
+    assert_eq!(lines[1]["decision"], "deny");
+}
+
 #[tokio::test]
 async fn fetch_webpage_with_optional_query() {
     let svc = make_service_with(
