@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApiError, adoptToken, desktopToken, forgetToken, listFolder, readDocument, setOnUnauthorized } from "../src/api.ts";
+import { ApiError, adoptToken, desktopToken, findFiles, forgetToken, listFolder, readDocument, setOnUnauthorized } from "../src/api.ts";
 
 // `ahma desktop`'s window hands the page its token on a frozen global; a page
 // in an ordinary browser has none and pairs with a code.
@@ -64,6 +64,44 @@ test("a folder and a document are asked for by names, and a wrong answer is not 
   } finally {
     globalThis.fetch = real;
     setOnUnauthorized(() => {});
+    forgetToken();
+  }
+});
+
+// The `@` list's request (SPEC R-GUI.14): what was typed, and no place.
+test("files are searched for by what was typed, and a wrong answer is not taken", async () => {
+  const real = globalThis.fetch;
+  const calls: { url: string; init: RequestInit }[] = [];
+  let reply: () => Response = () => new Response("{}");
+  globalThis.fetch = ((url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return Promise.resolve(reply());
+  }) as typeof fetch;
+  adoptToken("1.abc");
+  try {
+    const answer = { files: [{ path: "docs/plan b.md", written: "`docs/plan b.md`", size: "2 B" }], truncated: true };
+    reply = () => Response.json(answer);
+    assert.deepEqual(await findFiles("pla"), answer);
+    const sent = calls[0];
+    assert.equal(sent?.url, "/api/files/find");
+    assert.equal(sent?.init.method, "POST");
+    assert.equal(sent?.init.body, '{"query":"pla"}');
+    assert.equal((sent?.init.headers as Record<string, string>)["Authorization"], "Bearer 1.abc");
+
+    // Nothing typed yet is a search too.
+    reply = () => Response.json({ files: [], truncated: false });
+    assert.deepEqual(await findFiles(""), { files: [], truncated: false });
+    assert.equal(calls[1]?.init.body, '{"query":""}');
+
+    // A 200 that is a folder, not files found.
+    reply = () => Response.json({ entries: [], truncated: false });
+    await assert.rejects(findFiles("pla"), (err) => err instanceof ApiError && err.code === "bad_response");
+
+    // What the worker will not find comes with its own sentence.
+    reply = () => Response.json({ error: { code: "not_shown", message: "This session cannot reach its worker, so nothing can be read." } }, { status: 422 });
+    await assert.rejects(findFiles("pla"), (err) => err instanceof ApiError && err.status === 422 && err.message === "This session cannot reach its worker, so nothing can be read.");
+  } finally {
+    globalThis.fetch = real;
     forgetToken();
   }
 });

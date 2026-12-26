@@ -45,9 +45,10 @@ pub enum WebInput {
         tab: TabId,
         report: WireReport,
     },
-    /// A tab asks to see a folder or a document of the workspace (SPEC
-    /// R-GUI.14). The session's worker reads it; its text, or its words for
-    /// why not, are the handler's to answer that one request with.
+    /// A tab asks to see a folder or a document of the workspace, or for its
+    /// files by name (SPEC R-GUI.14). The session's worker reads it; its
+    /// text, or its words for why not, are the handler's to answer that one
+    /// request with.
     Files {
         want: ahma_tui::files::Want,
         /// The names walked down from the workspace.
@@ -530,7 +531,8 @@ mod tests {
             answer.await.unwrap()
         }
 
-        /// What a tab's request for a folder or a document is answered with.
+        /// What a tab's request for a folder, a document or a search is
+        /// answered with.
         async fn files(
             &self,
             want: ahma_tui::files::Want,
@@ -632,6 +634,10 @@ mod tests {
             assert!(said.contains("cannot reach its worker"), "{said}");
             let said = d.files(Want::Folder, &[".."]).await.unwrap_err();
             assert!(said.contains("not inside this workspace"), "{said}");
+            // A search by name is the worker's too: the file on disk whose
+            // name has this is not found by reading the disk here.
+            let said = d.files(Want::Search("on".into()), &[]).await.unwrap_err();
+            assert!(said.contains("cannot reach its worker"), "{said}");
         })
         .await;
         assert!(

@@ -45,6 +45,22 @@ export interface FileEntry {
   size: string | null;
 }
 
+/** The files a search found, as `POST /api/files/find` answers (SPEC R-GUI.14). */
+export interface Found {
+  files: FoundFile[];
+  /** More files matched than these. */
+  truncated: boolean;
+}
+
+export interface FoundFile {
+  /** Its path below the workspace, `/` between its parts. One the server would have to clean is not sent, so it is shown as it is. */
+  path: string;
+  /** What naming the file in a message writes: the path, between backticks when it holds white space. */
+  written: string;
+  /** Its size as a person reads it. */
+  size: string;
+}
+
 /** One document, as `POST /api/files/read` answers: Markdown as the tree a reply is. */
 export type FileDocument = { kind: "markdown"; blocks: Block[] } | { kind: "text"; text: string };
 

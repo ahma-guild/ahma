@@ -4,6 +4,7 @@
 // `ahma desktop`'s own window: there the native host puts the token on a
 // frozen global before this code runs (SPEC R-DESK.2), and nothing pairs.
 import { asDocument, asFolder } from "./files.js";
+import { asFound } from "./mention.js";
 let token = null;
 let onUnauthorized = () => { };
 /** A non-2xx answer (or no answer). `code` and `message` are the server's own. */
@@ -142,6 +143,13 @@ export function listFolder(path) {
 /** One document of the workspace. Rejects with the server's sentence when it is not shown. */
 export function readDocument(path) {
     return ask("/api/files/read", { path }, asDocument);
+}
+/**
+ * The workspace's files whose path has `query`, best first, at most 50
+ * (SPEC R-GUI.14). The query is what was typed, and names no place.
+ */
+export function findFiles(query) {
+    return ask("/api/files/find", { query }, asFound);
 }
 /** Open the event stream; the caller reads `response.body`. */
 export function openEvents(signal) {

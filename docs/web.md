@@ -99,7 +99,8 @@ The tab's icon is the ahma head, so the tab is easy to find among others.
   folder lists its first 2000 entries and says when there are more. The files are read by
   ahma's sandboxed worker, not by the page's server ([file tools](file-tools.md#what-ahmas-own-surfaces-read-for-a-person)).
   What you have open is this tab's alone, and a reload starts at the workspace again.
-- **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
+- **Chat**: with ahma, or with one window's model; stop a running reply. Type `@` in the
+  message box to name a file ([below](#naming-a-file-with-)). Above the message box
   the page says who the next message goes to: **To ahma** until you press *Chat with this
   window* in the work list, then that window by the name the list gives it, with *Talk to ahma
   instead* beside it. The page's own work (a tool the chat ran, a `/run`) is in the section
@@ -147,6 +148,34 @@ permission question stays above it, answerable.
 What the work list's buttons do can also be typed: `/projects [all|here]` is the project filter,
 `/cancel <op_id>` is a running command's Cancel, and `/access <op_id>` is **Ask again** on a
 command that was denied access.
+
+### Naming a file with `@`
+
+Type `@` in the message box where a word starts (at the start of a line, or after a space) and
+a list of this workspace's files opens above the box. What you type next narrows it: any part
+of the path will do, in any case. The list names its keys on its bottom edge.
+
+| Key | What it does |
+|-----|--------------|
+| `↑` / `↓` | Move the highlight |
+| `Enter` or `Tab`, or a click on a row | Put that file's path in the message |
+| `Esc` | Close the list |
+
+It is the terminal's list ([Naming a file with `@`](tui.md#naming-a-file-with-)), with the same
+rules. What goes in the message is the file's path below the workspace, as text, with `/`
+between its parts, and between backticks when it has a space in it. Nothing is read and nothing
+is attached: the model reads the file with its own tools when it needs it. An `@` after another
+character (`bob@example.com`) is just a character, and pasted text never opens the list. The
+files are found by ahma's sandboxed worker, not by the page's server, so hidden files, what
+`.gitignore` leaves out and what team policy forbids are never listed; at most 50 files are
+listed, a match in the file's own name first, and the list says when more matched. While a
+search is on its way and nothing is listed yet, `Enter` waits; when nothing matches, `Enter`
+sends the message as you typed it. A file whose name holds a control character or an invisible
+one is not listed: type its path by hand.
+
+On the page what you type stays in the message box. So the list also closes, and leaves your
+text as it is, when you type a space, paste, click elsewhere or move the cursor out of the
+name. It does not open again for that `@`: type another one.
 
 ## What it will not do
 

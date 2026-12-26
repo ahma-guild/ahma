@@ -287,6 +287,15 @@ textarea.input { resize: vertical; min-height: 64px; max-height: 240px; field-si
 .slash-usage { font-size: 12px; color: var(--text-2); justify-self: end; }
 .slash-refused > .slash-title, .slash-refused > .slash-usage { color: var(--text-3); font-weight: 400; }
 .cmd-button { flex: 0 0 auto; }
+/* The `@` file list opens where the `/` menu does. Its rows scroll inside it;
+   what it says and its keys stay on its bottom edge. */
+.mention-menu { display: flex; flex-direction: column; overflow-y: hidden; }
+.mention-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.mention-list > .slash-item { grid-template-columns: minmax(0, 1fr) max-content; }
+.mention-path { font-size: 13px; unicode-bidi: isolate; }
+.mention-size { font-size: 12px; white-space: nowrap; }
+.mention-note { flex: 0 0 auto; padding: 6px 10px; font-size: 13px; color: var(--text-2); }
+.mention-keys { flex: 0 0 auto; margin-top: 4px; padding: 6px 10px 2px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-3); }
 
 /* A dialog a command opened. Under the top bar (z-index 10), so a permission
    question pinned there stays readable and answerable while one is open. */

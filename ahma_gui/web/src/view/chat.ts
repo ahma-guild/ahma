@@ -4,14 +4,21 @@
 // included, each with why: the list is the server's, and choosing from it only
 // puts text in the box. The Commands button opens the same list for someone who
 // would rather choose than type; there, choosing a complete command sends it.
+// Typing `@` where a word starts lists the workspace's files above the box
+// (SPEC R-GUI.17), and choosing one puts its path in the message. The rules
+// are `mention.ts`'s; this wires the box's events to them and draws the list.
 
 import { send } from "../act.ts";
+import { ApiError, findFiles } from "../api.ts";
 import { el, reconcile, setHidden, setText } from "../dom.ts";
+import type { Result } from "../files.ts";
 import { chatTargetName } from "../format.ts";
 import type { Keyed, Mounted } from "../dom.ts";
 import { renderBlocks } from "../md.ts";
+import { answer as mentionAnswer, note as mentionNote, onKey as mentionKey, open as openMention, opens, pasted, queryAt, replacement, rows as mentionRows, typed as mentionTyped } from "../mention.ts";
+import type { Picker, Search } from "../mention.ts";
 import { NO_ROW, browse, browseChoice, browseKey, firstRunnable, headingAt, matches, onKey, pick } from "../slash.ts";
-import type { Chat, Command, Commands, Entry } from "../wire.ts";
+import type { Chat, Command, Commands, Entry, Found, FoundFile } from "../wire.ts";
 
 const BOTTOM_SLACK_PX = 24;
 
@@ -153,6 +160,29 @@ function groups(list: readonly Command[], active: number): HTMLElement[] {
   return out;
 }
 
+const MENTION_ID = "mention-menu";
+const MENTION_KEYS_ID = "mention-keys";
+const fileId = (i: number): string => `${MENTION_ID}-${i}`;
+
+/** A file found: its path as the server sent it, and its size. */
+function fileRow(file: FoundFile, i: number, active: boolean): HTMLElement {
+  return el(
+    "div",
+    { class: "slash-item", role: "option", id: fileId(i), "aria-selected": active, "data-index": i },
+    el("span", { class: "mention-path mono" }, file.path),
+    el("span", { class: "mention-size quiet" }, file.size),
+  );
+}
+
+/** The files found for what is typed, or the server's words for why not. */
+async function found(query: string): Promise<Result<Found>> {
+  try {
+    return { ok: true, value: await findFiles(query) };
+  } catch (err) {
+    return { ok: false, why: err instanceof ApiError ? err.message : "Something went wrong finding files." };
+  }
+}
+
 export function mount(root: HTMLElement): ChatView {
   // Who the next message goes to, beside where it is typed, and the way back.
   const toName = el("span", { class: "chat-to-name" });
@@ -166,9 +196,9 @@ export function mount(root: HTMLElement): ChatView {
   const input = el("textarea", {
     class: "input chat-input",
     rows: 2,
-    placeholder: "Message, or / for commands — Enter sends, Shift+Enter for a new line",
+    placeholder: "Message, / for commands, @ for a file. Enter sends, Shift+Enter for a new line",
     "aria-label": "Message",
-    "aria-controls": MENU_ID,
+    "aria-controls": `${MENU_ID} ${MENTION_ID}`,
     "aria-expanded": false,
     "aria-autocomplete": "list",
   });
@@ -180,6 +210,13 @@ export function mount(root: HTMLElement): ChatView {
   );
   const menu = el("div", { class: "slash-menu", role: "listbox", id: MENU_ID, "aria-label": "Commands" });
   menu.hidden = true;
+  // The `@` file list: its rows, what it says in place of them or under them,
+  // and its keys on its bottom edge, as the terminal's list names them.
+  const fileList = el("div", { class: "mention-list", role: "listbox", id: MENTION_ID, "aria-label": "Files", "aria-describedby": MENTION_KEYS_ID });
+  const fileNote = el("div", { class: "mention-note", role: "status" });
+  const fileKeys = el("div", { class: "mention-keys", id: MENTION_KEYS_ID }, "↑↓ choose · Enter or Tab insert · Esc close");
+  const fileMenu = el("div", { class: "slash-menu mention-menu" }, fileList, fileNote, fileKeys);
+  fileMenu.hidden = true;
   const entries = new Map<string, Keyed<Entry>>();
   let stick = true;
   let sending = false;
@@ -194,24 +231,138 @@ export function mount(root: HTMLElement): ChatView {
   let active = 0;
   /** Esc closed the menu for this text; typing opens it again. */
   let dismissedFor: string | null = null;
+  /** The `@` file list, while it is open. */
+  let picker: Picker | null = null;
+  /** The number of the last search made, so no two share one. */
+  let searches = 0;
+
+  /** The box says whether a list is open over it, and which of its rows is highlighted. */
+  function describeBox(): void {
+    const commandsOpen = offered.length > 0;
+    input.setAttribute("aria-expanded", String(commandsOpen || picker !== null));
+    let row: string | null = null;
+    if (commandsOpen) row = active === NO_ROW ? null : optionId(active);
+    else if (picker !== null && mentionRows(picker).length > 0) row = fileId(picker.active);
+    if (row === null) input.removeAttribute("aria-activedescendant");
+    else input.setAttribute("aria-activedescendant", row);
+  }
 
   function drawMenu(): void {
     const open = offered.length > 0;
     setHidden(menu, !open);
-    input.setAttribute("aria-expanded", String(open));
     commandsButton.setAttribute("aria-expanded", String(open && browsing));
+    describeBox();
     if (!open) {
       menu.replaceChildren();
-      input.removeAttribute("aria-activedescendant");
       return;
     }
     menu.replaceChildren(...(grouped ? groups(offered, active) : offered.map((item, i) => option(item, i, i === active, false))));
-    if (active === NO_ROW) {
-      input.removeAttribute("aria-activedescendant");
+    if (active !== NO_ROW) menu.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function drawMention(): void {
+    const p = picker;
+    setHidden(fileMenu, p === null);
+    describeBox();
+    if (p === null) {
+      fileList.replaceChildren();
+      setText(fileNote, "");
       return;
     }
-    input.setAttribute("aria-activedescendant", optionId(active));
-    menu.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+    const list = mentionRows(p);
+    fileList.replaceChildren(...list.map((file, i) => fileRow(file, i, i === p.active)));
+    setHidden(fileList, list.length === 0);
+    const said = mentionNote(p);
+    setText(fileNote, said ?? "");
+    setHidden(fileNote, said === null);
+    fileList.querySelector(`[data-index="${p.active}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Show the list's next state, make its search, and take the answer if it is still the one waited for. */
+  function runMention([next, search]: [Picker, Search | null]): void {
+    const same = next === picker;
+    picker = next;
+    if (!same) drawMention();
+    if (search === null) return;
+    void found(search.query).then((result) => {
+      if (picker === null) return;
+      runMention(mentionAnswer(picker, search.id, result, ++searches));
+    });
+  }
+
+  /** Close the list. What was typed stays in the box, as text. */
+  function closeMention(): void {
+    if (picker === null) return;
+    picker = null;
+    drawMention();
+  }
+
+  /** Where the cursor is, or nowhere while text is selected: a selection is not a name being typed. */
+  function cursor(): number {
+    return input.selectionStart === input.selectionEnd ? input.selectionStart : -1;
+  }
+
+  /** The text or the cursor moved: the list follows what is typed of the name, and closes when the name is over. */
+  function followMention(): void {
+    if (picker === null) return;
+    const query = queryAt(input.value, cursor(), picker.start);
+    if (query === null) closeMention();
+    else runMention(mentionTyped(picker, query, ++searches));
+  }
+
+  /** After an edit of the box: follow the name being typed, or open the list for an `@` just typed. */
+  function mentionOnEdit(event: Event): void {
+    const kind = event instanceof InputEvent ? event.inputType : "";
+    const commandsOpen = offered.length > 0;
+    if (picker !== null) {
+      // Pasted text ends the name, and the `/` list has the box's keys.
+      if (commandsOpen || pasted(kind)) closeMention();
+      else followMention();
+      return;
+    }
+    // Only a typed `@` opens it: one character, put in by a key.
+    const typedAt = event instanceof InputEvent && kind === "insertText" && event.data === "@";
+    const at = cursor();
+    if (typedAt && !commandsOpen && opens(input.value, at)) runMention(openMention(at - 1, ++searches));
+  }
+
+  /** Put the chosen file in the box, in place of `@` and what was typed after it. Nothing is sent. */
+  function chooseFile(file: FoundFile): void {
+    if (picker === null) return;
+    const at = cursor();
+    // The name is over if the cursor has left it: then nothing is replaced.
+    if (queryAt(input.value, at, picker.start) !== null) {
+      const edit = replacement(input.value, picker.start, at, file);
+      input.setRangeText(edit.insert, edit.from, edit.to, "end");
+    }
+    closeMention();
+    refreshMenu();
+  }
+
+  /** A key the open file list takes for itself. False: the box handles it as usual. */
+  function mentionKeydown(event: KeyboardEvent): boolean {
+    if (event.isComposing) return false;
+    // The cursor may have moved since the last key came up.
+    followMention();
+    if (picker === null) return false;
+    const action = mentionKey(event.key, event.shiftKey, picker);
+    switch (action.do) {
+      case "pass":
+        return false;
+      case "move":
+        picker = { ...picker, active: action.active };
+        drawMention();
+        return true;
+      case "dismiss":
+        closeMention();
+        return true;
+      case "choose":
+        chooseFile(action.file);
+        return true;
+      case "hold":
+        // A search is on its way: Enter must not send half a name.
+        return true;
+    }
   }
 
   /** Re-read the box: what it holds decides whether the menu is open and on what. */
@@ -308,12 +459,19 @@ export function mount(root: HTMLElement): ChatView {
     }
   }
 
-  input.addEventListener("input", () => {
+  input.addEventListener("input", (event) => {
     browsing = false; // typing takes over: the list follows what is typed
     refreshMenu();
+    mentionOnEdit(event);
   });
-  input.addEventListener("blur", closeMenu);
+  input.addEventListener("blur", () => {
+    closeMenu();
+    closeMention();
+  });
   input.addEventListener("focus", refreshMenu);
+  // An arrow key or a click may have moved the cursor out of the name.
+  input.addEventListener("keyup", followMention);
+  input.addEventListener("click", followMention);
   // The keys of the menu are read from the box, so the box keeps the focus:
   // mousedown must not take it, and a click from the keyboard gives it back.
   commandsButton.addEventListener("mousedown", (event) => event.preventDefault());
@@ -322,6 +480,7 @@ export function mount(root: HTMLElement): ChatView {
     browsing = !open;
     if (open) dismissedFor = input.value;
     if (document.activeElement !== input) input.focus();
+    closeMention();
     refreshMenu();
   });
   // mousedown, not click: the box must keep focus, or its blur closes the menu first.
@@ -333,6 +492,14 @@ export function mount(root: HTMLElement): ChatView {
     active = i;
     if (!choose(i)) drawMenu();
   });
+  // mousedown here too, so the box keeps the focus and the cursor stays in the name.
+  fileMenu.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-index]") : null;
+    if (row === null || picker === null) return;
+    const file = mentionRows(picker)[Number(row.dataset["index"])];
+    if (file !== undefined) chooseFile(file);
+  });
 
   transcript.addEventListener("scroll", () => {
     stick = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < BOTTOM_SLACK_PX;
@@ -342,6 +509,7 @@ export function mount(root: HTMLElement): ChatView {
   async function submit(): Promise<void> {
     const text = input.value;
     if (text.trim() === "" || sending) return; // never an empty message
+    closeMention(); // the message goes as typed: the name is over
     sending = true;
     try {
       if (await send({ type: "submit", text })) {
@@ -355,7 +523,7 @@ export function mount(root: HTMLElement): ChatView {
   }
   sendButton.addEventListener("click", () => void submit());
   input.addEventListener("keydown", (event) => {
-    if (menuKey(event)) {
+    if (menuKey(event) || mentionKeydown(event)) {
       event.preventDefault();
       return;
     }
@@ -373,7 +541,7 @@ export function mount(root: HTMLElement): ChatView {
       el("div", { class: "transcript-wrap" }, transcript, empty),
       el("div", { class: "chat-bar" }, status, stop),
       to,
-      el("div", { class: "composer-wrap" }, menu, el("div", { class: "composer" }, commandsButton, input, sendButton)),
+      el("div", { class: "composer-wrap" }, menu, fileMenu, el("div", { class: "composer" }, commandsButton, input, sendButton)),
     ),
   );
   const list = el("div", { class: "entries" });
