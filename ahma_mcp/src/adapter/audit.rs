@@ -1000,6 +1000,38 @@ mod tests {
         );
     }
 
+    /// The arguments are serialised to JSON and then redacted, so a secret
+    /// that is an argument of its own sits behind a key in quotes. The rule
+    /// for `key = value` did not match that: `"llm_api_key":"…"` has a quote
+    /// between the key and the colon, and the value was written to the log.
+    #[test]
+    fn args_summary_redacts_an_argument_that_is_itself_a_secret() {
+        let args = json!({
+            "llm_api_key": "CANARYvalue0123456789",
+            "password": "CANARY two words",
+            "nested": { "client_secret": "CANARYnested0123" },
+            "command": "echo hi",
+        });
+        let map = args.as_object().unwrap().clone();
+        let summary = args_summary(Some(&map));
+
+        for (n, secret) in [
+            "CANARYvalue0123456789",
+            "CANARY two",
+            "words",
+            "CANARYnested0123",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(!summary.contains(secret), "value {n} reached the audit log");
+        }
+        for kept in ["llm_api_key", "password", "client_secret", "echo hi"] {
+            assert!(summary.contains(kept), "`{kept}` is kept: {summary}");
+        }
+        assert!(summary.contains("[REDACTED]"), "{summary}");
+    }
+
     #[test]
     fn command_line_redacts_and_flattens() {
         let rendered = command_line(

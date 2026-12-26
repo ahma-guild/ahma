@@ -51,49 +51,114 @@ pub const DEFAULT_RATE_LIMIT_SECONDS: u64 = 60;
 
 const REDACTION_PLACEHOLDER: &str = "[REDACTED]";
 
+/// Names that say the value beside them is a secret, as a regex alternation.
+/// One list for every rule that reads a name (`key = value`, a key in quotes,
+/// a `--flag value`), so a name added here is known to all three.
+const SECRET_NAMES: &str = "password|passwd|passphrase|secret|token|api[_-]?key|apikey|\
+     access[_-]?key|private[_-]?key|secret[_-]?key|credentials?";
+
+/// A value after a name: a quoted string, spaces included, or one word.
+const VALUE: &str = r#"(?:"[^"]*"|'[^']*'|\S+)"#;
+
 fn redaction_rules() -> &'static Vec<(Regex, &'static str)> {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     RULES.get_or_init(|| {
+        let rule = |pattern: &str, replacement: &'static str| {
+            let regex = Regex::new(pattern)
+                .unwrap_or_else(|e| panic!("a redaction rule does not compile: {e}"));
+            (regex, replacement)
+        };
         vec![
-            (
-                Regex::new(r"(?i)\bAuthorization\b\s*:\s*\S+\s+\S+")
-                    .expect("authorization header redaction regex must compile"),
+            // A private key. The audit log flattens a value to one line, so
+            // the whole block is on it; in multi-line output this removes the
+            // BEGIN line only (see the note on `redact_sensitive_text`).
+            rule(
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
+                REDACTION_PLACEHOLDER,
+            ),
+            rule(
+                r"(?i)\bAuthorization\b\s*:\s*\S+\s+\S+",
                 "Authorization: [REDACTED]",
             ),
-            (
-                Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._+/=-]{8,}")
-                    .expect("bearer redaction regex must compile"),
+            rule(
+                r"(?i)\bBearer\s+[A-Za-z0-9._+/=-]{8,}",
                 "Bearer [REDACTED]",
             ),
-            (
-                // Match `key = value` / `key: value` where the key *ends in* a
-                // sensitive word. The optional `[a-z0-9_]*` prefix is what lets
-                // env-var-style names like `ANTHROPIC_API_KEY=` or `MY_SECRET=`
-                // match — a bare `\b(api_key)` never fires there because `_` is a
-                // word character, so there is no boundary before `API` in
-                // `ANTHROPIC_API_KEY`.
-                Regex::new(
-                    r"(?i)\b([a-z0-9_]*(?:password|passwd|secret|token|api[_-]?key|apikey|access[_-]?key))\b\s*[:=]\s*(\S+)",
-                )
-                .expect("key-value secret redaction regex must compile"),
+            // A cookie header, up to the quote that closes it in a command.
+            rule(
+                r#"(?i)\b((?:Set-)?Cookie)\b\s*:\s*[^"'\r\n]*"#,
+                "$1: [REDACTED]",
+            ),
+            // A name in quotes, which is how serialised JSON arguments carry
+            // one: `"llm_api_key":"…"`, and `\"password\":\"…\"` when the JSON
+            // is itself inside a JSON string. The `key = value` rule below
+            // never matched these: a quote sits between the name and the
+            // colon. A quoted value is taken whole, spaces included, and an
+            // escaped quote does not end it, so the rule errs towards taking
+            // too much.
+            rule(
+                &format!(
+                    r#"(?i)(\\?["'])([a-z0-9_.-]*(?:{SECRET_NAMES}|authorization|cookie))\\?["']\s*[:=]\s*(?:\\?["'](?:\\.|[^"'\\])*["']?|[^\s,}}\]]+)"#
+                ),
+                "${1}${2}${1}:[REDACTED]",
+            ),
+            // `key = value` / `key: value` where the key *ends in* a
+            // sensitive word. The optional `[a-z0-9_]*` prefix is what lets
+            // env-var-style names like `ANTHROPIC_API_KEY=` or `MY_SECRET=`
+            // match — a bare `\b(api_key)` never fires there because `_` is a
+            // word character, so there is no boundary before `API` in
+            // `ANTHROPIC_API_KEY`.
+            rule(
+                &format!(r"(?i)\b([a-z0-9_]*(?:{SECRET_NAMES}|_pat))\b\s*[:=]\s*{VALUE}"),
                 "$1=[REDACTED]",
             ),
-            (
-                Regex::new(r"\bAKIA[0-9A-Z]{16}\b").expect("aws key redaction regex must compile"),
+            // An upper-case name ending in `_KEY`, `_PAT` or `_CREDENTIALS`
+            // that is assigned to: what an environment calls a secret
+            // (`STRIPE_KEY=`). Upper case and `=` only, so `cache_key=` and
+            // `primary_key: id` in ordinary output are left alone.
+            rule(
+                &format!(r"\b([A-Z][A-Z0-9_]*_(?:KEY|PAT|CREDENTIALS?))={VALUE}"),
+                "$1=[REDACTED]",
+            ),
+            // `--password value`: a flag named for a secret, and its value as
+            // the next word. A next word that is itself a flag is not a value
+            // (`--no-token --verbose`), and `--password-stdin` and
+            // `--token-file` are not such flags.
+            rule(
+                &format!(
+                    r#"(?i)(^|\s)(--?[a-z0-9-]*(?:{SECRET_NAMES}))\s+(?:"[^"]*"|'[^']*'|[^\s-]\S*)"#
+                ),
+                "${1}${2} [REDACTED]",
+            ),
+            // `-u user:password` (curl, wget). All digits after the colon is
+            // a uid:gid (`docker run -u 1000:1000`), not a password.
+            rule(
+                r#"(^|\s)(-u|--user)(\s+|=)([^\s:@"']+):[^\s"']*[^\s0-9"'][^\s"']*"#,
+                "${1}${2}${3}${4}:[REDACTED]",
+            ),
+            // A password inside a URL: `scheme://user:password@host`. A user
+            // name alone (`ssh://git@host`) is not one.
+            rule(
+                r"([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+):[^\s/]+@",
+                "${1}:[REDACTED]@",
+            ),
+            rule(r"\bAKIA[0-9A-Z]{16}\b", REDACTION_PLACEHOLDER),
+            rule(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", REDACTION_PLACEHOLDER),
+            // `sk-` provider keys. The inner class must include `-` and `_`
+            // so modern segmented keys (`sk-ant-api03-…`, `sk-proj-…`) are
+            // caught — the old `[A-Za-z0-9]` class stopped at the first `-`
+            // and only ever redacted the 3-char `ant`/`proj` fragment.
+            rule(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{15,}", REDACTION_PLACEHOLDER),
+            // A JSON Web Token: two base64url JSON objects and a signature.
+            rule(
+                r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?",
                 REDACTION_PLACEHOLDER,
             ),
-            (
-                Regex::new(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")
-                    .expect("github token redaction regex must compile"),
-                REDACTION_PLACEHOLDER,
-            ),
-            (
-                // `sk-` provider keys. The inner class must include `-` and `_`
-                // so modern segmented keys (`sk-ant-api03-…`, `sk-proj-…`) are
-                // caught — the old `[A-Za-z0-9]` class stopped at the first `-`
-                // and only ever redacted the 3-char `ant`/`proj` fragment.
-                Regex::new(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{15,}")
-                    .expect("api token redaction regex must compile"),
+            // Tokens other services issue with a prefix of their own: Slack,
+            // GitLab, Google, GitHub fine-grained, Stripe, Hugging Face, npm,
+            // Groq.
+            rule(
+                r"\b(?:xox[abeprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35,}|github_pat_[A-Za-z0-9_]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|gsk_[A-Za-z0-9]{20,})",
                 REDACTION_PLACEHOLDER,
             ),
         ]
@@ -138,6 +203,11 @@ pub fn redact_sensitive_line(line: &str) -> String {
 }
 
 /// Redact common secret/token patterns from multi-line output.
+///
+/// Each line is redacted on its own, so a rule sees one line. A value that
+/// spans lines is covered only on the line that names it: of a PEM private
+/// key printed across lines, the `BEGIN` line is removed and the base64 lines
+/// under it are not.
 pub fn redact_sensitive_text(text: &str) -> String {
     text.split('\n')
         .map(redact_line_cow)
@@ -1225,6 +1295,260 @@ mod tests {
         let line = "tokenizer=gpt2 model=large";
         let redacted = redact_sensitive_line(line);
         assert_eq!(redacted, line, "benign identifier must not be redacted");
+    }
+
+    /// A value that no rule should let through, in each shape a command
+    /// line, a tool's JSON arguments or a program's output carries one.
+    /// Fixtures are assembled here so that no line of this file is itself a
+    /// token a secret scanner would stop. A failure names the case, never the
+    /// value: a test's output is a log too.
+    #[test]
+    fn a_secret_is_redacted_in_every_shape_it_arrives_in() {
+        let jwt = [
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "eyJzdWIiOiJDQU5BUllqd3QwMDAwMDAwMCJ9",
+            "CANARYjwtsig0123456789abcdef",
+        ]
+        .join(".");
+        let cases: Vec<(&str, String, Vec<String>)> = vec![
+            // A key in quotes, as serialised JSON arguments have it.
+            (
+                "json key",
+                r#"{"llm_api_key":"CANARYq1value","model":"m"}"#.into(),
+                vec!["CANARYq1value".into()],
+            ),
+            (
+                "json key, value with spaces",
+                r#"{"password": "CANARYq2 two words", "user": "u"}"#.into(),
+                vec!["CANARYq2".into(), "two words".into()],
+            ),
+            (
+                "single-quoted key",
+                "{'token': 'CANARYq3value'}".into(),
+                vec!["CANARYq3value".into()],
+            ),
+            (
+                "json inside a json string",
+                r#"{"command":"curl -d '{\"password\":\"CANARYq4value\"}' https://example.com"}"#
+                    .into(),
+                vec!["CANARYq4value".into()],
+            ),
+            (
+                "json authorization that is not Bearer",
+                r#"{"Authorization":"Basic CANARYq5dXNlcjpw"}"#.into(),
+                vec!["CANARYq5dXNlcjpw".into()],
+            ),
+            (
+                "json key with a number",
+                r#"{"secret": 90210902109021}"#.into(),
+                vec!["90210902109021".into()],
+            ),
+            (
+                "quoted value with spaces",
+                r#"password="CANARYq6 two words" next"#.into(),
+                vec!["CANARYq6".into(), "two words".into()],
+            ),
+            // A flag and its value as two words.
+            (
+                "--password value",
+                "mysql --password CANARYf1value -h db".into(),
+                vec!["CANARYf1value".into()],
+            ),
+            (
+                "--api-key value",
+                "tool --api-key CANARYf2value run".into(),
+                vec!["CANARYf2value".into()],
+            ),
+            (
+                "--token value",
+                "deploy --token CANARYf3value".into(),
+                vec!["CANARYf3value".into()],
+            ),
+            (
+                "-u user:password",
+                "curl -u alice:CANARYf4value https://example.com".into(),
+                vec!["CANARYf4value".into()],
+            ),
+            (
+                "--user user:password",
+                "curl --user alice:CANARYf5value https://example.com".into(),
+                vec!["CANARYf5value".into()],
+            ),
+            // A password inside a URL.
+            (
+                "url userinfo",
+                "git clone https://alice:CANARYu1value@example.com/repo.git".into(),
+                vec!["CANARYu1value".into()],
+            ),
+            (
+                "database url",
+                "DATABASE_URL=postgres://app:CANARYu2value@db.internal:5432/app".into(),
+                vec!["CANARYu2value".into()],
+            ),
+            // Cookies.
+            (
+                "cookie header in a command",
+                r#"curl -H "Cookie: session=CANARYh1value; theme=CANARYh1other" https://example.com"#
+                    .into(),
+                vec!["CANARYh1value".into(), "CANARYh1other".into()],
+            ),
+            (
+                "set-cookie header",
+                "Set-Cookie: sid=CANARYh2value; Path=/; HttpOnly".into(),
+                vec!["CANARYh2value".into()],
+            ),
+            // Tokens known by their own shape.
+            ("jwt", format!("id_token is {jwt} ok"), vec![jwt.clone()]),
+            (
+                "slack token",
+                format!("using {}{} now", "xox", "b-CANARY0123456789-abcdefghij"),
+                vec!["CANARY0123456789-abcdefghij".into()],
+            ),
+            (
+                "gitlab token",
+                format!("using {}{} now", "glp", "at-CANARY0123456789abcdefgh"),
+                vec!["CANARY0123456789abcdefgh".into()],
+            ),
+            (
+                "google api key",
+                format!(
+                    "https://maps.example/api?key={}{}",
+                    "AI", "zaCANARY0123456789abcdefghijklmnopqrstu"
+                ),
+                vec!["CANARY0123456789abcdefghijklmnopqrstu".into()],
+            ),
+            (
+                "github fine-grained token",
+                format!("using {}{} now", "github_", "pat_CANARY0123456789abcdefghij"),
+                vec!["CANARY0123456789abcdefghij".into()],
+            ),
+            (
+                "stripe key",
+                format!("using {}{} now", "sk_", "live_CANARY0123456789abcdef"),
+                vec!["CANARY0123456789abcdef".into()],
+            ),
+            // Names an environment gives a secret that end in none of the
+            // words the first rule knew.
+            (
+                "secret key",
+                "AWS_SECRET_KEY=CANARYk1value".into(),
+                vec!["CANARYk1value".into()],
+            ),
+            (
+                "private key",
+                "SSH_PRIVATE_KEY=CANARYk2value".into(),
+                vec!["CANARYk2value".into()],
+            ),
+            (
+                "personal access token",
+                "GH_PAT=CANARYk3value".into(),
+                vec!["CANARYk3value".into()],
+            ),
+            (
+                "credentials",
+                "DB_CREDENTIALS=CANARYk4value".into(),
+                vec!["CANARYk4value".into()],
+            ),
+            (
+                "passphrase",
+                "GPG_PASSPHRASE=CANARYk5value".into(),
+                vec!["CANARYk5value".into()],
+            ),
+            (
+                "an upper-case name ending in KEY",
+                "STRIPE_KEY=CANARYk6value cargo run".into(),
+                vec!["CANARYk6value".into()],
+            ),
+            // A private key, flattened to one line as the audit log has it.
+            (
+                "pem block on one line",
+                "-----BEGIN OPENSSH PRIVATE KEY----- CANARYp1line CANARYp1more \
+                 -----END OPENSSH PRIVATE KEY----- after"
+                    .into(),
+                vec!["CANARYp1line".into(), "CANARYp1more".into()],
+            ),
+        ];
+        // Every case is tried, so one failure names all that are open.
+        let mut open = Vec::new();
+        for (case, line, secrets) in &cases {
+            let redacted = redact_sensitive_line(line);
+            let left = secrets
+                .iter()
+                .any(|secret| redacted.contains(secret.as_str()));
+            if left || !redacted.contains("[REDACTED]") {
+                open.push(*case);
+            }
+        }
+        assert!(open.is_empty(), "not redacted: {open:?}");
+    }
+
+    /// What is beside a secret stays: the record is still useful, and one
+    /// redaction does not swallow the rest of the line.
+    #[test]
+    fn what_is_beside_a_secret_is_kept() {
+        for (line, kept) in [
+            (
+                r#"{"llm_api_key":"CANARYvalue","model":"m1"}"#,
+                r#""model":"m1""#,
+            ),
+            (
+                r#"{"llm_api_key":"CANARYvalue","model":"m1"}"#,
+                "llm_api_key",
+            ),
+            ("mysql --password CANARYvalue -h db1", "-h db1"),
+            ("mysql --password CANARYvalue -h db1", "--password"),
+            (
+                "git clone https://alice:CANARYvalue@example.com/repo.git",
+                "https://alice:",
+            ),
+            (
+                "git clone https://alice:CANARYvalue@example.com/repo.git",
+                "@example.com/repo.git",
+            ),
+            (
+                r#"curl -H "Cookie: s=CANARYvalue" https://example.com/path"#,
+                "https://example.com/path",
+            ),
+            ("curl -u alice:CANARYvalue https://example.com", "-u alice:"),
+            ("STRIPE_KEY=CANARYvalue cargo run", "cargo run"),
+            (
+                "-----BEGIN RSA PRIVATE KEY----- CANARYvalue -----END RSA PRIVATE KEY----- after",
+                "after",
+            ),
+        ] {
+            let redacted = redact_sensitive_line(line);
+            assert!(!redacted.contains("CANARYvalue"), "{redacted}");
+            assert!(redacted.contains(kept), "`{kept}` is kept: {redacted}");
+        }
+    }
+
+    /// Lines that hold no secret come back as they went in. Each is a shape
+    /// one of the rules could be widened into by mistake.
+    #[test]
+    fn a_line_with_no_secret_is_not_touched() {
+        for line in [
+            "tokenizer=gpt2 model=large",
+            "llm --max-tokens 100 --temperature 0",
+            r#"{"input_tokens": 1500, "output_tokens": 20}"#,
+            r#"{"path":"/work/x","count":3}"#,
+            "git push -u origin main",
+            "docker run -u 1000:1000 image",
+            "sort -u file.txt",
+            "git clone ssh://git@github.com/org/repo.git",
+            "curl https://example.com/path?page=2",
+            "curl http://localhost:8080/a@b",
+            "docker login --password-stdin",
+            "tool --token-file /run/secrets/t",
+            "tool --no-token --verbose",
+            "primary_key: id",
+            "cache_key=abc123",
+            "alice@example.com: permission denied",
+            "Compiling secretary v1.0.0",
+            "-----BEGIN CERTIFICATE-----",
+            "error[E0425]: cannot find value `key` in this scope",
+        ] {
+            assert_eq!(redact_sensitive_line(line), line);
+        }
     }
 
     #[test]

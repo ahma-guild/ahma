@@ -225,6 +225,26 @@ Values are flattened to one line and length-bounded before they are written, so 
 multi-line argument cannot smuggle a secret past a line-oriented rule or break
 the one-line-per-event invariant.
 
+What is recognised: a value beside a name that says it is a secret (`password`,
+`passphrase`, `secret`, `token`, `api_key`, `access_key`, `private_key`,
+`credentials`, and names ending in one), whether it is written `name=value`,
+`name: value`, as a JSON key (`"name":"value"`) or as a flag and its next word
+(`--name value`); `Authorization`, `Bearer` and `Cookie` values; the password in
+`scheme://user:password@host` and `-u user:password`; a private key block; and
+tokens known by their shape (AWS, GitHub, GitLab, Slack, Google, Stripe, Hugging
+Face, npm, Groq, `sk-` provider keys, JSON Web Tokens).
+
+Tool arguments are recorded as JSON, so the JSON key form is the one that matters
+most here. Versions up to 0.24.0 did not recognise it: an argument such as
+`"llm_api_key": "…"` was written to `audit.jsonl` as given. If such a call was
+ever made in a project, treat that key as exposed to anything that could read the
+project's `.ahma/logs`, and rotate it.
+
+What is not recognised: a secret with no name beside it and no known shape, such
+as a bare password passed as a positional argument. Redaction lowers what the log
+holds. It is not a reason to put a secret on a command line: pass it in the
+environment or a file instead.
+
 ## Retention
 
 The audit log is **not** swept by log retention. `cleanup_old_logs` prunes
