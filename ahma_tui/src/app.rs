@@ -5223,10 +5223,14 @@ fn provider_add_command(args: &str, state: &mut crate::state::AppState) {
                     "Note: '{base_url}' does not support num_ctx (not an Ollama endpoint); ignoring it."
                 ),
             ),
+            // The word is not repeated: a key typed one place early lands
+            // here, and a reply is in the conversation.
             Err(_) => {
                 push_assistant_message(
                     state,
-                    format!("Invalid num_ctx '{tok}' (expected a number)."),
+                    "The fourth word must be a number of tokens (num_ctx), or `-` to skip it. \
+                     Nothing was added.\n\
+                     Usage: /provider add <name> <base_url> <model> [num_ctx] [api_key]",
                 );
                 return;
             }
@@ -12032,6 +12036,28 @@ mod tests {
             state.chat.entries().len(),
             2,
             "each answered with its usage or what it needs first"
+        );
+    }
+
+    /// A provider's key is the last word of `/provider add`. Typed one word
+    /// early it is read as the context size, and the reply must not repeat
+    /// it: a reply is in the conversation, which every surface of the session
+    /// shows and an export keeps. The line is refused before anything is
+    /// written, so this never touches `~/.ahma/config.toml`.
+    #[test]
+    fn provider_add_never_repeats_a_word_that_could_be_a_key() {
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::dispatch_nav_command(
+            "/provider add groq https://api.groq.com/openai/v1 llama sk-SENTINEL-0001",
+            &mut state,
+        );
+        let said = last_notice(&state);
+        assert!(said.contains("number of tokens"), "{said}");
+        assert!(said.contains("Nothing was added"), "{said}");
+        let conversation = format!("{:?}", state.chat.entries());
+        assert!(
+            !conversation.contains("SENTINEL"),
+            "the word is nowhere in the conversation: {conversation}"
         );
     }
 
