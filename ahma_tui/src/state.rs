@@ -2121,6 +2121,11 @@ pub struct CommandRule {
     pub head: &'static str,
     /// A first argument that is refused (`/doctor fix`, `/log file`).
     pub refuse_first_arg: &'static [&'static str],
+    /// When not empty, the only first arguments that run (`/mcp refresh`):
+    /// the command alone, and every other form of it, is refused. For a
+    /// command most of whose forms a session may not run, so a form added to
+    /// it later is closed until someone opens it.
+    pub only_first_arg: &'static [&'static str],
 }
 
 /// Why a restricted session does not run a command, in words for the human
@@ -2196,8 +2201,29 @@ impl Capabilities {
         };
         let first_arg = words.next();
         allow.iter().any(|rule| {
-            rule.head == head && first_arg.is_none_or(|arg| !rule.refuse_first_arg.contains(&arg))
+            rule.head == head
+                && match first_arg {
+                    None => rule.only_first_arg.is_empty(),
+                    Some(arg) => {
+                        !rule.refuse_first_arg.contains(&arg)
+                            && (rule.only_first_arg.is_empty()
+                                || rule.only_first_arg.contains(&arg))
+                    }
+                }
         })
+    }
+
+    /// Whether this session has decided the command `head`: it runs some form
+    /// of it, or has words for refusing it. A head it has not decided is not a
+    /// command here at all. It may be the name of an Agent Skill.
+    pub fn decides(&self, head: &str) -> bool {
+        match self.commands {
+            CommandPolicy::All => true,
+            CommandPolicy::Only { allow, refused } => {
+                allow.iter().any(|rule| rule.head == head)
+                    || refused.iter().any(|refusal| refusal.head == head)
+            }
+        }
     }
 
     /// Why `cmd` is not run here, when it is a command this session knows and
@@ -2220,10 +2246,12 @@ impl Capabilities {
             .or_else(|| of_head().find(|r| r.first_args.is_empty()))
     }
 
-    /// Whether a skill runs when typed as `/<name>`. A restricted session runs
-    /// only the heads it names, so there a skill is `/skill <name>`.
+    /// Whether a skill runs when typed as `/<name>`: wherever `/skill <name>`
+    /// runs it (SPEC R-GUI.9). In a restricted session the bare name reaches
+    /// the skill runner and nothing else, and only for a head the session has
+    /// not decided ([`Self::decides`]), so it is never a way to a command.
     pub fn runs_bare_skill_names(&self) -> bool {
-        matches!(self.commands, CommandPolicy::All)
+        self.allows_command("/skill x")
     }
 }
 

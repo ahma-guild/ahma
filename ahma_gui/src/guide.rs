@@ -76,7 +76,7 @@ pub const TOUR: &[Topic] = &[
         title: "Commands",
         summary: "Type / to list every command.",
         detail: "The ones a browser session does not run are listed too, each with why and where \
-                 it is done. /skills lists the Agent Skills you can run with /skill and a name.",
+                 it is done. /skills lists your Agent Skills; type / and a skill's name to run one.",
     },
     Topic {
         title: "When something is off",

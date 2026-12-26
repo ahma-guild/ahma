@@ -70,9 +70,10 @@ The tab's icon is the ahma head, so the tab is easy to find among others.
   lists ahma's own tools and each external MCP server you have configured, with the tools found
   on it; type in its filter to find a tool by name or description. It shows a server's host or
   program name and never its full address or command line, which can hold a key. It is a view
-  of what this session found when it started: adding or removing a server is done in `ahma tui`
-  (`/mcp add`, `/mcp remove`), and the panel shows the change, or a server that was not running
-  then, once `ahma web` is started again.
+  of what this session last found. Type `/mcp refresh` to ask the servers again: a server that
+  was not running when the session started is started and listed. Adding or removing a server
+  is done in `ahma tui` (`/mcp add`, `/mcp remove`), and the panel shows that change once
+  `ahma web` is started again.
   A tool marked *always allowed here* is one ahma no longer asks about in this folder: you
   answered "always allow" for it, or you trusted the folder and the tool stays inside it. One
   marked *not allowed by policy* is forbidden by your team's policy, whatever was saved. Type
@@ -84,7 +85,7 @@ The tab's icon is the ahma head, so the tab is easy to find among others.
   started in: a window working in another folder keeps its own saved answers, and an "always
   allow" you give it is saved for that folder and is not shown here.
   Its last group is your Agent Skills, each shown as the line that runs it (`/skill <name>`)
-  with what it is for. Skills are read when the page's session starts; type `/skills` to read
+  with what it is for. Typing `/<name>` runs it too. Skills are read when the page's session starts; type `/skills` to read
   them again after adding one.
 - **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
   the page says who the next message goes to: **To ahma** until you press *Chat with this
@@ -143,14 +144,20 @@ trusted with less. A browser session cannot:
   A model chosen with `/model` is used in this workspace; `~/.ahma/settings.toml` is not
   changed, so the terminal UI and your editors keep the model you set there.
 
+`/mcp refresh` is the one command here that starts programs outside the sandbox. It starts
+again the stdio MCP servers you have already configured, which are the ones a session starts
+when it begins. It takes no argument, so it cannot name a new program; `/mcp add stdio`, which
+can, stays in the terminal.
+
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
 refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `/chat` and
 `/log` only move the terminal's panes; the page shows the work list, the conversation and the
 log at once, so they answer with where each is, and so does `/mcp list`, whose servers are in
 the Tools panel. A command that only reads something the page does not show yet
 (`/agent list`) is told that, not that it would change something, and a command ahma does not
-know is called unknown. An Agent Skill runs here as `/skill <name>`; typing `/<name>` answers
-with that line.
+know is called unknown. An Agent Skill runs here by its name, as `/<name>` or `/skill <name>`, as in
+the terminal. A command of the same name is still the command: a skill named `setup` does not
+make `/setup` run here.
 
 Decisions made in the browser are recorded in the audit log under the surface `web` (records
 written before the rename say `gui`, and are read as `web`).
