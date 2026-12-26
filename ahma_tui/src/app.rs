@@ -5600,6 +5600,18 @@ fn validate_nav_tool_run(tool: &str, state: &crate::state::AppState) -> Result<(
             "Unknown tool `{tool}`. Use /tools to inspect the current tool list."
         ));
     }
+    // Team policy forbids a call whoever makes it (SPEC R-POLICY.2): the
+    // model's call is refused by this function and the Tools panel's mark is
+    // read with it, so what is marked *not allowed by policy* does not run
+    // from `/run` either. An external server's tool is called from here, with
+    // no worker in between to refuse it.
+    if let ahma_common::policy::Decision::Deny { reason, .. } =
+        ahma_core::agent::standing_tool_decision(tool, std::path::Path::new(&state.workspace), None)
+    {
+        return Err(format!(
+            "`{tool}` is not allowed by policy here ({reason}). Nothing was run."
+        ));
+    }
     Ok(())
 }
 
@@ -9702,6 +9714,55 @@ mod tests {
             context_length,
             Some(ahma_common::config::DEFAULT_OLLAMA_NUM_CTX)
         );
+    }
+
+    /// Team policy forbids a call to a tool whoever makes it (root SPEC
+    /// R-POLICY.2, R-POLICY.3). The model's call was refused and the Tools
+    /// panel marked the tool *not allowed by policy*, while `/run` typed by a
+    /// person sent the same call: to an external server at once, outside
+    /// ahma's sandbox, and for ahma's own tool to a worker whose gate does not
+    /// know the workspace. Nothing is started and the reply says why.
+    #[tokio::test]
+    async fn run_refuses_a_tool_team_policy_forbids() {
+        use ahma_common::policy::{Action, PolicyOverlay, Request, Resource};
+
+        // Names no other test uses: the overlay is the process's.
+        const FORBIDDEN: [&str; 2] = ["policy-test-server::wipe", "policy_test_wipe"];
+        struct ForbidTheseTools;
+        impl PolicyOverlay for ForbidTheseTools {
+            fn forbids(&self, request: &Request<'_>) -> Option<String> {
+                match request.resource {
+                    Resource::Tool(tool)
+                        if request.action == Action::CallTool && FORBIDDEN.contains(&tool) =>
+                    {
+                        Some("team policy `no-wipe`".to_string())
+                    }
+                    _ => None,
+                }
+            }
+        }
+        let _ = ahma_common::policy::install_overlay(std::sync::Arc::new(ForbidTheseTools));
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = folder.path().display().to_string();
+        // A session that could make the call: it has its worker's address.
+        state.mcp_http_base_url = "http://127.0.0.1:9".to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        state.bridge_tx = Some(tx);
+
+        for tool in FORBIDDEN {
+            state.chat.clear();
+            super::dispatch_nav_command(&format!("/run {tool} {{}}"), &mut state);
+            let said = last_notice(&state);
+            assert!(said.contains("not allowed by policy"), "{tool}: {said}");
+            assert!(
+                said.contains("no-wipe"),
+                "{tool}: the reason is given: {said}"
+            );
+        }
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err(), "and no call was started");
     }
 
     #[test]
