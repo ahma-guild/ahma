@@ -61,7 +61,9 @@ pub use preparer::{
 pub use pty_exec::pty_available;
 pub use types::{AsyncExecOptions, ExecutionMode};
 
-use crate::operation_monitor::{Operation, OperationMonitor, OperationStatus, Stream, Terminal};
+use crate::operation_monitor::{
+    Operation, OperationMonitor, OperationStatus, Stream, Terminal, recorded_command,
+};
 use crate::sandbox;
 use crate::sandbox::handoff_watch::{HandoffReport, HandoffWatch, HandoffWatchMode};
 use crate::shell_pool::{ProcessGroupGuard, ShellPoolManager, kill_process_tree};
@@ -509,8 +511,11 @@ impl Adapter {
         title: &str,
     ) -> Option<workspace_queue::Ticket> {
         let key = self.workspace_key_for(working_dir);
+        // `title` is the command as written, which is what the queue
+        // classifies (SPEC R2.7.13). A finished run is recorded without its
+        // secrets (SPEC R-LOG.8), so that is the form its history is asked by.
         let mut holder = workspace_queue::HolderInfo::new(op_id, title)
-            .with_typical_secs(self.monitor.typical_duration_secs(title));
+            .with_typical_secs(self.monitor.typical_duration_secs(&recorded_command(title)));
         let declared = self.workspace_queue.source_readers();
         if !declared.is_empty() {
             holder = holder.with_effect(lane::classify_source_effect(title, declared));
@@ -991,8 +996,9 @@ impl Adapter {
         let safe_wd_str = safe_wd.to_string_lossy().into_owned();
 
         // A whole-line `open <URL>` runs as the link helper (SPEC R-LINK.10):
-        // the operation and the audit keep the line as written, the process
-        // runs the helper's line, and the operation says so in one alert.
+        // the operation and the audit keep the caller's line and not the
+        // helper's, the process runs the helper's line, and the operation
+        // says so in one alert.
         #[cfg(unix)]
         let (run_args, link_note) = match shell_command_line(args.as_ref())
             .and_then(|line| self.link_open_substitute(line))
@@ -1026,10 +1032,16 @@ impl Adapter {
         let timeout = timeout.or_else(|| self.declared_timeout(args.as_ref()));
         let timeout_duration = timeout.map(Duration::from_secs);
 
+        // What the operation records of the call (SPEC R-LOG.8): its
+        // arguments with their secrets removed. The operation is returned by
+        // `status` and `await`, sent to the hub and every surface, and written
+        // to the hub's history file. The process, the audit and the workspace
+        // queue are given the arguments as written.
+        let recorded = args.as_ref().map(recorded_args);
         let mut operation = Operation::new_with_timeout(
             op_id.clone(),
             tool_name.to_string(),
-            format!("{} {:?}", command, args),
+            format!("{} {:?}", command, recorded),
             None,
             timeout_duration,
         );
@@ -1039,10 +1051,10 @@ impl Adapter {
         // up reading `op_41_echo_hello`.
         operation.title = Some(ahma_common::op_identity::title_for(
             tool_name,
-            args.as_ref(),
+            recorded.as_ref(),
         ));
         operation.cwd = Some(safe_wd_str.clone());
-        operation.command = args
+        operation.command = recorded
             .as_ref()
             .and_then(|a| a.get("command"))
             .and_then(|c| c.as_str())
@@ -1056,11 +1068,15 @@ impl Adapter {
         // synchronously, before anything is spawned.
         let (lane, queue_reason) =
             self.resolve_lane_with_reason(run_args.as_ref(), subcommand_config, &safe_wd);
-        let holder_title = operation
-            .command
-            .clone()
-            .or_else(|| operation.title.clone())
-            .unwrap_or_else(|| command.to_string());
+        // The queue is given the command as written: it classifies what the
+        // command does to sources from that, and keeps a title of its own
+        // with the secrets removed (SPEC R2.7.13).
+        let holder_title = args
+            .as_ref()
+            .and_then(|a| a.get("command"))
+            .and_then(|c| c.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| ahma_common::op_identity::title_for(tool_name, args.as_ref()));
         let soft_hold = self.soft_hold_for(args.as_ref(), subcommand_config, lane);
         let admission = self.admit(
             lane,
@@ -1140,7 +1156,7 @@ impl Adapter {
             None,
         );
         // A whole-line `open <URL>` runs as the link helper (SPEC R-LINK.10);
-        // the operation keeps the line as written.
+        // the operation keeps the caller's line, not the helper's.
         #[cfg(unix)]
         let (run_line, link_note) = match self.link_open_substitute(command_str) {
             Some((runs, said)) => (runs, Some(said)),
@@ -1149,20 +1165,23 @@ impl Adapter {
         #[cfg(not(unix))]
         let (run_line, link_note): (String, Option<String>) = (command_str.to_string(), None);
 
+        // What the operation records of the line (SPEC R-LOG.8). The process
+        // runs it, and the queue and the audit are given it, as written.
+        let recorded = recorded_command(command_str);
         let mut operation = Operation::new_with_timeout(
             op_id.clone(),
             tool_name.to_string(),
-            format!("[pty] {command_str}"),
+            format!("[pty] {recorded}"),
             None,
             timeout.map(Duration::from_secs),
         );
         // Same identity, same source (SPEC R24.7) — a PTY command is still a command.
         operation.title = Some(ahma_common::op_identity::title_for_value(
             tool_name,
-            Some(&serde_json::json!({ "command": command_str })),
+            Some(&serde_json::json!({ "command": recorded })),
         ));
         operation.cwd = Some(safe_wd.to_string_lossy().into_owned());
-        operation.command = Some(command_str.to_string());
+        operation.command = Some(recorded);
         operation.output_file = Some(spill::operation_spill_path(&op_id));
         let workspace = self.workspace_key_for(&safe_wd);
         let prepared = drive::Prepared {
@@ -1224,10 +1243,13 @@ impl Adapter {
             None,
         );
 
+        // The line is recorded with its secrets removed (SPEC R-LOG.8); the
+        // session runs it, and the queue and the audit are given it, as
+        // written.
         let mut operation = Operation::new_with_timeout(
             op_id.clone(),
             tool_name.to_string(),
-            format!("[session {session_id}] {command_str}"),
+            format!("[session {session_id}] {}", recorded_command(command_str)),
             None,
             timeout.map(Duration::from_secs),
         )
@@ -1609,6 +1631,26 @@ fn shell_command_line(args: Option<&Map<String, serde_json::Value>>) -> Option<&
         return None;
     }
     args.get("command").and_then(|v| v.as_str())
+}
+
+/// A tool call's arguments as its operation records them (SPEC R-LOG.8):
+/// every string in them as [`recorded_command`] gives it, at any depth. The
+/// operation's description, title and command are read from these, never from
+/// the arguments as written.
+fn recorded_args(args: &Map<String, Value>) -> Map<String, Value> {
+    args.iter()
+        .map(|(name, value)| (name.clone(), recorded_value(value)))
+        .collect()
+}
+
+/// One argument value as an operation records it ([`recorded_args`]).
+fn recorded_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(recorded_command(text)),
+        Value::Array(items) => Value::Array(items.iter().map(recorded_value).collect()),
+        Value::Object(map) => Value::Object(recorded_args(map)),
+        other => other.clone(),
+    }
 }
 
 /// What ahma says while an operation waits for its workspace (SPEC R2.7.3).
@@ -4118,6 +4160,113 @@ mod tests {
         assert!(
             text.contains("op_9") && text.contains("make") && text.contains("./deploy"),
             "{text}"
+        );
+    }
+
+    /// SPEC R-LOG.8: what an operation keeps of its command is returned by
+    /// `status` and `await`, carried on the `Started` event to the hub and
+    /// every surface, and written to the hub's history file. None of it holds
+    /// a secret from the command line, and the process is still given the
+    /// line as it was written.
+    #[tokio::test]
+    async fn an_operation_never_records_a_secret_on_its_command_line() {
+        const BEARER: &str = "CANARYbearer0123456789";
+        const KEY: &str = "CANARYvalue0123456789";
+        let (adapter, td) = adapter_with_mode(crate::sandbox::SandboxMode::Test);
+        let written = format!(
+            "curl -H \"Authorization: Bearer {BEARER}\" https://example.com\n\
+             API_KEY={KEY} ./scripts/deploy.sh"
+        );
+        let (operation, prepared) = adapter
+            .prepare_piped(
+                "run_terminal_command",
+                crate::shell_pool::platform_shell_program(),
+                td.path().to_str().unwrap(),
+                AsyncExecOptions {
+                    id: None,
+                    args: Some(shell_args(&written)),
+                    timeout: None,
+                    subcommand_config: None,
+                    log_monitor_config: None,
+                },
+            )
+            .await
+            .expect("the command is prepared");
+        assert!(
+            prepared.line == written,
+            "the process is given the line as written"
+        );
+
+        // What a subscriber (the hub reporter, a progress push) is sent.
+        let mut events = adapter.monitor.subscribe_events();
+        adapter.monitor.add_operation(operation.clone()).await;
+        let started = events.try_recv().expect("a Started event");
+
+        let records = [
+            operation.id.clone(),
+            operation.description.clone(),
+            operation.title.clone().unwrap_or_default(),
+            operation.command.clone().unwrap_or_default(),
+            serde_json::to_string(&operation).unwrap(),
+            serde_json::to_string(&*started).unwrap(),
+        ];
+        for (n, text) in records.iter().enumerate() {
+            assert!(
+                !text.contains(BEARER) && !text.contains(KEY),
+                "record {n} holds a secret"
+            );
+        }
+        let command = operation.command.as_deref().unwrap_or_default();
+        assert!(command.contains("[REDACTED]"), "it says so");
+        assert!(
+            command.starts_with("curl -H ") && command.ends_with(" ./scripts/deploy.sh"),
+            "the command is still recognisable"
+        );
+        assert!(command.contains('\n'), "and keeps its lines");
+        let title = operation.title.as_deref().unwrap_or_default();
+        assert!(
+            title.starts_with("curl -H ") && !title.contains('\n'),
+            "the title is the first line"
+        );
+        assert!(
+            operation.description.contains("[REDACTED]"),
+            "the description says so too"
+        );
+    }
+
+    /// SPEC R-LOG.8: a finished run is recorded without the secrets on its
+    /// command line, and the queue is given the next run's line as written
+    /// (R2.7.13). The time the command usually takes is still found.
+    #[tokio::test]
+    async fn a_command_with_a_secret_is_still_told_how_long_it_usually_takes() {
+        use workspace_queue::{HolderInfo, Lane, WorkspaceQueue};
+        const SECRET: &str = "CANARYvalue0123456789";
+        let (adapter, td) = adapter_with_mode(crate::sandbox::SandboxMode::Test);
+        let adapter = adapter.with_workspace_queue(WorkspaceQueue::with_lock_dir(
+            true,
+            Some(td.path().join("locks")),
+        ));
+        let written = format!("API_KEY={SECRET} ./scripts/deploy.sh");
+        adapter
+            .monitor
+            .record_finished_for_test("op_1", &recorded_command(&written), 30)
+            .await;
+
+        let _place = adapter.admit(Lane::Exclusive, td.path(), "op_2", &written, None, None);
+        let key = adapter.workspace_key_for(td.path());
+        let behind = adapter
+            .workspace_queue()
+            .enqueue(&key, HolderInfo::new("op_3", "cargo build"))
+            .expect("the queue is on");
+        let ahead = behind.ahead();
+        assert_eq!(ahead.len(), 1, "one command is ahead");
+        assert!(
+            ahead[0].op_id == "op_2" && ahead[0].typical_secs == Some(30),
+            "the command ahead says how long it usually takes"
+        );
+        assert!(
+            !ahead[0].title.contains(SECRET),
+            "and is not named by its secret"
         );
     }
 

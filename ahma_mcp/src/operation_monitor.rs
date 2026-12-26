@@ -212,16 +212,22 @@ impl ahma_common::state_machine::FsmState for OperationStatus {
 pub struct Operation {
     pub id: String,
     pub tool_name: String,
+    /// What was asked for, in prose. Where it names a command, the command is
+    /// as [`recorded_command`] gives it, never as it was written (SPEC
+    /// R-LOG.8).
     pub description: String,
     /// Human title of this operation, computed where the command is known
     /// (SPEC R24.7). Carried on the `Started` event and the hub wire so no
-    /// observer has to guess a name from the operation id.
+    /// observer has to guess a name from the operation id. Computed from the
+    /// command with its secrets removed (SPEC R-LOG.8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Working directory the operation runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// The full command, for detail views (`title` is the one-line form).
+    /// The full command, for detail views (`title` is the one-line form), as
+    /// [`recorded_command`] gives it: never the command as it was written
+    /// (SPEC R-LOG.8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// Operation (or synthetic group, e.g. `session:<id>` for persistent shell
@@ -300,6 +306,26 @@ pub struct Operation {
 /// Default factory for `completion_watch` used during serde deserialisation.
 fn default_completion_watch() -> Arc<watch::Sender<bool>> {
     Arc::new(watch::channel(false).0)
+}
+
+/// A command line as an operation records it (SPEC R-LOG.8): each line
+/// through the redaction command output goes through, with its line breaks
+/// kept.
+///
+/// A command line is data that may hold a secret
+/// (`curl -H "Authorization: Bearer …"`, `API_TOKEN=… ./deploy`), not a label.
+/// What an [`Operation`] keeps of it (`description`, `title`, `command`, and
+/// the words its id is named after) is returned by `status` and `await`,
+/// carried on the `Started` event and the hub wire to every surface, written
+/// to the hub's history file and logged. So it is this, and the command as it
+/// was written goes only to the process that runs it, the workspace queue's
+/// classifier and the audit log's own redaction.
+///
+/// A reader that finds an operation by its command compares against this
+/// form: [`OperationMonitor::typical_duration_secs`], and the TUI when it
+/// matches a step to the operation the step started.
+pub fn recorded_command(command: &str) -> String {
+    crate::log_monitor::redact_sensitive_text(command)
 }
 
 /// Bounded length of [`Operation::stdout_tail`].
@@ -1142,6 +1168,11 @@ impl OperationMonitor {
     /// operations with that title (or command) still in history. `None` when
     /// none has finished yet, or the history is being written right now — a
     /// refusal that has to wait for this number would defeat its purpose.
+    ///
+    /// `title` is the command as an operation records it
+    /// ([`recorded_command`], SPEC R-LOG.8): history holds no command as it
+    /// was written, so a command line with a secret in it is found only by
+    /// that form.
     pub fn typical_duration_secs(&self, title: &str) -> Option<u64> {
         let history = self.completion_history.try_read().ok()?;
         let mut secs: Vec<u64> = history
@@ -2290,5 +2321,26 @@ mod typical_duration_tests {
             .record_finished_for_test("op_x", "cargo build", 99)
             .await;
         assert_eq!(monitor.typical_duration_secs("cargo nextest run"), Some(30));
+    }
+
+    /// SPEC R-LOG.8: a command is recorded line by line with its secrets
+    /// removed, and a command that holds none is recorded as it was written,
+    /// so every reader that compares commands still finds it.
+    #[test]
+    fn a_recorded_command_keeps_its_lines_and_loses_its_secrets() {
+        const SECRET: &str = "CANARYvalue0123456789";
+        let plain = "cargo build\n  cargo nextest run";
+        assert_eq!(
+            recorded_command(plain),
+            plain,
+            "a command with no secret is recorded as written"
+        );
+        let recorded = recorded_command(&format!("export API_KEY={SECRET}\n./deploy.sh"));
+        assert!(!recorded.contains(SECRET), "the record holds a secret");
+        assert!(recorded.contains("[REDACTED]"), "it says so");
+        assert!(
+            recorded.starts_with("export API_KEY=") && recorded.ends_with("\n./deploy.sh"),
+            "the rest of the command is kept, on its own lines"
+        );
     }
 }

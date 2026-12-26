@@ -6423,13 +6423,22 @@ fn claim_for_running_step(
         w.runner == WindowRunner::Sandboxed
             && w.status == WindowStatus::Running
             && w.op_id.is_none()
-            && w.command.trim() == command.trim()
             && w.working_dir == cwd
+            && reports_the_command(command, &w.command)
     }) else {
         return false;
     };
     step.op_id = Some(op.id.clone());
     true
+}
+
+/// Whether `reported`, the command the hub names an operation by, is the
+/// command a step wrote as `written`. A server reports a command with its
+/// secrets removed (root SPEC R-LOG.8), so the step's own line is compared in
+/// that form; a server that predates the rule reports the line as written.
+fn reports_the_command(reported: &str, written: &str) -> bool {
+    let (reported, written) = (reported.trim(), written.trim());
+    reported == written || reported == ahma_mcp::operation_monitor::recorded_command(written)
 }
 
 /// A `#goal` step that has not started yet. A bound step already has its
@@ -9095,6 +9104,42 @@ mod tests {
         // end, and must not move the plan on a second time.
         super::handle_window_finished_event(first, true, "Completed".into(), &mut state);
         assert_eq!(status(&state, second), WindowStatus::Running);
+    }
+
+    /// Root SPEC R-LOG.8: the hub names an operation by its command with the
+    /// secrets removed. A step whose line holds a secret is still matched to
+    /// the operation it started, so the two stay one card.
+    #[tokio::test]
+    async fn a_running_step_claims_its_operation_when_its_command_held_a_secret() {
+        use crate::state::{OpStatus, Operation};
+        const SECRET: &str = "CANARYvalue0123456789";
+        let written = format!("API_KEY={SECRET} ./scripts/deploy.sh");
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        let step = |command: &str| crate::llm_bridge::ParsedStep {
+            task: command.into(),
+            r#type: "shell_command".into(),
+            command: Some(command.into()),
+            instructions: None,
+            subgoal: None,
+        };
+        super::handle_decomposed_event(vec![step(&written), step("cargo test")], &mut state);
+        assert_eq!(state.windows.len(), 2);
+
+        let reported = ahma_mcp::operation_monitor::recorded_command(&written);
+        assert!(!reported.contains(SECRET), "the hub is sent a secret");
+        let mut op = Operation::new("op_mine", "run_terminal_command", OpStatus::Running);
+        op.command = Some(reported);
+        op.cwd = Some(state.windows[0].working_dir.clone());
+        op.origin = Some(ahma_core::agent::AGENT_TOOL_CLIENT.to_string());
+        state.operations.push(op);
+        super::sync_operations_to_windows(&mut state);
+
+        assert_eq!(
+            state.windows.len(),
+            2,
+            "the step's own operation adds no card"
+        );
+        assert_eq!(state.windows[0].op_id.as_deref(), Some("op_mine"));
     }
 
     #[test]
