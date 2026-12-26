@@ -5922,8 +5922,14 @@ mod tests {
         };
         let text = plain(&log_link_question_lines(&ask, &Theme::new(true)));
         assert!(text.contains("/work/repo/.ahma/logs/app.log is a link to:"));
+        // Joined as the platform joins paths: Windows puts `\` between the
+        // link's folder and the target.
+        let from_the_links_folder = std::path::Path::new("/work/repo/.ahma/logs")
+            .join("../../../elsewhere/app.log")
+            .to_string_lossy()
+            .into_owned();
         assert!(
-            text.contains("/work/repo/.ahma/logs/../../../elsewhere/app.log"),
+            text.contains(&from_the_links_folder),
             "a relative target is shown from the link's folder: {text}"
         );
         assert!(text.contains("~/.ahma/settings.toml"), "{text}");
