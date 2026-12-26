@@ -28,7 +28,7 @@ If your main goal is to use ahma with existing tools such as cargo, git, Python,
 
 ahma offers tools from three places, loaded once at startup:
 
-1. **Built-in tools**, always present. Their 25 names are reserved:
+1. **Built-in tools**, always present. Their 27 names are reserved:
 
    | Tools | What |
    |---|---|
@@ -38,6 +38,7 @@ ahma offers tools from three places, loaded once at startup:
    | `read_file`, `write_file`, `replace_in_file`, `multi_edit`, `apply_patch`, `list_dir`, `file_search`, `grep_search`, `todo_write` | File tools; withheld from clients with their own ([file-tools.md](file-tools.md)) |
    | `fetch_webpage`, `agent`, `ahma_help` | A web page under `[web]` policy, a sub-agent, sandbox guidance |
    | `ahma_command` | Run ahma's own `update`, `web`, `desktop` or `doctor` outside the sandbox ([installation.md](installation.md#update-recommended)) |
+   | `files_list`, `files_read` | What ahma's own surfaces read to show a person a folder or a document; offered to no model ([file-tools.md](file-tools.md#what-ahmas-own-surfaces-read-for-a-person)) |
 
    The list is generated from one place, `BuiltinTool::ALL` in `ahma_mcp/src/builtin_tool.rs`.
 2. **Bundles**, compiled in and offered only with `--tools` (repeat or comma-separate, e.g.

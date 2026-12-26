@@ -159,7 +159,7 @@ may change. `planned`: agreed and specified, not started.
 | Workspace write queue | tests-pass | R2.7; kernel-enforced read-only lane on Linux/macOS, none on Windows (R2.7.4); `ahma queue` (R2.7.9); `ps` under the profile (R6.2.8) |
 | Unified operation event stream | tests-pass | §2.4 |
 | Output spill files | tests-pass | `<log dir>/operations/<id>.log`, advertised as `output_file` |
-| Built-in tools | tests-pass | `BuiltinTool::ALL`; file tools withheld from clients with native ones (R26) |
+| Built-in tools | tests-pass | `BuiltinTool::ALL`; file tools withheld from clients with native ones (R26); `files_list`/`files_read` for ahma's own surfaces, offered to no model (R26.7) |
 | Tool reload | tests-pass | Explicit `restart` only (R1.4) |
 | Linux sandbox (Landlock) | tests-pass | Reads and writes confined; deny tier detected by default, kernel-held under opt-in `linux_deny_tier = "namespace"` where user namespaces are allowed (R6.1.7) |
 | macOS sandbox (Seatbelt) | tests-pass | Writes confined; reads unconfined except a credential denylist (R6.2.2, R6.2.3); signals and GPU confined (R6.2.6, R6.2.7); no clipboard (R6.2.15) |
@@ -2575,6 +2575,32 @@ equivalents (Claude Desktop, Claude Code, Cursor, VS Code: `BuiltinTool::is_harn
 - **R26.6 — Other harnesses' vocabulary.** Tool and argument names models are trained on
   (`Edit`, `str_replace`, `apply_patch`, `file_path`, `old_string`…) are mapped to these tools
   by the name/argument healer; a name that is itself a known tool is never remapped.
+- **R26.7 — What a surface reads for a person.** A panel of `ahma web`, `ahma desktop` or
+  `ahma tui` that shows a person a folder or a document **must** read it through the session's
+  own MCP worker, with `files_list` and `files_read`, and never from the surface's own process:
+  the worker holds the committed scope (R5), so a browser tab can show what the session's tools
+  can read and nothing else. Both take a `path` and the `root` the panel is rooted at, absolute
+  paths only (the worker's directory is not the workspace). Each path, with links followed,
+  **must** lie inside a scope and be `root` or inside it: the scope also holds the temp
+  directory (R5.2.5) and granted folders, and a panel rooted at the workspace must not follow
+  a link out of it. Below `root`, what a listing leaves out **must not** be opened by naming it
+  either: a hidden file or folder, one `.gitignore` leaves out, and anything below such a
+  folder is refused as "not shown", by the same walker that makes the listing. Each read
+  **must** pass team policy's read rules (R-POLICY.4); a folder policy forbids is refused and
+  an entry it forbids is left out of a listing. These checks are ahma's own: the kernel sandbox
+  (R6) confines the commands a session runs, not the worker's own reads.
+  A listing is one level, respects `.gitignore` (inside a git repository, as git does), leaves
+  out hidden entries, puts folders first,
+  holds at most 2000 entries and says when it was cut; a search by name returns at most 50
+  files; a document is returned whole and unaltered up to 1 MiB, and a larger file, a binary
+  file and a folder are refused with what they are.
+  The two tools are offered to no model (`BuiltinTool::is_for_surfaces_only`): `tools/list`
+  for every client and the agent loop's toolset leave them out, and their names stay reserved
+  (R1.5). Hiding them is economy, not a boundary: a model that calls one by name gets nothing
+  `list_dir`, `file_search` and `read_file` would not give it. Because a person, not the model,
+  reads the result, a call **must not** record the read R26.1 asks for, its result **must
+  not** carry an operation that finished (R2.7.5), which is the model's to receive, and the
+  harness guard that stops a model repeating a failed call **must not** count it.
 
 ---
 

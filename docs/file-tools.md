@@ -75,6 +75,39 @@ Models trained on other harnesses can use those names: `Read`, `Write`, `Edit`,
 | `todo_write` | `todos[]` (`content`, `status`) | Replaces the session's task checklist (shown in `ahma tui`) |
 | `fetch_webpage` | `url`, `query` | Readable text, ≤ 50,000 chars; `query` keeps matching lines. Governed by `[web]`; a redirect to another host follows `[web] on_redirect_to_new_domain` ([permissions.md](permissions.md#web-domains-and-redirects)) |
 
+## What ahma's own surfaces read for a person
+
+Two more tools exist for ahma's own surfaces (`ahma web`, `ahma desktop`,
+`ahma tui`) to show a person a folder or a document. No model is offered them:
+they are in no tool list, and ahma's own agent is not given them. A model has
+`list_dir`, `file_search` and `read_file`, and these two give it nothing those
+do not.
+
+| Tool | Key arguments | Behaviour |
+|---|---|---|
+| `files_list` | `path`, `root`, `query` | One folder: folders first, then files by name; what `.gitignore` leaves out and hidden entries are not listed; ≤ 2000 entries, `truncated` says when there were more. With `query`: files below `path` whose path has every word, a match in the file's own name first, ≤ 50. JSON `{path, entries: [{name, is_dir, size_bytes}], truncated}` |
+| `files_read` | `path`, `root` | The whole file exactly as it is on disk, with no line numbers; refused above 1 MiB, for a binary file and for a folder |
+
+Both need `path` and `root`, the folder the panel is rooted at, as absolute
+paths. A surface reads through the session's own MCP worker and never by
+itself, so what a browser tab can show is what the session's tools can read:
+
+- The path, with links followed, must be inside the session's scope, and be
+  `root` or inside it: the scope also holds the temp directory and granted
+  folders, and a panel rooted at the workspace does not follow a link out of
+  it.
+- What a listing leaves out is not opened by naming it either. Below `root`, a
+  hidden file or folder, one `.gitignore` leaves out, and anything inside such
+  a folder is refused as "not shown". So `.env`, `.git/` and `target/` are
+  neither listed nor read. `.gitignore` counts inside a git repository, as it
+  does for git.
+- Team policy's read rules apply ([cedar-policy.md](cedar-policy.md)). A folder
+  policy forbids is refused, and a file it forbids is left out of a listing.
+- These checks are ahma's own. The kernel sandbox confines the commands a
+  session runs; it does not confine the worker's own reads.
+- A person opening a file has shown the model nothing, so it does not count as
+  the read an edit needs (the first rule above).
+
 ## See also
 
 - [SPEC.md](../SPEC.md) R26 (the file-tool contract), R1.5 (built-in tool names)

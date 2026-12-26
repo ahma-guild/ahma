@@ -1519,3 +1519,35 @@ fn a_second_fetch_is_told_the_question_is_waiting() {
         "the way out stays: {text}"
     );
 }
+
+// ── files_list ───────────────────────────────────────────────────────────────
+
+/// SPEC R26.7: what team policy forbids reading is not named in a listing, in
+/// a folder or in the files a search found.
+#[test]
+fn a_listing_leaves_out_what_policy_forbids() {
+    use ahma_harness_tools::browse::Listing;
+    let entry = |name: &str| DirEntryInfo {
+        name: name.to_string(),
+        is_dir: false,
+        size_bytes: 1,
+    };
+    let folder = crate::test_utils::path_helpers::test_abs(&["ws"]);
+    let mut listing = Listing {
+        path: folder.display().to_string(),
+        entries: vec![entry("notes.md"), entry("keys.pem"), entry("deep/keys.pem")],
+        truncated: false,
+    };
+    let asked = std::cell::RefCell::new(Vec::new());
+    super::drop_forbidden(&mut listing, |path| {
+        asked.borrow_mut().push(path.to_path_buf());
+        path.extension().is_some_and(|ext| ext == "pem")
+    });
+    let left: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(left, ["notes.md"]);
+    assert_eq!(
+        asked.borrow()[0],
+        folder.join("notes.md"),
+        "policy is asked about the whole path, not the bare name"
+    );
+}
