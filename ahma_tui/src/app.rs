@@ -1473,7 +1473,9 @@ pub(crate) fn resolve_approval_always(state: &mut crate::state::AppState) {
         } else {
             std::path::PathBuf::from(&gate.workspace)
         };
-        match ahma_core::approvals::remember_tool_approval(&workspace, &tool) {
+        // Recorded under the surface the answer was given on (SPEC R-GUI.7).
+        let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+        match ahma_core::approvals::remember_tool_approval_from(&workspace, &tool, &surface) {
             Ok(()) => state.push_log(LogEntry {
                 timestamp: ahma_common::timestamp::local_now(),
                 level: LogLevel::Info,
@@ -2928,7 +2930,8 @@ fn handle_trust_key(key: crossterm::event::KeyEvent, state: &mut crate::state::A
             format!("Not trusting {folder}: ahma will ask before each tool that changes things"),
         )
     } else {
-        match ahma_core::approvals::trust_workspace(std::path::Path::new(&folder)) {
+        let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+        match ahma_core::approvals::trust_workspace_from(std::path::Path::new(&folder), &surface) {
             Ok(()) => (
                 LogLevel::Info,
                 format!(
@@ -10257,6 +10260,47 @@ mod tests {
         type_keys(&mut state, "a");
         assert!(state.approval.is_none());
         assert!(saved(), "the second press saved it");
+    }
+
+    /// An "always allow" is recorded under the surface it was given on (root
+    /// SPEC R-GUI.7). The session knows its surface; the saved entry said
+    /// `tui` whatever it was.
+    #[test]
+    fn an_always_allow_is_recorded_under_the_sessions_surface() {
+        use crate::state::{AppState, ApprovalGate};
+        let home = tempfile::tempdir().expect("a home");
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = dunce::canonicalize(&project).unwrap();
+
+        // A surface that may save and is not the terminal: ahma's own window,
+        // once it may.
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.surface = ahma_common::hub::Surface::Desktop;
+        state.workspace = project.to_string_lossy().into_owned();
+        state.request_approval(
+            ApprovalGate::new("op_1", "write_file", "write a file"),
+            None,
+        );
+        super::resolve_approval_always(&mut state);
+
+        let settings = ahma_common::config::AhmaSettings::load_from_result(
+            &home.path().join(".ahma").join("settings.toml"),
+        )
+        .expect("settings parse");
+        let saved: Vec<Option<&str>> = settings
+            .permissions
+            .tool_approvals
+            .iter()
+            .map(|entry| entry.surface.as_deref())
+            .collect();
+        assert_eq!(saved, vec![Some("desktop")]);
+
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
     }
 
     /// The marks a surface shows on its tools are the session's picture of the
