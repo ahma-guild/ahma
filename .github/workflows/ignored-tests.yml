@@ -41,6 +41,10 @@ on:
     - cron: "20 4 * * *"
   workflow_dispatch:
 
+# These jobs run the repository's own code, and only read it.
+permissions:
+  contents: read
+
 # One run at a time per ref: two concurrent runs would contend for the same
 # runners and make the timing guards measure that contention.
 concurrency:
