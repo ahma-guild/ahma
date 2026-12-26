@@ -15,13 +15,18 @@
 //!         GET  /api/events                           the view, as it changes
 //!         POST /api/intent                           what the human did
 //!         POST /api/report                           what the tab shows
+//!         POST /api/files/list                       a folder of the workspace
+//!         POST /api/files/read                       a document of the workspace
 //! ```
 
 use crate::assets;
 use crate::auth::{Auth, PairError, TabId};
-use crate::dto::{PROTOCOL, WireIntent, WireReport};
+use crate::dto::{
+    PROTOCOL, WireDocument, WireFileEntry, WireFilesRequest, WireFolder, WireIntent, WireReport,
+};
 use crate::frontend::{IntentError, Published, WebInput};
-use crate::{guard, headers};
+use crate::{guard, headers, project};
+use ahma_tui::files::{self, Want};
 use axum::{
     Extension, Router,
     body::Bytes,
@@ -47,6 +52,9 @@ const MAX_BODY: usize = 64 * 1024;
 /// How long an intent waits to be applied before the page is told the server is
 /// busy.
 const INTENT_WAIT: Duration = Duration::from_secs(5);
+/// How long a folder or a document is waited for: the session's worker reads
+/// it, and may have to be reached first.
+const FILES_WAIT: Duration = Duration::from_secs(30);
 
 /// What the handlers share.
 pub struct AppCtx {
@@ -86,6 +94,8 @@ pub fn router(ctx: Arc<AppCtx>) -> Router {
         .route("/events", get(events))
         .route("/intent", post(intent))
         .route("/report", post(report))
+        .route("/files/list", post(files_list))
+        .route("/files/read", post(files_read))
         .fallback(api_not_found)
         .layer(middleware::from_fn_with_state(ctx.clone(), require_session));
     Router::new()
@@ -123,6 +133,26 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
+fn busy() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "ahma is busy; try again.",
+    )
+}
+
+/// A value as the body of a 200.
+fn json<T: Serialize>(body: &T) -> Response {
+    match serde_json::to_string(body) {
+        Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "ahma could not write its answer.",
+        ),
+    }
+}
+
 /// The one place a request's body becomes a typed request (`ahma_gui/SPEC.md`,
 /// Routes). Whatever a page sends is untrusted until it has passed here:
 ///
@@ -136,6 +166,12 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 ///
 /// Every route that reads a body calls this, and nothing else in this file
 /// parses one (pinned by `one_function_parses_a_request_body`).
+///
+/// A new helper goes above this function, not directly below it. The code
+/// scanner's finding on the parse (`rust/unsafe-deserialization`, dismissed
+/// with these checks as the written reason) is identified by that line and
+/// the few characters after it, so a function put straight after this one
+/// raises the same finding again under a new number.
 fn parse_body<T: DeserializeOwned>(body: &[u8], shape: &str) -> Result<T, Response> {
     if body.len() > MAX_BODY {
         return Err(error(
@@ -458,19 +494,121 @@ async fn intent(
         .try_send(WebInput::Intent { tab, intent, reply })
         .is_err()
     {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "busy",
-            "ahma is busy; try again.",
-        );
+        return busy();
     }
     match tokio::time::timeout(INTENT_WAIT, answer).await {
         Ok(Ok(Ok(()))) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(Err(e))) => intent_error(e),
-        _ => error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "busy",
-            "ahma is busy; try again.",
+        _ => busy(),
+    }
+}
+
+// ── The workspace's files ────────────────────────────────────────────────────
+
+// What a tab is shown of the workspace's files (SPEC R-GUI.14). Nothing is
+// read here: the session's worker reads, and decides what may be read (SPEC
+// R26.7). The answer is this request's alone. No region carries it, so no
+// other tab sees a folder or a document this one opened.
+
+/// The worker's text for what the request names, with the names it gave.
+/// The names are checked here, so a path that could leave the workspace is
+/// refused before the session hears of it; the session and the worker each
+/// check again.
+async fn ask_files(
+    ctx: &AppCtx,
+    body: &[u8],
+    want: Want,
+) -> Result<(Vec<String>, String), Response> {
+    const NOT_NAMED: &str = "That is not a folder or a document of this workspace.";
+    let WireFilesRequest { path } = parse_body(body, NOT_NAMED)?;
+    let named = path.iter().all(|name| files::is_one_name(name))
+        && (want == Want::Folder || !path.is_empty());
+    if !named {
+        return Err(error(StatusCode::BAD_REQUEST, "bad_request", NOT_NAMED));
+    }
+    let (reply, answer) = oneshot::channel();
+    let asked = WebInput::Files {
+        want,
+        path: path.clone(),
+        reply,
+    };
+    if ctx.inputs.try_send(asked).is_err() {
+        return Err(busy());
+    }
+    match tokio::time::timeout(FILES_WAIT, answer).await {
+        Ok(Ok(Ok(text))) => Ok((path, text)),
+        // The worker's own sentence: it names what is not shown, and why.
+        Ok(Ok(Err(why))) => Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_shown",
+            &project::clean(&why),
+        )),
+        _ => Err(busy()),
+    }
+}
+
+/// A name as it is shown: cleaned, and on one line.
+fn label(name: &str) -> String {
+    project::clean(name)
+        .replace('\n', "\\u{000A}")
+        .replace('\t', "\\u{0009}")
+}
+
+async fn files_list(State(ctx): State<Arc<AppCtx>>, body: Bytes) -> Response {
+    let text = match ask_files(&ctx, &body, Want::Folder).await {
+        Ok((_, text)) => text,
+        Err(refusal) => return refusal,
+    };
+    let Ok(listing) = files::Listing::from_worker(&text) else {
+        return error(
+            StatusCode::BAD_GATEWAY,
+            "bad_answer",
+            "The folder's listing was not understood.",
+        );
+    };
+    json(&WireFolder {
+        entries: listing
+            .entries
+            .into_iter()
+            .map(|entry| WireFileEntry {
+                label: label(&entry.name),
+                size: (!entry.is_dir).then(|| files::human_size(entry.size_bytes)),
+                is_dir: entry.is_dir,
+                name: entry.name,
+            })
+            .collect(),
+        truncated: listing.truncated,
+    })
+}
+
+async fn files_read(State(ctx): State<Arc<AppCtx>>, body: Bytes) -> Response {
+    let (path, text) = match ask_files(&ctx, &body, Want::Document).await {
+        Ok(read) => read,
+        Err(refusal) => return refusal,
+    };
+    let markdown = path
+        .last()
+        .is_some_and(|name| files::is_markdown_name(name));
+    // A megabyte of Markdown is parsed off the async workers.
+    let document = tokio::task::spawn_blocking(move || {
+        if markdown {
+            WireDocument::Markdown {
+                blocks: project::markdown(&text),
+            }
+        } else {
+            // A line end is a line end, however the file writes it.
+            WireDocument::Text {
+                text: project::clean(&text.replace("\r\n", "\n")),
+            }
+        }
+    })
+    .await;
+    match document {
+        Ok(document) => json(&document),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "ahma could not write its answer.",
         ),
     }
 }
@@ -488,11 +626,7 @@ async fn report(
     // a report that is late only delays a tab's standing, never grants one.
     match ctx.inputs.try_send(WebInput::Report { tab, report }) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(_) => error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "busy",
-            "ahma is busy; try again.",
-        ),
+        Err(_) => busy(),
     }
 }
 
@@ -760,6 +894,8 @@ mod tests {
             (Method::GET, "/api/events"),
             (Method::POST, "/api/intent"),
             (Method::POST, "/api/report"),
+            (Method::POST, "/api/files/list"),
+            (Method::POST, "/api/files/read"),
             (Method::GET, "/api/nonexistent"),
             (Method::POST, "/api/anything/else"),
         ] {
@@ -1024,6 +1160,8 @@ mod tests {
                 "/api/report",
                 format!(r#"{{"type":"gate_hidden","decision_id":"{pad}"}}"#),
             ),
+            ("/api/files/list", format!(r#"{{"path":["{pad}"]}}"#)),
+            ("/api/files/read", format!(r#"{{"path":["{pad}"]}}"#)),
         ];
         for (path, body) in &bodies {
             let builder = match *path {
@@ -1187,6 +1325,240 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // ── the workspace's files ────────────────────────────────────────────────
+
+    /// Answer the next thing the handlers forward as the session would, and
+    /// return what was asked: which kind, and the names.
+    async fn answer_files(
+        inputs: &mut mpsc::Receiver<WebInput>,
+        with: Result<&str, &str>,
+    ) -> (ahma_tui::files::Want, Vec<String>) {
+        match inputs.recv().await {
+            Some(WebInput::Files { want, path, reply }) => {
+                let _ = reply.send(with.map(str::to_string).map_err(str::to_string));
+                (want, path)
+            }
+            _ => panic!("a files request was forwarded"),
+        }
+    }
+
+    async fn body_json(r: Response) -> serde_json::Value {
+        serde_json::from_slice(&collect(r.into_body()).await).unwrap()
+    }
+
+    /// A folder is the worker's listing, made safe to show: a name is sent
+    /// as it is, to ask with, and cleaned, to show; a file has its size as a
+    /// person reads it. The page named the folder as names, and those are
+    /// what the session is asked for.
+    #[tokio::test]
+    async fn a_folder_is_the_workers_listing_made_safe_to_show() {
+        use ahma_tui::files::Want;
+        let mut h = harness();
+        let token = paired(&h).await;
+        let listing = serde_json::json!({
+            "path": "/ws/docs",
+            "entries": [
+                {"name": "plans", "is_dir": true, "size_bytes": 0},
+                {"name": "evil\u{202e}txt.exe\nx", "is_dir": false, "size_bytes": 4200},
+            ],
+            "truncated": true,
+        })
+        .to_string();
+
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/list", &token),
+            r#"{"path":["docs"]}"#,
+        );
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(&listing)));
+        assert_eq!(asked, (Want::Folder, vec!["docs".to_string()]));
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers().get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            body_json(r).await,
+            serde_json::json!({
+                "entries": [
+                    {"name": "plans", "label": "plans", "is_dir": true, "size": null},
+                    {
+                        "name": "evil\u{202e}txt.exe\nx",
+                        "label": "evil\\u{202E}txt.exe\\u{000A}x",
+                        "is_dir": false,
+                        "size": "4.2 kB",
+                    },
+                ],
+                "truncated": true,
+            })
+        );
+
+        // The workspace itself is no names at all.
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/list", &token),
+            r#"{"path":[]}"#,
+        );
+        let empty = r#"{"path":"/ws","entries":[],"truncated":false}"#;
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(empty)));
+        assert_eq!(asked, (Want::Folder, vec![]));
+        assert_eq!(
+            body_json(r).await,
+            serde_json::json!({"entries": [], "truncated": false})
+        );
+    }
+
+    /// A Markdown document is the tree of blocks a reply is, never markup;
+    /// any other text is cleaned, with its line ends as line ends.
+    #[tokio::test]
+    async fn a_document_is_blocks_when_markdown_and_cleaned_text_otherwise() {
+        use ahma_tui::files::Want;
+        let mut h = harness();
+        let token = paired(&h).await;
+
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/read", &token),
+            r#"{"path":["docs","Guide.MD"]}"#,
+        );
+        let text = "# Title\r\n\r\nSome **bold** <script>x</script>\r\n";
+        let (r, asked) = tokio::join!(request, answer_files(&mut h.inputs, Ok(text)));
+        assert_eq!(
+            asked,
+            (
+                Want::Document,
+                vec!["docs".to_string(), "Guide.MD".to_string()]
+            )
+        );
+        assert_eq!(r.status(), StatusCode::OK);
+        let body = body_json(r).await;
+        assert_eq!(body["kind"], "markdown");
+        assert_eq!(body["blocks"][0]["t"], "heading");
+        assert_eq!(body["blocks"][0]["spans"][0]["s"], "Title");
+        let flat = body.to_string();
+        assert!(flat.contains(r#""strong":true"#), "{flat}");
+        assert!(flat.contains("<script>"), "raw HTML is text: {flat}");
+
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/read", &token),
+            r#"{"path":["notes.txt"]}"#,
+        );
+        let text = "one\r\n\ttwo **x**\u{1b}[31m\u{202e}\n";
+        let (r, _) = tokio::join!(request, answer_files(&mut h.inputs, Ok(text)));
+        assert_eq!(
+            body_json(r).await,
+            serde_json::json!({
+                "kind": "text",
+                "text": "one\n\ttwo **x**\\u{001B}[31m\\u{202E}\n",
+            })
+        );
+    }
+
+    /// What the worker will not show is its own sentence, cleaned, as a
+    /// typed error; an answer that is not a listing is said to be one.
+    #[tokio::test]
+    async fn what_the_worker_will_not_show_is_its_sentence() {
+        let mut h = harness();
+        let token = paired(&h).await;
+        for (route, body) in [
+            ("/api/files/list", r#"{"path":["target"]}"#),
+            ("/api/files/read", r#"{"path":["big.md"]}"#),
+        ] {
+            let request = send(&h.ctx, authed(Method::POST, route, &token), body);
+            let why = "/ws/it is not shown\u{202e}";
+            let (r, _) = tokio::join!(request, answer_files(&mut h.inputs, Err(why)));
+            assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{route}");
+            assert_eq!(
+                body_json(r).await,
+                serde_json::json!({"error": {
+                    "code": "not_shown",
+                    "message": "/ws/it is not shown\\u{202E}",
+                }}),
+            );
+        }
+
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/list", &token),
+            r#"{"path":[]}"#,
+        );
+        let (r, _) = tokio::join!(request, answer_files(&mut h.inputs, Ok("not a listing")));
+        assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(body_json(r).await["error"]["code"], "bad_answer");
+    }
+
+    /// A path that is not names below the workspace is refused here: the
+    /// session is never asked. A document needs a name.
+    #[tokio::test]
+    async fn a_path_that_is_not_names_never_reaches_the_session() {
+        let mut h = harness();
+        let token = paired(&h).await;
+        let sep = std::path::MAIN_SEPARATOR;
+        let joined = serde_json::json!({ "path": [format!("a{sep}b")] }).to_string();
+        for route in ["/api/files/list", "/api/files/read"] {
+            for body in [
+                r#"{"path":[".."]}"#,
+                r#"{"path":["docs",".."]}"#,
+                r#"{"path":["."]}"#,
+                r#"{"path":[""]}"#,
+                r#"{"path":["a/b"]}"#,
+                joined.as_str(),
+                r#"{"path":"docs"}"#,
+                r#"{"path":[],"root":"/"}"#,
+                r#"{"path":[1]}"#,
+                r#"{}"#,
+                "not json",
+            ] {
+                let r = send(&h.ctx, authed(Method::POST, route, &token), body).await;
+                assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{route} {body}");
+                assert_eq!(body_json(r).await["error"]["code"], "bad_request");
+            }
+        }
+        let r = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/read", &token),
+            r#"{"path":[]}"#,
+        )
+        .await;
+        assert_eq!(
+            r.status(),
+            StatusCode::BAD_REQUEST,
+            "a document needs a name"
+        );
+        assert!(h.inputs.try_recv().is_err(), "nothing was forwarded");
+    }
+
+    /// A session that is busy, or gone before it answered, is said to be
+    /// busy; the request does not hang.
+    #[tokio::test]
+    async fn a_files_request_a_session_does_not_answer_is_a_busy() {
+        let mut h = harness_with(1);
+        let token = paired(&h).await;
+        // Taken, and dropped unanswered.
+        let request = send(
+            &h.ctx,
+            authed(Method::POST, "/api/files/list", &token),
+            r#"{"path":[]}"#,
+        );
+        let dropped = async { drop(h.inputs.recv().await) };
+        let (r, ()) = tokio::join!(request, dropped);
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(r).await["error"]["code"], "busy");
+
+        // The queue is full: nothing has taken what is in it.
+        h.ctx
+            .inputs
+            .try_send(WebInput::TabClosed(TabId(9)))
+            .unwrap();
+        for route in ["/api/files/list", "/api/files/read"] {
+            let r = send(
+                &h.ctx,
+                authed(Method::POST, route, &token),
+                r#"{"path":["a.md"]}"#,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE, "{route}");
+        }
     }
 
     // ── the stream ───────────────────────────────────────────────────────────

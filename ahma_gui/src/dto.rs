@@ -560,6 +560,42 @@ pub enum WireToolAnswer {
     Once,
 }
 
+/// What a tab asks to see of the workspace's files (SPEC R-GUI.14): the
+/// names walked down from the workspace, never a path of its own making.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WireFilesRequest {
+    pub path: Vec<String>,
+}
+
+/// One folder, as the tab that asked for it shows it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireFolder {
+    pub entries: Vec<WireFileEntry>,
+    /// There are more entries than these.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WireFileEntry {
+    /// The name as it is, to ask for the entry with. Never shown.
+    pub name: String,
+    /// The name as it is shown: cleaned, on one line.
+    pub label: String,
+    pub is_dir: bool,
+    /// A file's size as a person reads it; a folder has none.
+    pub size: Option<String>,
+}
+
+/// One document, as the tab that asked for it shows it: Markdown as the tree
+/// a reply is (SPEC R-GUI.5), any other text cleaned.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WireDocument {
+    Markdown { blocks: Vec<Block> },
+    Text { text: String },
+}
+
 /// What a tab tells the server about what it is showing.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]

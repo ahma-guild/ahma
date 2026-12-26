@@ -1319,6 +1319,35 @@ fn send_files_ask(state: &mut crate::state::AppState, ask: crate::files::Ask) {
     }
 }
 
+/// Ask this session's worker for a folder or a document below its workspace,
+/// for a surface that shows it itself (a page: root SPEC R-GUI.14). `names`
+/// are the names walked down from the workspace. The worker's text, or its
+/// words for why not, go to `reply` and nowhere else: nothing here changes
+/// the session, the conversation or any view.
+pub fn ask_worker_for_files(
+    state: &crate::state::AppState,
+    want: crate::files::Want,
+    names: &[String],
+    reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+) {
+    let root = std::path::PathBuf::from(&state.workspace);
+    let answer = match (
+        crate::files::Ask::below(&root, want, names),
+        &state.bridge_tx,
+    ) {
+        (Err(crate::files::NotBelow), _) => Err("That is not inside this workspace."),
+        (Ok(_), None) => Err(NO_WORKER),
+        (Ok(ask), Some(tx)) => Ok((ask, tx.clone())),
+    };
+    match answer {
+        Ok((ask, tx)) => {
+            crate::llm_bridge::spawn_files_reply_task(ask, mcp_chat_config(state), tx, reply)
+        }
+        // The surface may have stopped waiting; then nobody is told.
+        Err(why) => drop(reply.send(Err(why.to_string()))),
+    }
+}
+
 /// What a surface shows where a folder, a document or the files found would
 /// be when the session has no way to its worker. Nothing is read from the
 /// disk instead (SPEC R24.16.1).
@@ -15454,6 +15483,59 @@ mod files_view_tests {
         assert_eq!(
             files(&state).listing,
             Body::Failed("docs is not shown.".to_string())
+        );
+    }
+
+    /// A surface that shows files itself asks through the session and gets
+    /// the answer on its own channel. A session with no way to its worker
+    /// says so; a path that is not names below the workspace is refused
+    /// before anything is asked; and the session is as it was.
+    #[tokio::test]
+    async fn a_surface_asking_for_files_is_answered_on_its_own_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("on-disk.md"), "# here").unwrap();
+        let state = state_in(dir.path());
+        let ask = |want: Want, names: &[&str]| {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            super::ask_worker_for_files(&state, want, &names, reply);
+            answer
+        };
+
+        let said = ask(Want::Folder, &[])
+            .await
+            .expect("an answer")
+            .unwrap_err();
+        assert!(said.contains("cannot reach its worker"), "{said}");
+        let said = ask(Want::Document, &["on-disk.md"])
+            .await
+            .expect("an answer")
+            .unwrap_err();
+        assert!(
+            said.contains("cannot reach its worker"),
+            "nothing is read from the disk: {said}"
+        );
+
+        for outside in [&[".."][..], &["docs", ".."], &["a/b"]] {
+            let said = ask(Want::Folder, outside)
+                .await
+                .expect("an answer")
+                .unwrap_err();
+            assert!(
+                said.contains("not inside this workspace"),
+                "{outside:?}: {said}"
+            );
+        }
+        let said = ask(Want::Document, &[])
+            .await
+            .expect("an answer")
+            .unwrap_err();
+        assert!(said.contains("not inside this workspace"), "{said}");
+
+        assert!(!state.modal_open(), "no view was opened");
+        assert!(
+            state.chat.entries().is_empty(),
+            "nothing was said in the conversation"
         );
     }
 
