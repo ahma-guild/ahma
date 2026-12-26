@@ -276,7 +276,7 @@ tree. The view must be correct **at startup**, not only for events that happen a
     unread from the moment that question leaves, and in a session that waits for a surface
     to report what it shows (root R-GUI.6) it is unread until one reports it. The rules are
     the controller's (`answer_tool_approval`), so they hold for a click as for a key.
-  - **R24.10.5 — Quitting never surprises.** Ctrl-C, `/quit` and the log pane's `q` quit at
+  - **R24.10.5 — Quitting never surprises.** Ctrl-C and `/quit` quit at
     once when nothing is running; while operations or a turn are running they warn and quit on
     a second press. No bare letter quits where a letter can be the start of a message
     (R24.15.8).
@@ -403,8 +403,8 @@ tree. The view must be correct **at startup**, not only for events that happen a
       one that could not says why in the conversation (no such operation, not running, not
       denied), and never does nothing. These were the letters `f`, `c`, `p` and `a` of the
       work list until R24.15.8.
-    - **R24.15.8 — In the work list, a letter is the start of a message.** The work list has no
-      letter keys. A character typed while it has the keyboard moves the keyboard to the box
+    - **R24.15.8 — In the work list and the log pane, a letter is the start of a message.** Neither
+      has letter keys. A character typed while one of them has the keyboard moves the keyboard to the box
       and is typed there as the box takes it (on an empty box `/` opens the commands and `?`
       the help), so nothing typed on the first screen does anything the box would not do. The list is moved in with keys that are not text (↑ ↓, Home, End, PgUp, PgDn,
       Enter, Space, Tab, Esc), acted on with the commands of R24.15.7 or the pointer, and left
@@ -412,14 +412,19 @@ tree. The view must be correct **at startup**, not only for events that happen a
       and `a` there: each made a word typed a moment after the keyboard moved quit ahma, cancel
       a command or hide the conversation. An open question keeps its own keys (R24.10) while
       the box is empty; with a draft in the box they are the draft's next letters, in the list
-      as in the box. A full-screen detail view keeps its keys, and names them. The log pane is a viewer with letter
-      keys of its own, named on its bottom edge, until they have commands as well.
+      as in the box. A full-screen detail view keeps its keys, and names them. The log pane is scrolled with ↑ ↓,
+      Home, End, PgUp and PgDn, zoomed with Enter, and left with Tab or Esc. Its letters went
+      the same way as the list's, once what they did had commands (R24.15.9): `q` (`/quit`),
+      `i` (`/chat`), `?` (`/help`), `w`, `l` and `/` (`/log wrap`, `/log files`,
+      `/log filter`), `z` (Enter), and `j`, `k`, `g`, `G` (the arrows, Home and End). The
+      filter typed into the pane after `/` went with them: a filter is set with
+      `/log filter [text]`, and the pane shows which is set.
     - **R24.15.9 — What the log pane's keys do has a command.** `/log wrap` wraps long lines or
       cuts them at the edge, `/log files` opens the list of log files to switch to, and
       `/log filter [text]` shows only the lines that have the text, or every line when no text
       is given. They work from the box, with the pane open or not; a filter that is set opens
       the pane, since its effect is otherwise not seen. Each says what it did in a line under
-      the box. These are the pane's `w`, `l` and `/`. Its `a`, which approved reading a log
+      the box. These were the pane's `w`, `l` and `/` until R24.15.8. Its `a`, which approved reading a log
       file through a link, is gone, and the pane has no key that approves. A log that is a
       link to a file outside the scope is a question, "Read this log file?", over the panes
       like every other (R24.10): it names the link and the file it points at, and says that
