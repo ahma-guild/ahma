@@ -67,6 +67,9 @@ impl Document {
 pub enum Want {
     Folder,
     Document,
+    /// The files below a folder whose path has every word of this (root
+    /// SPEC R26.7).
+    Search(String),
 }
 
 /// One request to the session's worker. Its answer is taken only while it is
@@ -83,17 +86,30 @@ pub struct Ask {
 impl Ask {
     /// The tool that answers it, and its arguments.
     pub fn tool_call(&self) -> (&'static str, serde_json::Value) {
-        let tool = match self.want {
+        let mut arguments = serde_json::json!({
+            "root": self.root.display().to_string(),
+            "path": self.path.display().to_string(),
+        });
+        let tool = match &self.want {
             Want::Folder => "files_list",
             Want::Document => "files_read",
+            Want::Search(query) => {
+                arguments["query"] = serde_json::Value::String(query.clone());
+                "files_list"
+            }
         };
-        (
-            tool,
-            serde_json::json!({
-                "root": self.root.display().to_string(),
-                "path": self.path.display().to_string(),
-            }),
-        )
+        (tool, arguments)
+    }
+
+    /// A request for the files below the workspace `root` whose path has
+    /// every word of `query`: the `@` picker's (SPEC R24.17.1).
+    pub fn search(root: &Path, query: &str) -> Self {
+        Self {
+            id: next_id(),
+            want: Want::Search(query.to_string()),
+            root: root.to_path_buf(),
+            path: root.to_path_buf(),
+        }
     }
 }
 
@@ -347,6 +363,34 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A search by name is the listing tool with a query (root SPEC R26.7),
+    /// rooted where a listing is.
+    #[test]
+    fn a_search_asks_the_listing_tool_with_a_query() {
+        let root = tempfile::tempdir().unwrap();
+        let ask = Ask::search(root.path(), "plan md");
+        assert_eq!(ask.want, Want::Search("plan md".to_string()));
+        assert_eq!(
+            (ask.root.as_path(), ask.path.as_path()),
+            (root.path(), root.path())
+        );
+        let (tool, args) = ask.tool_call();
+        assert_eq!(tool, "files_list");
+        assert_eq!(args["query"], "plan md");
+        assert_eq!(args["root"], root.path().display().to_string());
+        assert_eq!(args["path"], root.path().display().to_string());
+
+        // A folder and a document carry no query.
+        let (_, folder) = FilesState::open(root.path(), "").unwrap();
+        assert!(folder.tool_call().1.get("query").is_none());
+
+        assert_ne!(
+            Ask::search(root.path(), "a").id,
+            Ask::search(root.path(), "a").id,
+            "two requests never share an id"
+        );
+    }
 
     fn listing_json(entries: &[(&str, bool)]) -> String {
         serde_json::json!({

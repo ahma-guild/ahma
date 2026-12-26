@@ -92,6 +92,9 @@ fn draw_modal(frame: &mut Frame, state: &AppState, theme: &Theme, full: Rect) {
             draw_log_line_detail(frame, state, detail, theme, full)
         }
         crate::state::ModalState::Files(files) => draw_files_view(frame, state, files, theme, full),
+        crate::state::ModalState::Mention(picker) => {
+            draw_mention_picker(frame, state, picker, theme, full)
+        }
     }
 }
 
@@ -2667,7 +2670,8 @@ fn input_placeholder_paragraph(
     // What the box is for, and the keys that start something else from it
     // (SPEC R24.15.1). Each is a key that works here.
     let dots = if unicode { "…" } else { "..." };
-    let placeholder = format!("Message {target}{dots} (/ commands · ? help · ! shell · # goal)");
+    let placeholder =
+        format!("Message {target}{dots} (/ commands · @ file · ? help · ! shell · # goal)");
     let text = if focused {
         let cursor = if unicode { "│" } else { "|" };
         format!("{}{}", cursor, placeholder)
@@ -3254,6 +3258,93 @@ fn draw_navigator(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect
     // highlighted row, so the list is drawn as given.
     let items = navigator_list_items(nav, desc_col, inner.width as usize, list_h as usize, theme);
     frame.render_widget(List::new(items), list_area);
+}
+
+// ─── The `@` file picker ──────────────────────────────────────────────────────
+
+/// The `@` file picker (SPEC R24.17): the navigator's shape, with what is
+/// typed after `@` on its own line and the files the worker found below it.
+fn draw_mention_picker(
+    frame: &mut Frame,
+    state: &AppState,
+    picker: &crate::mention::MentionPicker,
+    theme: &Theme,
+    area: Rect,
+) {
+    use crate::mention::Shown;
+
+    let w = 72u16.min(area.width);
+    let h = 20u16.min(area.height);
+    let popup = centered_rect(w, h, area);
+    frame.render_widget(Clear, popup);
+
+    // The keys that work here, where they work (SPEC R24.15.4).
+    let arrows = if state.unicode { "↑↓" } else { "Up/Down" };
+    let block = Block::default()
+        .title(Span::styled(" @ Files ", theme.title()))
+        .title_bottom(Span::styled(
+            format!(" {arrows} choose · Enter insert · Esc close "),
+            theme.dim(),
+        ))
+        .borders(Borders::ALL)
+        .border_style(theme.border_focused());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 {
+        return;
+    }
+
+    let cursor = overlay_bar_cursor(state.unicode);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!("@ {}{cursor}", picker.query()),
+            theme.running(),
+        )),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    if inner.height < 3 {
+        return;
+    }
+    render_horizontal_rule(
+        frame,
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        state.unicode,
+        theme,
+    );
+
+    let list_area = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+    let width = list_area.width as usize;
+    let note = |text: String| Line::from(Span::styled(format!(" {text}"), theme.dim()));
+    let lines: Vec<Line<'static>> = match picker.shown() {
+        Shown::Files(rows) => {
+            // The last row says when more matched than were sent.
+            let visible = (list_area.height as usize)
+                .saturating_sub(usize::from(picker.more))
+                .max(1);
+            let first = window_start(picker.selected, rows.len(), visible);
+            let mut lines: Vec<Line<'static>> = rows
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(visible)
+                .map(|(i, entry)| files_entry_row(entry, i == picker.selected, width, theme))
+                .collect();
+            if picker.more {
+                lines.push(note("More files match. Type more of the name.".to_string()));
+            }
+            lines
+        }
+        Shown::Searching => {
+            let dots = if state.unicode { "…" } else { "..." };
+            vec![note(format!("Searching{dots}"))]
+        }
+        Shown::NoMatch => vec![note("No file matches.".to_string())],
+        Shown::Failed(why) => wrap_words(why, width.saturating_sub(2))
+            .into_iter()
+            .map(note)
+            .collect(),
+    };
+    frame.render_widget(Paragraph::new(lines), list_area);
 }
 
 // ─── Inline picker overlay ────────────────────────────────────────────────────
@@ -6612,6 +6703,44 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
+    }
+
+    /// The file picker shows what is typed, the files found with `/` between
+    /// their parts, and the keys that work there (SPEC R24.15.4).
+    #[test]
+    fn the_file_picker_lists_what_was_found_and_names_its_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        let (mut picker, ask) = crate::mention::MentionPicker::open(root.path());
+        state.modal = crate::state::ModalState::Mention(picker.clone());
+        let searching = render_full_screen(&state, 100, 30).join("\n");
+        assert!(searching.contains("Searching"), "{searching}");
+
+        let _ = picker.type_char('p');
+        let listing = serde_json::json!({
+            "path": "unused",
+            "entries": [
+                {"name": "docs/plan.md", "is_dir": false, "size_bytes": 4200},
+                {"name": "src/plan.rs", "is_dir": false, "size_bytes": 10},
+            ],
+            "truncated": true,
+        })
+        .to_string();
+        let _ = picker.answer(ask.id, Ok(listing));
+        state.modal = crate::state::ModalState::Mention(picker);
+        let screen = render_full_screen(&state, 100, 30).join("\n");
+        for shown in [
+            "@ p",
+            "docs/plan.md",
+            "4.2 kB",
+            "src/plan.rs",
+            "More files match",
+        ] {
+            assert!(screen.contains(shown), "no {shown}: {screen}");
+        }
+        for key in ["Enter insert", "Esc close"] {
+            assert!(screen.contains(key), "the bottom edge says {key}: {screen}");
+        }
     }
 
     /// After the first `a`, the approval says what a second press saves, and

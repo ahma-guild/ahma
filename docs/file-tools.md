@@ -93,7 +93,9 @@ do not.
 | `files_read` | `path`, `root` | The whole file exactly as it is on disk, with no line numbers; refused above 1 MiB, for a binary file and for a folder |
 
 `ahma tui`'s `/files` view is the first panel that uses them
-([Browsing files](tui.md#browsing-files)).
+([Browsing files](tui.md#browsing-files)). The list that `@` opens in its
+message box uses `files_list` with `query`
+([Naming a file with `@`](tui.md#naming-a-file-with-)).
 
 Both need `path` and `root`, the folder the panel is rooted at, as absolute
 paths. A surface reads through the session's own MCP worker and never by
