@@ -3118,7 +3118,7 @@ mod session_logic_tests {
     /// The lines of `source` where a log macro names a session id outside a
     /// `SessionLabel(…)`: a name that holds `session_id`, in the arguments or
     /// inside the message's braces, or a read of a field called `id`.
-    fn raw_session_ids_in_log_macros(source: &str) -> Vec<usize> {
+    fn log_calls_without_a_label(source: &str) -> Vec<usize> {
         let mut lines: Vec<usize> = log_macro_calls(source)
             .into_iter()
             .filter(|(_, call)| {
@@ -3136,7 +3136,7 @@ mod session_logic_tests {
     fn the_log_scan_sees_a_raw_session_id_and_accepts_a_label() {
         let opener = ["warn", "!("].concat();
         let call = |args: &str| format!("    {opener}{args});\n");
-        let seen = |args: &str| !raw_session_ids_in_log_macros(&call(args)).is_empty();
+        let seen = |args: &str| !log_calls_without_a_label(&call(args)).is_empty();
 
         assert!(seen("session_id = %session_id, \"gone\""), "a raw field");
         assert!(seen("\"ended {}\", session.id"), "a field read");
@@ -3166,7 +3166,7 @@ mod session_logic_tests {
 
         // The line reported is the line the call starts on.
         let second = format!("\n{}", call("session_id = %session_id, \"gone\""));
-        assert_eq!(raw_session_ids_in_log_macros(&second), vec![2]);
+        assert_eq!(log_calls_without_a_label(&second), vec![2]);
     }
 
     /// R-LOG.11: no log macro in the bridge formats a session id. A session is
@@ -3184,7 +3184,7 @@ mod session_logic_tests {
             ("request_handler.rs", include_str!("request_handler.rs")),
             ("session.rs", include_str!("session.rs")),
         ] {
-            let lines = raw_session_ids_in_log_macros(source);
+            let lines = log_calls_without_a_label(source);
             assert!(
                 lines.is_empty(),
                 "{file}: a log macro names a session id without SessionLabel on line(s) \
