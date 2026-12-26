@@ -144,6 +144,12 @@ pub enum SourceEvent {
         phase: String,
         detail: String,
     },
+    /// An event of one chat turn, marked with that turn's id. It is this
+    /// session's only while its own turn has that id (SPEC R-HUB.15).
+    ForTurn {
+        turn_id: String,
+        event: Box<SourceEvent>,
+    },
 }
 
 #[derive(Debug, Clone)]

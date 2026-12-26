@@ -46,6 +46,11 @@ pub const CTRL_C_QUIT_WINDOW: std::time::Duration = std::time::Duration::from_se
 /// server event, this exists from the moment the prompt is sent.
 #[derive(Debug, Clone)]
 pub struct ChatTurn {
+    /// This turn's own id, made here and sent with the prompt. The worker
+    /// marks what the turn streams back with it, so a reply marked for
+    /// another turn (another surface's, or one cancelled here a moment ago)
+    /// is not taken for this one's (SPEC R-HUB.15).
+    pub id: String,
     pub started: std::time::Instant,
     /// Last event of any kind for this turn; drives the stall hint.
     pub last_event: std::time::Instant,
@@ -94,6 +99,7 @@ impl ChatTurn {
     pub fn new(target_instance: Option<String>) -> Self {
         let now = std::time::Instant::now();
         Self {
+            id: uuid::Uuid::new_v4().to_string(),
             started: now,
             last_event: now,
             target_instance,

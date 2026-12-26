@@ -471,6 +471,52 @@ pub enum HubRelay {
     ChatStatus { phase: String, detail: String },
 }
 
+impl HubRelay {
+    /// Whether this message is part of one chat turn's stream, and so is
+    /// marked with the turn's id when the prompt carried one (SPEC R-HUB.15).
+    /// A question is not: it is put to every surface a person is watching
+    /// (R-PERM.3), whoever started the turn that raised it.
+    ///
+    /// Written without a catch-all, so a message added to [`HubRelay`] has to
+    /// be placed on one side or the other here before it compiles.
+    pub fn belongs_to_a_turn(&self) -> bool {
+        match self {
+            Self::ChatToken { .. }
+            | Self::ChatThinking { .. }
+            | Self::ToolCallStarted { .. }
+            | Self::ToolCallFinished { .. }
+            | Self::Usage { .. }
+            | Self::AgentDone
+            | Self::AgentError { .. }
+            | Self::Truncated { .. }
+            | Self::ChatStatus { .. } => true,
+            Self::ApprovalRequested { .. }
+            | Self::ScopeGrantRequested { .. }
+            | Self::WebApprovalRequested { .. } => false,
+        }
+    }
+}
+
+/// A relayed message marked with the chat turn it belongs to (SPEC R-HUB.15).
+///
+/// The hub sends every relayed message to every subscriber, and an instance
+/// can run turns for more than one surface, so without a mark a surface with a
+/// turn in flight cannot tell its own reply from another's. The surface makes
+/// an id for each prompt; the instance puts it on everything that turn streams
+/// back; a surface drops what carries another turn's id.
+///
+/// **On the wire this is the relayed message with one more field**:
+/// `{"type":"ChatToken","token":"…","turn_id":"…"}`. A build that predates it
+/// reads the same bytes as the plain [`HubRelay`] and ignores the field, which
+/// is what it did before (R24.5). `relay_wire_compat` pins the bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnRelay {
+    /// First, so the `type` tag still leads the object.
+    #[serde(flatten)]
+    pub relay: HubRelay,
+    pub turn_id: String,
+}
+
 impl From<HubRelay> for ClientMsg {
     fn from(relay: HubRelay) -> Self {
         ClientMsg::Relay(relay)
@@ -480,6 +526,40 @@ impl From<HubRelay> for ClientMsg {
 impl From<HubRelay> for HubMsg {
     fn from(relay: HubRelay) -> Self {
         HubMsg::Relay(relay)
+    }
+}
+
+impl ClientMsg {
+    /// Mark this message as part of the chat turn `turn_id`, when it is part
+    /// of a turn's stream at all ([`HubRelay::belongs_to_a_turn`]). Anything
+    /// else, and everything when the prompt carried no id, is returned as it
+    /// came.
+    pub fn for_turn(self, turn_id: Option<&str>) -> Self {
+        match (self, turn_id) {
+            (Self::Relay(relay), Some(turn_id)) if relay.belongs_to_a_turn() => {
+                Self::TurnRelay(TurnRelay {
+                    relay,
+                    turn_id: turn_id.to_string(),
+                })
+            }
+            (msg, _) => msg,
+        }
+    }
+}
+
+impl HubMsg {
+    /// As [`ClientMsg::for_turn`], for a message the hub itself sends about a
+    /// turn (a prompt it could not route).
+    pub fn for_turn(self, turn_id: Option<&str>) -> Self {
+        match (self, turn_id) {
+            (Self::Relay(relay), Some(turn_id)) if relay.belongs_to_a_turn() => {
+                Self::TurnRelay(TurnRelay {
+                    relay,
+                    turn_id: turn_id.to_string(),
+                })
+            }
+            (msg, _) => msg,
+        }
     }
 }
 
@@ -556,6 +636,12 @@ pub enum ClientMsg {
         /// falling back to the single-candidate rule (SPEC R-HUB.6).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_session_id: Option<String>,
+        /// The id the surface made for this turn. The instance marks what the
+        /// turn streams back with it ([`TurnRelay`]), so a surface can tell
+        /// its own reply from another's (SPEC R-HUB.15). Absent from a surface
+        /// that predates it, whose reply is then unmarked, as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     /// Stop the agent turn running on an instance (Esc / Ctrl-C in the TUI).
     /// The instance answers with one `AgentError` naming the cancellation, so
@@ -565,6 +651,11 @@ pub enum ClientMsg {
         /// As for [`ClientMsg::SubmitPrompt`]: the sender's own MCP session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_session_id: Option<String>,
+        /// The turn to stop. An instance running a different turn by then
+        /// leaves it alone: a cancel and the next prompt travel on separate
+        /// connections, so the cancel can arrive second (SPEC R-HUB.15).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     /// Cancel an operation on the instance that owns it. Operation ids are
     /// unique only per instance, and a TUI's own MCP session cannot see
@@ -634,6 +725,11 @@ pub enum ClientMsg {
     /// A message the hub forwards to every subscriber untouched. Flattened onto
     /// the wire, so each [`HubRelay`] variant is its own `"type"` exactly as when
     /// these were written out here one by one.
+    ///
+    /// [`Self::TurnRelay`] is tried first: it is the same message with a
+    /// `turn_id`, and falls through to this one when there is none.
+    #[serde(untagged)]
+    TurnRelay(TurnRelay),
     #[serde(untagged)]
     Relay(HubRelay),
 }
@@ -667,9 +763,18 @@ pub enum HubMsg {
         system_prompt: Option<String>,
         provider: Option<String>,
         model: Option<String>,
+        /// See [`ClientMsg::SubmitPrompt`]'s `turn_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     /// Forward a TUI's turn cancellation to the instance running the turn.
-    CancelPrompt,
+    /// `{"type":"CancelPrompt"}` on the wire when there is no id, as it was
+    /// when this carried nothing.
+    CancelPrompt {
+        /// See [`ClientMsg::CancelPrompt`]'s `turn_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
     /// Forward a TUI's operation cancel to the instance that owns it.
     CancelOperation { op_id: String },
     /// Forward user approval to registered instance.
@@ -717,6 +822,10 @@ pub enum HubMsg {
     /// A message forwarded from the instance to every subscriber untouched.
     /// Flattened onto the wire, so each [`HubRelay`] variant is its own `"type"`
     /// exactly as when these were written out here one by one.
+    ///
+    /// [`Self::TurnRelay`] is tried first, as in [`ClientMsg`].
+    #[serde(untagged)]
+    TurnRelay(TurnRelay),
     #[serde(untagged)]
     Relay(HubRelay),
 }
@@ -2655,22 +2764,22 @@ where
             model,
             target_instance_id,
             origin_session_id,
+            turn_id,
         } => {
-            route_submit_prompt(
-                &hub,
-                target_instance_id,
-                origin_session_id,
+            let run = HubMsg::RunPrompt {
                 messages,
                 system_prompt,
                 provider,
                 model,
-            )
-            .await
+                turn_id,
+            };
+            route_submit_prompt(&hub, target_instance_id, origin_session_id, run).await
         }
 
         ClientMsg::CancelPrompt {
             target_instance_id,
             origin_session_id,
+            turn_id,
         } => {
             if let Some(tid) = resolve_target_from(
                 &hub,
@@ -2681,7 +2790,7 @@ where
             .into_instance()
                 && let Some(tx) = hub.instance_txs.lock().await.get(&tid)
             {
-                let _ = tx.send(HubMsg::CancelPrompt).await;
+                let _ = tx.send(HubMsg::CancelPrompt { turn_id }).await;
             }
         }
 
@@ -2766,19 +2875,22 @@ where
 const ORIGIN_REGISTRATION_WAIT: Duration = Duration::from_secs(10);
 const ORIGIN_REGISTRATION_POLL: Duration = Duration::from_millis(50);
 
-/// Route a `SubmitPrompt` to the chosen instance. Every failure path must
-/// broadcast an `AgentError` so the TUI stops its elapsed counter and shows
-/// feedback — silently dropping the prompt leaves the user staring at a
-/// forever-incrementing timer with no answer and no error.
+/// Route a `SubmitPrompt`, as the [`HubMsg::RunPrompt`] it becomes, to the
+/// chosen instance. Every failure path must broadcast an `AgentError` so the
+/// TUI stops its elapsed counter and shows feedback — silently dropping the
+/// prompt leaves the user staring at a forever-incrementing timer with no
+/// answer and no error. The refusal carries the prompt's turn id when it had
+/// one, so it ends that turn and no other surface's (SPEC R-HUB.15).
 async fn route_submit_prompt(
     hub: &Arc<Hub>,
     target_instance_id: Option<String>,
     origin_session_id: Option<String>,
-    messages: Vec<HubChatMessage>,
-    system_prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
+    run: HubMsg,
 ) {
+    let turn_id = match &run {
+        HubMsg::RunPrompt { turn_id, .. } => turn_id.clone(),
+        _ => None,
+    };
     let resolution = resolve_prompt_target(
         hub,
         target_instance_id.as_deref(),
@@ -2788,15 +2900,7 @@ async fn route_submit_prompt(
 
     let delivered = match &resolution {
         Resolution::Instance(tid) => match hub.instance_txs.lock().await.get(tid).cloned() {
-            Some(tx) => tx
-                .send(HubMsg::RunPrompt {
-                    messages,
-                    system_prompt,
-                    provider,
-                    model,
-                })
-                .await
-                .is_ok(),
+            Some(tx) => tx.send(run).await.is_ok(),
             None => false,
         },
         Resolution::Gone | Resolution::NoCandidate | Resolution::Ambiguous(_) => false,
@@ -2804,10 +2908,11 @@ async fn route_submit_prompt(
 
     if !delivered {
         warn!("hub: SubmitPrompt could not be routed ({resolution:?})");
-        let _ = hub.broadcast.send(HubMsg::Relay(HubRelay::AgentError {
+        let refusal = HubMsg::Relay(HubRelay::AgentError {
             error: unroutable_prompt_message(&resolution),
             transient: false,
-        }));
+        });
+        let _ = hub.broadcast.send(refusal.for_turn(turn_id.as_deref()));
     }
 }
 
@@ -3182,48 +3287,15 @@ async fn serve_instance<R, W>(
                     // HubRelay message reaches subscribers without this loop
                     // being edited — and cannot be half-added.
                     Ok(ClientMsg::Relay(relay)) => {
-                        // Relays with a side effect: remember the question so a
-                        // TUI attaching mid-prompt is still shown it, and record
-                        // which instance asked so the answer goes back to that
-                        // session and no other (SPEC R-HUB.6).
-                        match &relay {
-                            HubRelay::ApprovalRequested {
-                                id: call_id,
-                                tool,
-                                args,
-                                workspace,
-                            } => {
-                                hub.pending_approvals.lock().await.insert(
-                                    id.clone(),
-                                    PendingApproval {
-                                        id: call_id.clone(),
-                                        tool: tool.clone(),
-                                        args: args.clone(),
-                                        workspace: workspace.clone(),
-                                    },
-                                );
-                                hub.pending_decisions
-                                    .lock()
-                                    .await
-                                    .insert(call_id.clone(), id.clone());
-                            }
-                            HubRelay::ScopeGrantRequested { request } => {
-                                hub.pending_decisions
-                                    .lock()
-                                    .await
-                                    .insert(request.decision_id.clone(), id.clone());
-                                hub.remember_question(&request.decision_id, &id, &relay).await;
-                            }
-                            HubRelay::WebApprovalRequested { request } => {
-                                hub.pending_decisions
-                                    .lock()
-                                    .await
-                                    .insert(request.decision_id.clone(), id.clone());
-                                hub.remember_question(&request.decision_id, &id, &relay).await;
-                            }
-                            _ => {}
-                        }
+                        note_relayed_question(hub, &id, &relay).await;
                         let _ = hub.broadcast.send(HubMsg::Relay(relay));
+                    }
+                    // The same, marked with the turn it belongs to. The mark
+                    // travels on untouched: the surface that started that turn
+                    // is the one that knows it (SPEC R-HUB.15).
+                    Ok(ClientMsg::TurnRelay(turn)) => {
+                        note_relayed_question(hub, &id, &turn.relay).await;
+                        let _ = hub.broadcast.send(HubMsg::TurnRelay(turn));
                     }
                     Ok(ClientMsg::Unregister) | Err(_) => break,
 
@@ -3323,6 +3395,52 @@ async fn serve_instance<R, W>(
         .broadcast
         .send(HubMsg::InstanceUnregistered { id: id.clone() });
     info!("hub: instance unregistered id={id}");
+}
+
+/// What the hub keeps about a relayed message before forwarding it: a question
+/// is remembered so a TUI attaching mid-prompt is still shown it, and the
+/// instance that asked is recorded so the answer goes back to that session and
+/// no other (SPEC R-HUB.6). Anything else is forwarded and forgotten.
+async fn note_relayed_question(hub: &Arc<Hub>, instance_id: &str, relay: &HubRelay) {
+    match relay {
+        HubRelay::ApprovalRequested {
+            id: call_id,
+            tool,
+            args,
+            workspace,
+        } => {
+            hub.pending_approvals.lock().await.insert(
+                instance_id.to_string(),
+                PendingApproval {
+                    id: call_id.clone(),
+                    tool: tool.clone(),
+                    args: args.clone(),
+                    workspace: workspace.clone(),
+                },
+            );
+            hub.pending_decisions
+                .lock()
+                .await
+                .insert(call_id.clone(), instance_id.to_string());
+        }
+        HubRelay::ScopeGrantRequested { request } => {
+            hub.pending_decisions
+                .lock()
+                .await
+                .insert(request.decision_id.clone(), instance_id.to_string());
+            hub.remember_question(&request.decision_id, instance_id, relay)
+                .await;
+        }
+        HubRelay::WebApprovalRequested { request } => {
+            hub.pending_decisions
+                .lock()
+                .await
+                .insert(request.decision_id.clone(), instance_id.to_string());
+            hub.remember_question(&request.decision_id, instance_id, relay)
+                .await;
+        }
+        _ => {}
+    }
 }
 
 /// Serve a TUI subscriber: send the current instance list, replay retained op
@@ -3812,6 +3930,7 @@ mod tests {
                 model: None,
                 target_instance_id: None,
                 origin_session_id: None,
+                turn_id: None,
             },
         )
         .await
@@ -3917,6 +4036,204 @@ mod tests {
             model: None,
             target_instance_id: None,
             origin_session_id: origin_session_id.map(str::to_string),
+            turn_id: None,
+        }
+    }
+
+    /// The same prompt, as a surface that names its turn sends it.
+    fn prompt_for_turn(origin_session_id: Option<&str>, turn: &str) -> ClientMsg {
+        let ClientMsg::SubmitPrompt {
+            messages,
+            system_prompt,
+            provider,
+            model,
+            target_instance_id,
+            origin_session_id,
+            ..
+        } = prompt_from(origin_session_id)
+        else {
+            unreachable!()
+        };
+        ClientMsg::SubmitPrompt {
+            messages,
+            system_prompt,
+            provider,
+            model,
+            target_instance_id,
+            origin_session_id,
+            turn_id: Some(turn.to_string()),
+        }
+    }
+
+    /// The next message a subscriber is sent that is part of a chat turn,
+    /// marked or not.
+    async fn next_turn_message<R: tokio::io::AsyncRead + Unpin>(
+        subscriber: &mut BufReader<R>,
+    ) -> HubMsg {
+        let deadline = std::time::Instant::now() + TestTimeouts::scale_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let msg = tokio::time::timeout(remaining, recv_msg::<_, HubMsg>(subscriber))
+                .await
+                .expect("a message about the turn should reach the subscriber")
+                .expect("subscriber connection open");
+            match &msg {
+                HubMsg::TurnRelay(_) => return msg,
+                HubMsg::Relay(relay) if relay.belongs_to_a_turn() => return msg,
+                _ => {}
+            }
+        }
+    }
+
+    /// A surface names its turn, and the name reaches the worker that runs it:
+    /// the worker is the one that marks the reply (SPEC R-HUB.15).
+    #[tokio::test]
+    async fn a_prompts_turn_id_reaches_the_instance_that_runs_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("turn.sock");
+        start_hub(&sock).await;
+        let (mut own, _ow) = register_session_instance(&sock, "sess-surface").await;
+        wait_for_instance_count(&sock, 1).await;
+
+        let mut surface = connect_to_hub_at(&sock).await.unwrap();
+        send_msg(
+            &mut surface,
+            &prompt_for_turn(Some("sess-surface"), "turn-7"),
+        )
+        .await
+        .unwrap();
+        match tokio::time::timeout(TestTimeouts::scale_secs(2), recv_instance_msg(&mut own)).await {
+            Ok(HubMsg::RunPrompt { turn_id, .. }) => {
+                assert_eq!(turn_id.as_deref(), Some("turn-7"));
+            }
+            other => panic!("the worker should be handed the prompt, got {other:?}"),
+        }
+
+        // A cancel names the turn it stops, too.
+        let mut cancel = connect_to_hub_at(&sock).await.unwrap();
+        send_msg(
+            &mut cancel,
+            &ClientMsg::CancelPrompt {
+                target_instance_id: None,
+                origin_session_id: Some("sess-surface".into()),
+                turn_id: Some("turn-7".into()),
+            },
+        )
+        .await
+        .unwrap();
+        match tokio::time::timeout(TestTimeouts::scale_secs(2), recv_instance_msg(&mut own)).await {
+            Ok(HubMsg::CancelPrompt { turn_id }) => {
+                assert_eq!(turn_id.as_deref(), Some("turn-7"));
+            }
+            other => panic!("the worker should be told which turn to stop, got {other:?}"),
+        }
+    }
+
+    /// What a worker marks with a turn reaches a subscriber still marked, so
+    /// a surface can tell its own reply from another's. A question raised
+    /// inside a marked message is still remembered for a surface that
+    /// attaches later: the mark must not cost the hub its bookkeeping.
+    #[tokio::test]
+    async fn a_marked_reply_reaches_subscribers_with_its_turn_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("marked.sock");
+        start_hub(&sock).await;
+        let (_own, mut worker) = register_session_instance(&sock, "sess-surface").await;
+        wait_for_instance_count(&sock, 1).await;
+
+        let mut sub = connect_to_hub_at(&sock).await.unwrap();
+        send_msg(&mut sub, &ClientMsg::Subscribe).await.unwrap();
+        let mut sub_reader = BufReader::new(sub);
+        let _list = recv_msg::<_, HubMsg>(&mut sub_reader).await.unwrap();
+
+        send_msg(
+            &mut worker,
+            &ClientMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::ChatToken { token: "hi".into() },
+                turn_id: "turn-7".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        match next_turn_message(&mut sub_reader).await {
+            HubMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::ChatToken { token },
+                turn_id,
+            }) => {
+                assert_eq!(token, "hi");
+                assert_eq!(turn_id, "turn-7");
+            }
+            other => panic!("the token should arrive marked, got {other:?}"),
+        }
+
+        send_msg(
+            &mut worker,
+            &ClientMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::ApprovalRequested {
+                    id: "call-1".into(),
+                    tool: "cargo".into(),
+                    args: "{}".into(),
+                    workspace: None,
+                },
+                turn_id: "turn-7".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        // A surface that attaches after the question was asked is shown it.
+        let deadline = std::time::Instant::now() + TestTimeouts::scale_secs(5);
+        'attached: loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a later subscriber was never shown the question"
+            );
+            let mut late = connect_to_hub_at(&sock).await.unwrap();
+            send_msg(&mut late, &ClientMsg::Subscribe).await.unwrap();
+            let mut late_reader = BufReader::new(late);
+            while let Ok(Ok(msg)) = tokio::time::timeout(
+                TestTimeouts::poll_interval(),
+                recv_msg::<_, HubMsg>(&mut late_reader),
+            )
+            .await
+            {
+                if matches!(
+                    msg,
+                    HubMsg::Relay(HubRelay::ApprovalRequested { ref id, .. }) if id == "call-1"
+                ) {
+                    break 'attached;
+                }
+            }
+        }
+    }
+
+    /// The hub's own refusal of a prompt is about that turn, and says so: an
+    /// unmarked one ended the turn of every surface that had one in flight.
+    #[tokio::test]
+    async fn a_prompt_the_hub_cannot_route_is_refused_for_its_turn_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("refused.sock");
+        start_hub(&sock).await;
+        let (_a, _aw) = register_session_instance(&sock, "sess-a").await;
+        let (_b, _bw) = register_session_instance(&sock, "sess-b").await;
+        wait_for_instance_count(&sock, 2).await;
+
+        let mut sub = connect_to_hub_at(&sock).await.unwrap();
+        send_msg(&mut sub, &ClientMsg::Subscribe).await.unwrap();
+        let mut sub_reader = BufReader::new(sub);
+
+        let mut surface = connect_to_hub_at(&sock).await.unwrap();
+        send_msg(&mut surface, &prompt_for_turn(None, "turn-9"))
+            .await
+            .unwrap();
+        match next_turn_message(&mut sub_reader).await {
+            HubMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::AgentError { error, .. },
+                turn_id,
+            }) => {
+                assert!(error.contains("2 ahma instances"), "{error}");
+                assert_eq!(turn_id, "turn-9");
+            }
+            other => panic!("the refusal should name its turn, got {other:?}"),
         }
     }
 
@@ -4036,12 +4353,13 @@ mod tests {
             &ClientMsg::CancelPrompt {
                 target_instance_id: None,
                 origin_session_id: Some("sess-surface".into()),
+                turn_id: None,
             },
         )
         .await
         .unwrap();
         match tokio::time::timeout(TestTimeouts::scale_secs(2), recv_instance_msg(&mut own)).await {
-            Ok(HubMsg::CancelPrompt) => {}
+            Ok(HubMsg::CancelPrompt { .. }) => {}
             other => panic!("expected CancelPrompt on the surface's worker, got {other:?}"),
         }
     }
@@ -6799,6 +7117,7 @@ mod tests {
                 model: Some("m".into()),
                 target_instance_id: None,
                 origin_session_id: None,
+                turn_id: None,
             },
         )
         .await
@@ -6809,6 +7128,7 @@ mod tests {
                 system_prompt,
                 provider,
                 model,
+                ..
             } => {
                 assert_eq!(messages.len(), 1);
                 assert_eq!(system_prompt.as_deref(), Some("sys"));
@@ -6825,12 +7145,13 @@ mod tests {
             &ClientMsg::CancelPrompt {
                 target_instance_id: None,
                 origin_session_id: None,
+                turn_id: None,
             },
         )
         .await
         .unwrap();
         match recv_instance_msg(&mut irdr).await {
-            HubMsg::CancelPrompt => {}
+            HubMsg::CancelPrompt { .. } => {}
             other => panic!("expected CancelPrompt, got {other:?}"),
         }
 
@@ -7310,6 +7631,158 @@ mod relay_wire_compat {
                 total_tokens: 3,
                 ..
             })
+        ));
+    }
+
+    fn marked(relay: HubRelay) -> TurnRelay {
+        TurnRelay {
+            relay,
+            turn_id: "t1".into(),
+        }
+    }
+
+    /// A marked message is the plain one with a `turn_id` beside its fields:
+    /// no envelope, the tag still first, the same bytes in both directions.
+    #[test]
+    fn a_marked_relay_is_the_plain_one_with_one_more_field() {
+        assert_same_bytes_both_directions(
+            ClientMsg::TurnRelay(marked(HubRelay::ChatToken { token: "hi".into() })),
+            HubMsg::TurnRelay(marked(HubRelay::ChatToken { token: "hi".into() })),
+            json!({"type": "ChatToken", "token": "hi", "turn_id": "t1"}),
+        );
+        assert_same_bytes_both_directions(
+            ClientMsg::TurnRelay(marked(HubRelay::AgentDone)),
+            HubMsg::TurnRelay(marked(HubRelay::AgentDone)),
+            json!({"type": "AgentDone", "turn_id": "t1"}),
+        );
+        assert_same_bytes_both_directions(
+            ClientMsg::TurnRelay(marked(HubRelay::AgentError {
+                error: "boom".into(),
+                transient: false,
+            })),
+            HubMsg::TurnRelay(marked(HubRelay::AgentError {
+                error: "boom".into(),
+                transient: false,
+            })),
+            json!({"type": "AgentError", "error": "boom", "turn_id": "t1"}),
+        );
+    }
+
+    /// Both ways across an upgrade. A build that predates the mark reads a
+    /// marked message as the plain one (that is [`HubRelay`] itself, which is
+    /// all such a build has), and this build reads an unmarked message as it
+    /// always did.
+    #[test]
+    fn a_marked_relay_is_read_by_a_build_without_the_mark_and_the_reverse() {
+        let wire = r#"{"type":"Usage","prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"turn_id":"t1"}"#;
+        let old: HubRelay = serde_json::from_str(wire).unwrap();
+        assert!(matches!(
+            old,
+            HubRelay::Usage {
+                total_tokens: 3,
+                ..
+            }
+        ));
+        let new: HubMsg = serde_json::from_str(wire).unwrap();
+        assert!(matches!(
+            new,
+            HubMsg::TurnRelay(TurnRelay { relay: HubRelay::Usage { total_tokens: 3, .. }, ref turn_id })
+                if turn_id == "t1"
+        ));
+        let new: ClientMsg = serde_json::from_str(wire).unwrap();
+        assert!(matches!(new, ClientMsg::TurnRelay(_)));
+
+        let unmarked: HubMsg =
+            serde_json::from_str(r#"{"type":"ChatToken","token":"hi"}"#).unwrap();
+        assert!(matches!(
+            unmarked,
+            HubMsg::Relay(HubRelay::ChatToken { .. })
+        ));
+        let unmarked: ClientMsg =
+            serde_json::from_str(r#"{"type":"ChatToken","token":"hi"}"#).unwrap();
+        assert!(matches!(
+            unmarked,
+            ClientMsg::Relay(HubRelay::ChatToken { .. })
+        ));
+    }
+
+    /// A prompt and a cancel that name no turn are the bytes they were, and
+    /// the cancel a hub forwards is still the bare tag a worker that predates
+    /// the id reads. Such a worker's `CancelPrompt` had no fields at all, so
+    /// the shape it has is spelled out here to show it accepts the id too.
+    #[test]
+    fn prompts_and_cancels_without_a_turn_keep_their_wire_bytes() {
+        assert_eq!(
+            serde_json::to_value(HubMsg::CancelPrompt { turn_id: None }).unwrap(),
+            json!({"type": "CancelPrompt"})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMsg::CancelPrompt {
+                target_instance_id: None,
+                origin_session_id: None,
+                turn_id: None,
+            })
+            .unwrap(),
+            json!({"type": "CancelPrompt", "target_instance_id": null})
+        );
+        let run = serde_json::to_value(HubMsg::RunPrompt {
+            messages: vec![],
+            system_prompt: None,
+            provider: None,
+            model: None,
+            turn_id: None,
+        })
+        .unwrap();
+        assert!(run.get("turn_id").is_none(), "{run}");
+
+        let bare: HubMsg = serde_json::from_str(r#"{"type":"CancelPrompt"}"#).unwrap();
+        assert!(matches!(bare, HubMsg::CancelPrompt { turn_id: None }));
+
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "type")]
+        enum BeforeTheId {
+            CancelPrompt,
+        }
+        let named = serde_json::to_string(&HubMsg::CancelPrompt {
+            turn_id: Some("t1".into()),
+        })
+        .unwrap();
+        serde_json::from_str::<BeforeTheId>(&named)
+            .expect("a worker that predates the id still reads the cancel");
+    }
+
+    /// Only what a turn streams is marked. A question goes to every surface a
+    /// person is watching, whoever's turn raised it, and a prompt that named
+    /// no turn is answered unmarked, as before.
+    #[test]
+    fn only_a_turns_own_stream_is_marked() {
+        let token = ClientMsg::Relay(HubRelay::ChatToken { token: "hi".into() });
+        assert!(matches!(
+            token.clone().for_turn(Some("t1")),
+            ClientMsg::TurnRelay(TurnRelay { relay: HubRelay::ChatToken { .. }, ref turn_id })
+                if turn_id == "t1"
+        ));
+        assert!(matches!(
+            token.for_turn(None),
+            ClientMsg::Relay(HubRelay::ChatToken { .. })
+        ));
+        let question = ClientMsg::Relay(HubRelay::ApprovalRequested {
+            id: "c".into(),
+            tool: "t".into(),
+            args: "{}".into(),
+            workspace: None,
+        });
+        assert!(matches!(
+            question.for_turn(Some("t1")),
+            ClientMsg::Relay(HubRelay::ApprovalRequested { .. })
+        ));
+        assert!(matches!(
+            ClientMsg::Pong { seq: 1 }.for_turn(Some("t1")),
+            ClientMsg::Pong { seq: 1 }
+        ));
+        assert!(matches!(
+            HubMsg::Relay(HubRelay::AgentDone).for_turn(Some("t1")),
+            HubMsg::TurnRelay(TurnRelay { relay: HubRelay::AgentDone, ref turn_id }) if turn_id == "t1"
         ));
     }
 }

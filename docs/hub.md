@@ -40,6 +40,21 @@ hooked command ─────────────────────�
                                W1   W2   W3   W4      one locked scope each
 ```
 
+## Whose reply is whose
+
+The hub sends what a worker streams to every surface that is watching, and one worker can be
+asked for a chat turn by more than one of them ("Chat with this window" in `ahma tui`). So each
+turn has an id. The surface that starts the turn makes it, the worker puts it on everything the
+turn streams back, and a surface shows only what carries its own turn's id (SPEC R-HUB.15).
+
+Two surfaces with turns running at once, say `ahma tui` and `ahma web`, each see their own
+reply. One's error does not end the other's turn, and a turn you cancelled cannot end the next
+one you start. A permission question is different: it goes to every surface you have open,
+whoever's turn raised it.
+
+A worker from an ahma that predates the id marks nothing, so its reply is shown by every
+surface with a turn running, as it was before. That lasts until that session is restarted.
+
 ## Where it lives
 
 A per-user runtime directory — `$XDG_RUNTIME_DIR/ahma`, else `~/.ahma`;
