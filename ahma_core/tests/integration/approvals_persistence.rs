@@ -30,10 +30,12 @@
 
 use std::path::{Path, PathBuf};
 
+use ahma_common::approver::ApproverSurface;
 use ahma_common::config::AhmaSettings;
 use ahma_common::permissions::workspace_key;
 use ahma_core::approvals::{
     GrantStatus, grant_status, is_tool_approved, reask_note, remember_tool_approval,
+    remember_tool_approval_from, trust_workspace_from,
 };
 use tempfile::TempDir;
 
@@ -53,6 +55,62 @@ fn grants_for(file: &Path, workspace: &Path) -> Vec<String> {
         .find(|a| a.workspace == key)
         .map(|a| a.tools.clone())
         .unwrap_or_default()
+}
+
+/// Who a saved answer for `workspace` is recorded as given by.
+fn surface_for(file: &Path, workspace: &Path) -> Option<String> {
+    let settings = AhmaSettings::load_from_result(file).expect("ledger should parse");
+    let key = workspace_key(workspace);
+    settings
+        .permissions
+        .tool_approvals
+        .iter()
+        .find(|a| a.workspace == key)
+        .and_then(|a| a.surface.clone())
+}
+
+/// A saved answer records the surface that gave it (root SPEC R-GUI.7), in
+/// the settings entry and in the audit record. Both were written as `tui`
+/// whoever asked, so an "always allow" or a folder trust given in ahma's own
+/// window would have been recorded as the terminal's.
+#[test]
+fn a_saved_answer_records_the_surface_that_gave_it() {
+    let home = TempDir::new().unwrap();
+    // SAFETY: nextest runs this test in its own process; set before any read.
+    unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+    let file = settings_file(home.path());
+    let last_audit_surface = || {
+        let path = ahma_common::permissions::audit_path().expect("an audit log path");
+        ahma_common::permissions::read_audit_entries(&path)
+            .last()
+            .and_then(|entry| entry.surface.clone())
+    };
+
+    let window_ws = TempDir::new().unwrap();
+    remember_tool_approval_from(window_ws.path(), "cargo_build", &ApproverSurface::Desktop)
+        .expect("saved");
+    assert_eq!(
+        surface_for(&file, window_ws.path()).as_deref(),
+        Some("desktop")
+    );
+    assert_eq!(last_audit_surface().as_deref(), Some("desktop"));
+
+    let trusted_ws = TempDir::new().unwrap();
+    trust_workspace_from(trusted_ws.path(), &ApproverSurface::Desktop).expect("trusted");
+    assert_eq!(
+        surface_for(&file, trusted_ws.path()).as_deref(),
+        Some("desktop")
+    );
+    assert_eq!(last_audit_surface().as_deref(), Some("desktop"));
+
+    // The forms that name no surface are the terminal's, as they were.
+    let terminal_ws = TempDir::new().unwrap();
+    remember_tool_approval(terminal_ws.path(), "cargo_build").expect("saved");
+    assert_eq!(
+        surface_for(&file, terminal_ws.path()).as_deref(),
+        Some("tui")
+    );
+    assert_eq!(last_audit_surface().as_deref(), Some("tui"));
 }
 
 #[tokio::test]

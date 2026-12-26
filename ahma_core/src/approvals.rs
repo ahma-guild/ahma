@@ -252,13 +252,25 @@ pub fn is_workspace_trusted(workspace: &Path) -> bool {
     load_permissions().is_workspace_trusted(&workspace_key(workspace))
 }
 
-/// Persist an "always allow" grant for `tool` in `workspace`.
+/// Persist an "always allow" grant for `tool` in `workspace`, as given in the
+/// terminal. A session on another surface calls
+/// [`remember_tool_approval_from`], so the record names it (SPEC R-GUI.7).
 ///
 /// Reads the current ledger, inserts the grant idempotently, and writes it back.
 /// Errors are logged and returned; a failed write degrades gracefully to
 /// re-prompting next time.
 pub fn remember_tool_approval(workspace: &Path, tool: &str) -> std::io::Result<()> {
-    persist_workspace_grant(workspace, tool, |perms, key, at, surface| {
+    remember_tool_approval_from(workspace, tool, &ApproverSurface::Tui)
+}
+
+/// [`remember_tool_approval`], recorded as given on `surface`: in the settings
+/// entry and in the audit record (SPEC R-GUI.7).
+pub fn remember_tool_approval_from(
+    workspace: &Path,
+    tool: &str,
+    surface: &ApproverSurface,
+) -> std::io::Result<()> {
+    persist_workspace_grant(workspace, tool, surface, |perms, key, at, surface| {
         perms.approve_tool(key, tool, at, surface)
     })?;
     debug!("approvals: persisted always-allow for {tool}");
@@ -282,11 +294,18 @@ pub fn trust_allowed(workspace: &Path, home: Option<&Path>) -> bool {
     }
 }
 
-/// Mark `workspace` as a trusted folder (SPEC R-PERM.1.3): every tool that runs
-/// inside its sandbox stops asking. Audit-logged like any other grant.
+/// Mark `workspace` as a trusted folder (SPEC R-PERM.1.3), as answered in the
+/// terminal: every tool that runs inside its sandbox stops asking.
+/// Audit-logged like any other grant. A session on another surface calls
+/// [`trust_workspace_from`].
 ///
 /// Refuses the folders [`trust_allowed`] rules out, whoever asks.
 pub fn trust_workspace(workspace: &Path) -> std::io::Result<()> {
+    trust_workspace_from(workspace, &ApproverSurface::Tui)
+}
+
+/// [`trust_workspace`], recorded as answered on `surface` (SPEC R-GUI.7).
+pub fn trust_workspace_from(workspace: &Path, surface: &ApproverSurface) -> std::io::Result<()> {
     let home = ahma_common::config::ahma_home_dir();
     if !trust_allowed(workspace, home.as_deref()) {
         return Err(std::io::Error::new(
@@ -301,6 +320,7 @@ pub fn trust_workspace(workspace: &Path) -> std::io::Result<()> {
     persist_workspace_grant(
         workspace,
         TRUSTED_WORKSPACE_TOOL,
+        surface,
         |perms, key, at, surface| perms.trust_workspace(key, at, surface),
     )?;
     debug!("approvals: trusted workspace {}", workspace.display());
@@ -369,9 +389,12 @@ fn revoke_workspace_tools(
 }
 
 /// The shared write path: strict load, apply `grant`, atomic save, audit.
+/// `surface` is who gave the answer, written to the entry and to the audit
+/// record (SPEC R-GUI.7).
 fn persist_workspace_grant(
     workspace: &Path,
     subject: &str,
+    surface: &ApproverSurface,
     grant: impl FnOnce(&mut PermissionSettings, &Path, Option<String>, Option<String>) -> bool,
 ) -> std::io::Result<()> {
     migrate_once();
@@ -397,7 +420,7 @@ fn persist_workspace_grant(
         &mut settings.permissions,
         &key,
         Some(ahma_common::timestamp::date(&now)),
-        Some(ApproverSurface::Tui.to_string()),
+        Some(surface.to_string()),
     );
 
     settings
@@ -413,7 +436,7 @@ fn persist_workspace_grant(
                 subject,
                 GrantTier::Always,
             )
-            .with_surface(&ApproverSurface::Tui),
+            .with_surface(surface),
         );
     }
     Ok(())
