@@ -175,6 +175,12 @@ advertises **HTTP/3** when a certificate exists ([below](#http3-and-tls)).
 > `http2_prior_knowledge()`). A plain HTTP/1.1 client works unless the server runs with
 > `--disable-http1-1`.
 
+**Watching the messages.** `--echo-frames` (on `serve http` and `serve unix`) writes every MCP
+message, in both directions, to the server's standard error, to debug a client or a tool. It is
+off by default: the messages hold prompts, file contents and command output, and a service
+manager or container keeps what a server writes there. Values that look like secrets are
+removed; everything else is written in full (SPEC R-LOG.12).
+
 Endpoint: `http://localhost:3000/mcp`
 
 - `POST /mcp` with `Accept: application/json`: one JSON-RPC response; preferred.

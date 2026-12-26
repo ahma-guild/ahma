@@ -29,9 +29,11 @@ struct Args {
     #[arg(long)]
     server_args: Vec<String>,
 
-    /// Enable colored terminal output for subprocess I/O (debug mode).
-    #[arg(long)]
-    colored_output: bool,
+    /// Write every MCP message, in both directions, to standard error, for debugging a
+    /// client or a tool. Off by default: the messages hold prompts, file contents and
+    /// command output. Values that look like secrets are removed first.
+    #[arg(long, alias = "colored-output")]
+    echo_frames: bool,
 
     /// Block writes to temp directories (/tmp, /var/folders) for higher security.
     /// This prevents data exfiltration via temp files but breaks tools that require temp access.
@@ -129,14 +131,14 @@ async fn main() -> anyhow::Result<()> {
 
     // Determine server command: explicit arg > local debug binary > default
     let cwd = std::env::current_dir()?;
-    let (server_command, enable_colored_output) = match args.server_command {
-        Some(cmd) => (cmd, args.colored_output),
+    let server_command = match args.server_command {
+        Some(cmd) => cmd,
         None => {
             if let Some(local_binary) = detect_local_debug_binary(&cwd) {
-                tracing::info!("Debug mode detected - using local binary, colored output enabled");
-                (local_binary, true)
+                tracing::info!("Debug mode detected - using local binary");
+                local_binary
             } else {
-                ("ahma".to_string(), args.colored_output)
+                "ahma".to_string()
             }
         }
     };
@@ -154,7 +156,7 @@ async fn main() -> anyhow::Result<()> {
         bind_addr: args.bind_addr,
         server_command,
         server_args,
-        enable_colored_output,
+        enable_colored_output: args.echo_frames,
         default_sandbox_scope: args.default_sandbox_scope,
         worker_resolves_empty_roots: false,
         handshake_timeout_secs: args.handshake_timeout_secs,

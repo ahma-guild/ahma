@@ -35,11 +35,6 @@ BIN="$PROJECT_ROOT/target/debug/ahma"
 if [ -x "$BIN" ]; then
     echo "Build successful! Launching MCP Inspector..."
     echo "You can now interact directly with your MCP server tools."
-    echo ""
-    echo "Note: Debug mode enables colored terminal output:"
-    echo "  - STDIN messages (to MCP server) in cyan"
-    echo "  - STDOUT messages (from MCP server) in green"
-    echo "  - STDERR messages in red"
     npx @modelcontextprotocol/inspector "$BIN" --log-to-stderr
 else
     echo "Build failed or binary missing: $BIN"

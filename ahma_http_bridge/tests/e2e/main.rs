@@ -17,6 +17,7 @@
 mod common;
 
 mod fast_error_response_test;
+mod frame_echo_test;
 mod handshake_concurrency_test;
 mod handshake_timeout_test;
 mod http3_integration_test;
