@@ -360,7 +360,8 @@ tree. The view must be correct **at startup**, not only for events that happen a
     and the folder's tool grants change there only on a confirming second keypress, through the
     same audited ledger path as the gates (R-PERM.2.1), and like a save they are recorded under
     the session's surface (root R-GUI.7); everything else in that category names
-    the command that changes it. `/settings <words>` jumps to the first matching row.
+    the command that changes it. `/settings <words>` jumps to the first matching row. Ahma's
+    own window draws the same rows from data, with fewer of them to change (root R-GUI.18).
   - **R24.12.8 — A small model starts with the core tools and asks for more.** Every tool
     schema is prompt the model re-reads on every turn. When the small-model harness is on
     (always, for a model on this machine), the agent offers the core tools — read, list,

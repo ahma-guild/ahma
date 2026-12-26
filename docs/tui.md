@@ -343,7 +343,8 @@ always allow here, folders granted outside it, web allow/deny lists), **Model**,
 Logging, HTTP, Auth and Instance. `/settings <words>` jumps straight to the
 first matching row — `/settings trust`, `/settings timeout`. Changing trust or
 forgetting this folder's always-allowed tools takes a second, confirming Space;
-security switches show the command-line flag that sets them.
+security switches show the command-line flag that sets them. `ahma desktop` has
+`/settings` too, for preferences only: see [desktop.md](desktop.md).
 
 `/doctor` checks ahma's own health — settings, granted folders that no longer
 exist, the hub's build, trust, repeating log warnings — and `/doctor fix <n>`

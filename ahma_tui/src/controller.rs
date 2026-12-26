@@ -130,6 +130,12 @@ pub enum Intent {
         id: String,
         value: String,
     },
+    /// Press the button of a row of the dialog `id` (SPEC R-GUI.18): `action`
+    /// is what the row offered, by name.
+    ActInDialog {
+        id: String,
+        action: String,
+    },
 }
 
 /// A dialog a command opens that a surface other than the terminal draws from
@@ -150,6 +156,8 @@ pub enum Dialog {
     /// `/connect`: its two steps, where the model runs and then which model,
     /// one after the other under one name (SPEC R-DESK.4).
     Connect,
+    /// `/settings`: every setting, some with a button (SPEC R-GUI.18).
+    Settings,
 }
 
 impl Dialog {
@@ -162,6 +170,7 @@ impl Dialog {
             Self::Provider => "provider",
             Self::Model => "model",
             Self::Connect => "connect",
+            Self::Settings => "settings",
         }
     }
 }
@@ -179,8 +188,17 @@ pub fn open_dialog(state: &AppState) -> Option<Dialog> {
         ModalState::LlmSetupProvider(_) | ModalState::LlmSetupModel { .. } => Some(Dialog::Connect),
         // Overlays only the terminal draws; a session that is not one does
         // not open them, and is not shown one it could not operate.
+        // Only where the command runs: a panel that is open in a session that
+        // may not change settings is not shown to it (SPEC R-GUI.9).
+        _ if state.settings_editor.open && may_change_settings(state) => Some(Dialog::Settings),
         _ => state.scope_window_open.then_some(Dialog::Scope),
     }
+}
+
+/// Whether this session runs `/settings`, and so may be shown the panel and
+/// change what it offers.
+fn may_change_settings(state: &AppState) -> bool {
+    state.caps.allows_command("/settings")
 }
 
 /// The dialog `id` names, if it is the one open.
@@ -216,6 +234,46 @@ pub fn open_picker(state: &AppState) -> Option<(String, Vec<PickerRow>)> {
 /// when there is nothing to say.
 pub fn picker_note(state: &AppState) -> Option<String> {
     crate::app::picker_note(state)
+}
+
+/// The settings panel as a surface draws it from data: what the last change
+/// did, and every row (SPEC R-GUI.18).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsPanel {
+    /// The last result: what was saved, why it was not, or that a search
+    /// found nothing.
+    pub status: Option<String>,
+    pub sections: Vec<crate::settings_editor::PanelSection>,
+}
+
+/// The settings panel, while [`Dialog::Settings`] is the dialog open.
+pub fn open_settings(state: &AppState) -> Option<SettingsPanel> {
+    (open_dialog(state) == Some(Dialog::Settings)).then(|| SettingsPanel {
+        status: state
+            .settings_editor
+            .status_message
+            .as_ref()
+            .map(|(said, _)| said.clone()),
+        sections: state.settings_editor.panel_sections(),
+    })
+}
+
+/// Press the button `action` of the dialog `id` (SPEC R-GUI.18).
+///
+/// What this session may do comes first, so a session that does not run
+/// `/settings` is refused whatever is open and whatever it names. Which
+/// settings may be changed is the panel's own rule
+/// ([`change`](crate::settings_editor::SettingsEditor::change)).
+fn act_in_dialog(state: &mut AppState, id: &str, action: &str) -> Result<(), Refused> {
+    if id == Dialog::Settings.id() && !may_change_settings(state) {
+        return Err(Refused::NotAllowed);
+    }
+    if dialog_named(state, id)? != Dialog::Settings {
+        return Err(Refused::NotOffered);
+    }
+    let (key, to) = crate::settings_editor::parse_action(action).ok_or(Refused::NotOffered)?;
+    let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+    state.settings_editor.change(key, to, &surface)
 }
 
 /// What a surface tells the session about what it showed. These are not
@@ -344,6 +402,8 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
                 }
                 Dialog::Intro | Dialog::Provider | Dialog::Model => state.close_modal(),
                 Dialog::Connect => crate::app::close_llm_setup(state),
+                // Every change was saved when it was made.
+                Dialog::Settings => state.settings_editor.force_close(),
             }
             Ok(())
         }
@@ -351,6 +411,7 @@ pub fn apply(state: &mut AppState, intent: Intent) -> Result<(), Refused> {
             dialog_named(state, &id)?;
             crate::app::choose_in_picker(state, &value)
         }
+        Intent::ActInDialog { id, action } => act_in_dialog(state, &id, &action),
     }
 }
 
@@ -1560,6 +1621,105 @@ mod tests {
             state.current_provider_url.as_deref(),
             Some("http://localhost:11434/v1")
         );
+    }
+
+    fn act(state: &mut AppState, id: &str, action: &str) -> Result<(), Refused> {
+        apply(
+            state,
+            Intent::ActInDialog {
+                id: id.into(),
+                action: action.into(),
+            },
+        )
+    }
+
+    /// `/settings` in a session that runs it, on a surface that is not the
+    /// terminal, is a dialog acted in by name (SPEC R-GUI.18). It takes the
+    /// place of a dialog that was open, one opened over it is shown first,
+    /// and a session that does not run the command is neither shown the panel
+    /// nor taken at its word when the panel is somehow open (R-GUI.9).
+    #[test]
+    fn the_settings_panel_is_a_dialog_a_surface_acts_in_by_name() {
+        use crate::state::{CommandPolicy, CommandRule, ModalState};
+        const ON: &str = "set:tools.skip_probes=on";
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let saved = || ahma_common::config::AhmaSettings::load().tools.skip_probes;
+
+        let mut window = state(Capabilities {
+            commands: CommandPolicy::Only {
+                allow: &[CommandRule {
+                    head: "/settings",
+                    refuse_first_arg: &[],
+                    only_first_arg: &[],
+                }],
+                refused: &[],
+            },
+            ..gui_caps()
+        });
+        window.workspace = home.path().display().to_string();
+        assert_eq!(
+            act(&mut window, "settings", ON),
+            Err(Refused::Stale),
+            "nothing is open"
+        );
+        assert_eq!(open_settings(&window), None);
+
+        window.modal = ModalState::Help;
+        let typed = Intent::Submit {
+            text: "/settings skip probes".into(),
+        };
+        apply(&mut window, typed).unwrap();
+        assert_eq!(open_dialog(&window), Some(Dialog::Settings));
+        let panel = open_settings(&window).expect("the panel");
+        let found: Vec<&str> = panel
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .filter(|r| r.found)
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(found, ["tools.skip_probes"]);
+
+        assert_eq!(act(&mut window, "settings", ON), Ok(()));
+        assert!(saved());
+        let said = open_settings(&window).unwrap().status.expect("a result");
+        assert!(said.contains("Skip probes is now on"), "{said}");
+        for (action, refused) in [
+            ("set:sandbox.allow_gpu=on", Refused::NotAllowed),
+            ("set:permissions.trusted=on", Refused::NotAllowed),
+            ("set:tools.timeout_secs=1", Refused::NotOffered),
+            ("toggle:tools.skip_probes", Refused::NotOffered),
+            ("", Refused::NotOffered),
+        ] {
+            assert_eq!(
+                act(&mut window, "settings", action),
+                Err(refused),
+                "{action:?}"
+            );
+        }
+
+        window.modal = ModalState::Help;
+        assert_eq!(open_dialog(&window), Some(Dialog::Help), "one at a time");
+        assert_eq!(act(&mut window, "settings", ON), Err(Refused::Stale));
+        assert_eq!(act(&mut window, "help", ON), Err(Refused::NotOffered));
+        assert_eq!(close(&mut window, "help"), Ok(()));
+        assert_eq!(close(&mut window, "settings"), Ok(()));
+        assert!(!window.settings_editor.open);
+        assert_eq!(open_dialog(&window), None);
+
+        let mut browser = state(gui_caps());
+        browser.settings_editor.open = true;
+        assert_eq!(open_dialog(&browser), None, "not shown");
+        assert_eq!(open_settings(&browser), None);
+        assert_eq!(
+            act(&mut browser, "settings", "set:tools.skip_probes=off"),
+            Err(Refused::NotAllowed)
+        );
+        assert!(saved(), "nothing changed");
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
     }
 
     /// The terminal has overlays only it draws. A surface that draws dialogs

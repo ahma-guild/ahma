@@ -1021,12 +1021,14 @@ fn program_of(command: &str) -> Option<String> {
 /// page's own help and tour, what the sandbox allows, or a picker's rows. A
 /// step of `/connect` (SPEC R-DESK.4) is a picker with one section above its
 /// rows: the session's sentence on where a key is read from, or on what
-/// choosing a model writes.
+/// choosing a model writes. `/settings` (SPEC R-GUI.18) is a section for each
+/// category, a button on the rows that may be changed.
 pub fn dialog(state: &AppState) -> Dialogs {
     use ahma_tui::controller::Dialog as Open;
     let Some(open) = ahma_tui::controller::open_dialog(state) else {
         return Dialogs::default();
     };
+    let mut status = None;
     let (title, sections, choices) = match open {
         Open::Help => ("Help".to_string(), help_sections(state), Vec::new()),
         Open::Intro => (
@@ -1055,11 +1057,18 @@ pub fn dialog(state: &AppState) -> Dialogs {
                 .unwrap_or_default();
             (clean(&title), sections, choices)
         }
+        Open::Settings => {
+            let panel = ahma_tui::controller::open_settings(state).unwrap_or_default();
+            status = panel.status.as_deref().map(clean);
+            let sections = panel.sections.iter().map(settings_section).collect();
+            ("Settings".to_string(), sections, Vec::new())
+        }
     };
     Dialogs {
         open: Some(Dialog {
             id: open.id().to_string(),
             title,
+            status,
             sections,
             choices,
         }),
@@ -1077,6 +1086,8 @@ fn line(text: impl AsRef<str>) -> DialogRow {
     DialogRow {
         term: None,
         text: clean(text.as_ref()),
+        tone: None,
+        action: None,
     }
 }
 
@@ -1084,7 +1095,27 @@ fn term(term: &str, text: impl AsRef<str>) -> DialogRow {
     DialogRow {
         term: Some(term.to_string()),
         text: clean(text.as_ref()),
+        tone: None,
+        action: None,
     }
+}
+
+/// A category of `/settings`. The words, what each row offers and what is
+/// hidden are the session's (`ahma_tui::settings_editor`).
+fn settings_section(section: &ahma_tui::settings_editor::PanelSection) -> DialogSection {
+    let rows = section
+        .rows
+        .iter()
+        .map(|row| DialogRow {
+            tone: row.found.then_some("found"),
+            action: row.change.as_ref().map(|change| DialogAction {
+                value: change.action.clone(),
+                label: change.label.clone(),
+            }),
+            ..term(row.label, &row.text)
+        })
+        .collect();
+    self::section(Some(section.heading), rows)
 }
 
 /// `/help` here: the page's controls, then the commands this session runs.
@@ -1269,11 +1300,16 @@ mod tests {
             !terms(&tab).contains(&"!"),
             "a tab is not told of a key it is refused"
         );
-        for here in ["/sync", "/agent list", "/mcp remove <name>"] {
+        for here in [
+            "/sync",
+            "/agent list",
+            "/mcp remove <name>",
+            "/settings [search]",
+        ] {
             assert!(terms(&window).contains(&here), "{here}");
             assert!(!terms(&tab).contains(&here), "{here}");
         }
-        for not_yet in ["/setup", "/settings [search]", "/mcp list"] {
+        for not_yet in ["/setup", "/mcp list"] {
             assert!(!terms(&window).contains(&not_yet), "{not_yet}");
         }
     }
@@ -1406,6 +1442,120 @@ mod tests {
             vec!["ollama  http://127.0.0.1:11434".into()],
         ));
         assert_eq!(open(&state).id, "provider");
+    }
+
+    /// `/settings <query>` in ahma's own window, with `file` as the settings.
+    fn settings_dialog(file: &str, query: &str) -> Dialog {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ahma")).unwrap();
+        std::fs::write(home.path().join(".ahma/settings.toml"), file).unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let mut state = state();
+        state.caps = crate::policy::desktop_capabilities();
+        state.settings_editor.open_at(home.path(), query);
+        let shown = open(&state);
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+        shown
+    }
+
+    fn rows(d: &Dialog) -> impl Iterator<Item = &DialogRow> {
+        d.sections.iter().flat_map(|s| &s.rows)
+    }
+
+    /// Every row of the terminal's panel is there, under its category. A
+    /// button is on the preferences the panel toggles and on nothing else, and
+    /// a row without one says which command changes it (SPEC R-GUI.18).
+    #[test]
+    fn the_settings_dialog_lists_every_row_and_offers_a_button_only_where_it_changes() {
+        use ahma_tui::settings_editor::{SettingsCategory, SettingsEditor};
+        let shown = settings_dialog("[tools]\nskip_probes = true\n", "skip probes");
+        assert_eq!((shown.id.as_str(), &shown.status), ("settings", &None));
+        assert!(shown.choices.is_empty());
+
+        let headings: Vec<_> = shown.sections.iter().map(|s| s.heading.clone()).collect();
+        let categories: Vec<_> = SettingsCategory::ALL
+            .iter()
+            .map(|c| Some(c.label().to_string()))
+            .collect();
+        assert_eq!(headings, categories);
+        let editor = SettingsEditor::default();
+        let labels: Vec<&str> = SettingsCategory::ALL
+            .iter()
+            .flat_map(|c| editor.items_for_category(*c))
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(terms(&shown), labels);
+
+        let offered: Vec<(&str, &str)> = rows(&shown)
+            .filter_map(|r| r.action.as_ref())
+            .map(|a| (a.value.as_str(), a.label.as_str()))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("set:tools.execution_mode=sync", "Use sync"),
+                ("set:tools.skip_probes=off", "Turn off"),
+                ("set:tools.minimize_tokens=on", "Turn on"),
+                ("set:tools.small_model_harness=on", "Turn on"),
+                ("set:logging.log_monitor=on", "Turn on"),
+                ("set:http.disable_quic=on", "Turn on"),
+                ("set:http.disable_http1_1=on", "Turn on"),
+            ]
+        );
+        for row in rows(&shown).filter(|r| r.action.is_none()) {
+            assert!(
+                ["ahma ", "--no-sandbox", "/provider", "/model"]
+                    .iter()
+                    .any(|how| row.text.contains(how)),
+                "{:?} does not say what changes it: {}",
+                row.term,
+                row.text
+            );
+        }
+        let found: Vec<_> = rows(&shown)
+            .filter(|r| r.tone == Some("found"))
+            .map(|r| r.term.as_deref())
+            .collect();
+        assert_eq!(found, [Some("Skip probes")]);
+
+        let nothing = settings_dialog("", "no such thing");
+        assert!(
+            nothing
+                .status
+                .is_some_and(|s| s.contains("No setting matches")),
+            "a search that found nothing says so"
+        );
+        assert!(shown.sections.iter().all(|s| !s.rows.is_empty()));
+    }
+
+    /// The terminal's words for two rows name its Space key, which a page does
+    /// not have.
+    #[test]
+    fn no_row_of_the_settings_dialog_names_a_key_of_the_keyboard() {
+        let shown = settings_dialog("", "");
+        for row in rows(&shown) {
+            for key in ["Space", "Esc", "[s]", "press"] {
+                assert!(!row.text.contains(key), "{:?}: {}", row.term, row.text);
+            }
+        }
+    }
+
+    /// A secret in the settings file is never in what the page is sent. The
+    /// file is not printed when this fails.
+    #[test]
+    fn no_secret_of_the_settings_file_is_sent_to_the_page() {
+        const MADE_UP: &str = "made-up-token-9b27";
+        let file = format!(
+            "[auth]\nrequire_token = \"{MADE_UP}\"\n\
+             [agent]\nprovider_url = \"https://me:{MADE_UP}@example.com/v1\"\n"
+        );
+        let shown = serde_json::to_string(&settings_dialog(&file, "")).unwrap();
+        assert!(
+            shown.contains("example.com"),
+            "the file was read and the endpoint's host is shown"
+        );
+        assert!(!shown.contains(MADE_UP), "a secret reached the page");
     }
 
     /// `/connect` in ahma's own window (SPEC R-DESK.4) is a picker under the
