@@ -1,6 +1,7 @@
 use super::common;
 use super::working_directory;
 use crate::AhmaMcpService;
+use crate::adapter::{READ_ONLY_NOT_HONOURED, asks_read_only};
 use crate::client_type::McpClientType;
 use crate::mcp_service::schema;
 use crate::shell_pool::platform_shell_program;
@@ -175,14 +176,20 @@ impl AhmaMcpService {
     }
 
     /// Handles the 'run_terminal_command' built-in tool call, disclosing any
-    /// arguments it ignored (SPEC R2.6.4).
+    /// arguments it ignored (SPEC R2.6.4) and a `read_only` the kernel cannot
+    /// enforce here (SPEC R2.7.12).
     pub async fn handle_run_terminal_command(
         &self,
         params: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let unknown = Self::unknown_args(params.arguments.as_ref().unwrap_or(&Map::new()));
-        let result = self.dispatch_run_terminal_command(params, context).await?;
+        let read_only_not_honoured = asks_read_only(params.arguments.as_ref())
+            && !self.adapter.sandbox().can_enforce_read_only();
+        let mut result = self.dispatch_run_terminal_command(params, context).await?;
+        if read_only_not_honoured {
+            result = common::append_note(result, &format!("\n\nNote: {READ_ONLY_NOT_HONOURED}."));
+        }
         if unknown.is_empty() {
             return Ok(result);
         }
@@ -294,6 +301,9 @@ impl AhmaMcpService {
         let subcommand_config = Self::build_shell_subcommand_config(timeout, &execution_mode);
 
         adapter_args.insert("c_flag".to_string(), serde_json::Value::Bool(true));
+        if asks_read_only(Some(&args)) {
+            adapter_args.insert("read_only".to_string(), serde_json::Value::Bool(true));
+        }
 
         match execution_mode {
             crate::adapter::ExecutionMode::Synchronous => {
@@ -530,10 +540,19 @@ enum ShellRunner {
 impl ShellRunner {
     /// `None` for a plain call. A call that asks for both is refused, saying
     /// why: a PTY inside a session is not supported, and running it without
-    /// the PTY it asked for would leave the model thinking it had one.
+    /// the PTY it asked for would leave the model thinking it had one. So is
+    /// either one with `read_only`: both take their turn in the queue and may
+    /// write (SPEC R2.7.12).
     fn from_args(args: &Map<String, Value>) -> Result<Option<Self>, McpError> {
         let session_id = common::opt_str(args, "session_id");
         let pty = args.get("pty").and_then(Value::as_bool).unwrap_or(false);
+        if asks_read_only(Some(args)) && (pty || session_id.is_some()) {
+            return Err(common::mcp_invalid_params(
+                "`read_only: true` cannot be combined with `session_id` or `pty: true`: neither \
+                 can be held to reading. Drop `read_only` to run it in its turn, or drop the \
+                 other to run it read-only.",
+            ));
+        }
         match (session_id, pty) {
             (Some(_), true) => Err(common::mcp_invalid_params(
                 "`pty: true` and `session_id` cannot be combined: a terminal inside a persistent \
@@ -1066,6 +1085,23 @@ mod tests {
             text.contains("pty") && text.contains("session_id"),
             "the refusal names both: {text}"
         );
+    }
+
+    /// SPEC R2.7.12: a session or a terminal cannot be held to the read-only
+    /// lane, so the call is refused rather than run without what it asked for.
+    #[tokio::test]
+    async fn read_only_with_a_session_or_a_terminal_is_refused_and_says_why() {
+        for special in [json!({"session_id": "s1"}), json!({"pty": true})] {
+            let mut args = json!({"command": "echo hi", "read_only": true});
+            args.as_object_mut()
+                .unwrap()
+                .extend(special.as_object().unwrap().clone());
+            let said = match call_run_terminal(args).await {
+                Ok(r) => panic!("{special} ran: {}", result_text(&r)),
+                Err(e) => e.to_string(),
+            };
+            assert!(said.contains("read_only"), "{special}: {said}");
+        }
     }
 
     /// The task vault and the execution audit log name a command by one id,

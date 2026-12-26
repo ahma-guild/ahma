@@ -67,7 +67,8 @@ status()                                     → ── Finished since your last
   a cloud API, passed to `run_terminal_command` with `"read_only": true`, runs in the read-only
   lane: it never waits and never holds back an edit, and the kernel refuses it any workspace
   write (it fails with `Operation not permitted`; run it again without the flag). Not
-  honoured on Windows or in an ahma nested in another sandbox, and the result says so.
+  honoured on Windows or in an ahma nested in another sandbox, and the result says so. It
+  cannot be combined with `session_id` or `pty: true`.
 - **Doubt holds the workspace for 30 seconds, not for the whole run.** A line that waits only
   because ahma cannot prove it reads — every program in it is one ahma does not know, with
   no redirection, no heredoc and no reader writing through its arguments — takes the lease
