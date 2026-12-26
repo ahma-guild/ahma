@@ -281,6 +281,18 @@ fn build_pairing(reporter: &Reporter, url: &str, copy_code: bool) -> Result<Pair
     })
 }
 
+/// The surface a server's session runs on, which decides what it may do
+/// (`policy::capabilities_for`, SPEC R-DESK.4). It is ahma's own window only
+/// when the server is linked to one: such a server accepts no pairing code
+/// (R-DESK.2), so no browser tab can ever be its client. Every server a tab
+/// can pair with is a browser session, whatever started it.
+fn surface_for(pairing: Pairing) -> ahma_common::hub::Surface {
+    match pairing {
+        Pairing::Linked => ahma_common::hub::Surface::Desktop,
+        Pairing::Terminal | Pairing::Background { .. } => ahma_common::hub::Surface::Web,
+    }
+}
+
 fn spawn_session_thread(
     connection: ahma_tui::ResolvedConnection,
     options: &WebOptions,
@@ -296,11 +308,7 @@ fn spawn_session_thread(
     let workspace = options.path.clone();
     let profile = options.profile.clone();
     let token_prefs = options.token_prefs;
-    let surface = if pairing == Pairing::Linked {
-        ahma_common::hub::Surface::Desktop
-    } else {
-        ahma_common::hub::Surface::Web
-    };
+    let surface = surface_for(pairing);
     let session_thread = std::thread::Builder::new()
         .name("ahma-web-session".into())
         .spawn(move || {
@@ -319,7 +327,7 @@ fn spawn_session_thread(
                             initial_command: None,
                             unicode: true,
                             surface,
-                            caps: policy::capabilities(),
+                            caps: policy::capabilities_for(surface),
                         },
                     );
                     let mut frontend = frontend;
@@ -550,4 +558,28 @@ async fn terminated() {
         }
     }
     std::future::pending::<()>().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ahma_common::hub::Surface;
+
+    /// A session is ahma's own window, with what that is trusted with (SPEC
+    /// R-DESK.4), only on a server that is linked to one and so pairs with
+    /// nothing. A server a browser tab can pair with is a browser session,
+    /// however it was started.
+    #[test]
+    fn only_a_linked_server_is_the_window() {
+        assert_eq!(surface_for(Pairing::Linked), Surface::Desktop);
+        for pairs in [
+            Pairing::Terminal,
+            Pairing::Background { copied: false },
+            Pairing::Background { copied: true },
+        ] {
+            assert_eq!(surface_for(pairs), Surface::Web, "{pairs:?}");
+            assert!(!policy::capabilities_for(surface_for(pairs)).host_commands);
+        }
+        assert!(policy::capabilities_for(surface_for(Pairing::Linked)).host_commands);
+    }
 }

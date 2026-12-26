@@ -1598,21 +1598,33 @@ fn maybe_decompose_goal(
 fn maybe_run_cli_command(text: &str, state: &mut crate::state::AppState) -> bool {
     // `!` — UNSANDBOXED command. Runs the command locally at the user's full
     // privilege with NO sandbox, like a shell `!` escape. This is permitted ONLY
-    // because a human explicitly typed `!` into the chat input. LLM/agent turns
-    // submit work via `SubmitPrompt` and never write to this input box, so there
-    // is no automated path to this branch — every invocation is a deliberate
-    // human-in-the-loop action.
+    // because a human explicitly typed `!` into the message box of a surface
+    // that is their own: a terminal, or ahma's own window (SPEC R24.14,
+    // R-DESK.4). LLM/agent turns submit work via `SubmitPrompt` and never
+    // write to this input box, so there is no automated path to this branch —
+    // every invocation is a deliberate human-in-the-loop action.
     if let Some(stripped) = text.strip_prefix('!') {
         if !state.caps.host_commands {
             push_assistant_message(
                 state,
-                "`!` runs a command outside the sandbox, which only a keystroke typed at a \
-                 terminal may do. Run it in `ahma tui`.",
+                "`!` runs a command outside the sandbox, which a browser session may not do. \
+                 Run it in `ahma tui` or `ahma desktop`.",
             );
             return true;
         }
         let cmd_str = stripped.trim().to_string();
         if !cmd_str.is_empty() {
+            // A terminal draws the command's window in the conversation. A
+            // page has no such pane: say what was started and where it is.
+            if state.surface != ahma_common::hub::Surface::Tui {
+                push_assistant_message(
+                    state,
+                    format!(
+                        "Running `{cmd_str}` in your shell, outside the sandbox. Its output \
+                         is in the work list, under this window's own work."
+                    ),
+                );
+            }
             run_unsandboxed_command(cmd_str, state);
         }
         return true;
@@ -3973,7 +3985,7 @@ fn set_minimize_tokens(state: &mut crate::state::AppState, desired: bool) {
     state.token_prefs.minimize_tokens = Some(desired);
 
     let saved = ahma_common::config::AhmaSettings::update_audited(
-        &ahma_common::approver::ApproverSurface::Tui,
+        &ahma_common::approver::ApproverSurface::from(state.surface),
         &ahma_common::timestamp::rfc3339_local_now(),
         |s| s.tools.minimize_tokens = desired,
     );
@@ -4003,7 +4015,7 @@ fn set_execution_mode(
     mode: ahma_common::config::ExecutionPolicy,
 ) {
     match ahma_common::config::AhmaSettings::update_audited(
-        &ahma_common::approver::ApproverSurface::Tui,
+        &ahma_common::approver::ApproverSurface::from(state.surface),
         &ahma_common::timestamp::rfc3339_local_now(),
         |s| s.tools.execution_mode = mode,
     ) {
@@ -8761,10 +8773,11 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// `!` runs in the host shell, outside the sandbox, and only a keystroke
-    /// typed at a terminal may start it (SPEC R24.14, R-GUI.9). Text sent from
-    /// a browser reaches the same parser, so the refusal is here, not in the
-    /// page: no window opens and nothing is spawned.
+    /// `!` runs in the host shell, outside the sandbox, and only what a human
+    /// types in a terminal or in ahma's own window may start it (SPEC R24.14,
+    /// R-DESK.4, R-GUI.9). Text sent from a browser reaches the same parser,
+    /// so the refusal is here, not in the page: no window opens and nothing
+    /// is spawned.
     #[tokio::test]
     async fn bang_is_refused_without_the_capability() {
         let mut state = restricted_state();
@@ -8777,12 +8790,24 @@ mod tests {
         assert!(state.windows.is_empty(), "no window was opened");
         assert!(rx.try_recv().is_err(), "nothing ran");
         assert!(last_notice(&state).contains("outside the sandbox"));
+        assert!(
+            last_notice(&state).contains("`ahma tui` or `ahma desktop`"),
+            "it says where"
+        );
 
-        // The terminal still has it.
+        // The terminal still has it, and says nothing in the conversation:
+        // the command's own window is drawn there.
         let mut terminal = AppState::new("http://127.0.0.1:9", "HTTP", true);
         terminal.workspace = state.workspace.clone();
         super::submit_text(&mut terminal, "!echo ok".to_string());
         assert_eq!(terminal.windows.len(), 1);
+        assert!(
+            !terminal.chat.entries().iter().any(|e| matches!(
+                e,
+                crate::state::ChatEntry::Assistant { content, .. } if content.contains("work list")
+            )),
+            "no notice a terminal does not need"
+        );
     }
 
     /// Anything not named is refused, so a command added later is closed to a
@@ -9435,6 +9460,41 @@ mod tests {
         assert_eq!(
             AhmaSettings::load().tools.execution_mode,
             ExecutionPolicy::Sync
+        );
+
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// A setting changed from ahma's own window is recorded as changed there
+    /// (SPEC R-GUI.7), not as changed in a terminal.
+    #[test]
+    fn a_setting_changed_in_the_window_is_audited_as_the_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", dir.path()) };
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.surface = ahma_common::hub::Surface::Desktop;
+        // The mode a fresh home does not have, so there is a change to record.
+        assert!(super::handle_basic_nav_command("/sync", &mut state));
+        assert!(super::handle_minimize_nav_command(
+            "/minimize on",
+            &mut state
+        ));
+
+        let log = ahma_common::permissions::audit_path().expect("a home");
+        let entries = ahma_common::permissions::read_audit_entries(&log);
+        let surfaces: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|e| (e.subject.as_str(), e.surface.as_deref().unwrap_or("none")))
+            .collect();
+        assert_eq!(
+            surfaces,
+            [
+                ("tools.execution_mode", "desktop"),
+                ("tools.minimize_tokens", "desktop"),
+            ]
         );
 
         unsafe { std::env::remove_var("AHMA_TEST_HOME") };

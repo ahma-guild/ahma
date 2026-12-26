@@ -1,4 +1,5 @@
-//! What `/help` and `/intro` say in a browser session.
+//! What `/help` and `/intro` say on the page, in a browser tab or in ahma's
+//! own window.
 //!
 //! The terminal's own help and tour name its keys (`i`, `c`, Tab) and commands
 //! a browser session does not run, so showing them here would describe a
@@ -6,7 +7,9 @@
 //!
 //! Keep them short and true. The tests below hold every command named here to
 //! one that runs in a browser session, or to a sentence that says where it is
-//! run instead, so the text cannot drift into promising what is refused.
+//! run instead, so the text cannot drift into promising what is refused. The
+//! window runs more than a tab does (SPEC R-DESK.4), so the text gives no
+//! reason that is only a tab's: it says where, and the command list says why.
 
 /// Where a browser session sends the human for what it does not do.
 pub const TERMINAL: &str = "ahma tui";
@@ -15,7 +18,7 @@ pub const TERMINAL: &str = "ahma tui";
 pub const HELP: &[(&str, &str)] = &[
     (
         "/",
-        "Lists every command. The ones a browser session does not run say why.",
+        "Lists every command. The ones that do not run here say why.",
     ),
     ("Enter", "Sends the message. Shift+Enter starts a new line."),
     ("Stop", "Ends the reply in progress."),
@@ -23,8 +26,15 @@ pub const HELP: &[(&str, &str)] = &[
 ];
 
 /// What the help says after the commands that run here.
-pub const HELP_REST: &str = "The other commands change settings or need a terminal, and are run in \
-     ahma tui. Type / to see each one, with why.";
+pub const HELP_REST: &str =
+    "The other commands are run in ahma tui. Type / to see each one, with why.";
+
+/// One more control, where the session may run the host shell: ahma's own
+/// window (SPEC R-DESK.4).
+pub const HELP_HOST_SHELL: (&str, &str) = (
+    "!",
+    "Runs what follows in your shell, outside the sandbox. Its output is in the work list.",
+);
 
 /// One part of the tour: a line for someone in a hurry, and the detail.
 pub struct Topic {
@@ -33,7 +43,7 @@ pub struct Topic {
     pub detail: &'static str,
 }
 
-/// `/intro` in a browser session.
+/// `/intro` on the page.
 pub const TOUR: &[Topic] = &[
     Topic {
         title: "What this is",
@@ -48,7 +58,7 @@ pub const TOUR: &[Topic] = &[
         summary: "A tool that needs a folder, a web address or your approval asks at the top of \
                   this page.",
         detail: "You can refuse, or allow it for now. An answer that is saved for next time is \
-                 given in ahma tui, so a browser tab never changes what ahma allows tomorrow. \
+                 given in ahma tui, so this page never changes what ahma allows tomorrow. \
                  /scope shows what the sandbox allows now.",
     },
     Topic {
@@ -63,8 +73,7 @@ pub const TOUR: &[Topic] = &[
         summary: "/model switches model; /provider switches where models come from.",
         detail: "Ollama, LM Studio and llama-server on this machine are found by themselves. A \
                  model chosen here is used in this workspace, and your settings are not changed. \
-                 Connecting a new provider with /connect is done in ahma tui, because it saves \
-                 to your configuration.",
+                 Connecting a new provider with /connect is done in ahma tui.",
     },
     Topic {
         title: "Work",
@@ -75,7 +84,7 @@ pub const TOUR: &[Topic] = &[
     Topic {
         title: "Commands",
         summary: "Type / to list every command.",
-        detail: "The ones a browser session does not run are listed too, each with why and where \
+        detail: "The ones that do not run here are listed too, each with why and where \
                  it is done. /skills lists your Agent Skills; type / and a skill's name to run one.",
     },
     Topic {

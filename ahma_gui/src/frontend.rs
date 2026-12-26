@@ -1013,6 +1013,51 @@ mod tests {
         assert_eq!(notices, 3, "each was refused where it was parsed");
     }
 
+    /// In ahma's own window a typed `!` runs in the host shell (SPEC R-DESK.4),
+    /// and says where its output is, since the page has no pane of its own
+    /// for it. What the window does not run is still refused where it is
+    /// parsed.
+    #[tokio::test]
+    async fn in_the_window_a_typed_bang_runs_and_what_it_cannot_show_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.surface = ahma_common::hub::Surface::Desktop;
+        state.caps = crate::policy::desktop_capabilities();
+        state.workspace = dir.path().display().to_string();
+        let mut session = Session::detached(state);
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            for text in ["!echo from the window", "/setup", "/quit"] {
+                assert_eq!(
+                    d.intent(TAB_A, WireIntent::Submit { text: text.into() })
+                        .await,
+                    Ok(())
+                );
+            }
+        })
+        .await;
+        let windows = &session.state.windows;
+        assert_eq!(windows.len(), 1, "the command ran");
+        assert_eq!(windows[0].command, "echo from the window");
+        assert_eq!(windows[0].runner, ahma_tui::state::WindowRunner::Host);
+        assert!(!session.state.should_quit);
+        let said = |needle: &str| {
+            session
+                .state
+                .chat
+                .entries()
+                .iter()
+                .filter(|e| {
+                    matches!(e, ahma_tui::state::ChatEntry::Assistant { content, .. }
+                        if content.contains(needle))
+                })
+                .count()
+        };
+        assert_eq!(said("outside the sandbox"), 1, "it says what it did");
+        assert_eq!(said("work list"), 1, "and where the output is");
+        assert_eq!(said("not available here"), 2, "/setup and /quit");
+    }
+
     /// A dialog a command opened reaches the page as its own region, and the
     /// page closes it by name: a close meant for another is stale.
     #[tokio::test]

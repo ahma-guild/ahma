@@ -439,7 +439,8 @@ tree. The view must be correct **at startup**, not only for events that happen a
       answer (a browser tab, root R-GUI.9) is not asked. In place of a blocked log the pane
       says where to be asked.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
-    kind of command: one the human typed after `!` (R-HUB.9). Everything else the TUI starts
+    kind of command: one the human typed after `!` (R-HUB.9), in a terminal or in ahma's own
+    window (root SPEC R-DESK.4), never in a browser session (R-GUI.9). Everything else the TUI starts
     runs as an agent command does. A `#goal` shell step is model-written, so it **must** run
     as `run_terminal_command` in the TUI's MCP session (R25), inside the session's sandbox,
     with no fallback to the host shell when that session cannot be reached: the step fails

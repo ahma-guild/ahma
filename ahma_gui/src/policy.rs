@@ -9,6 +9,11 @@
 //! configured, which a session starts anyway when it begins, and can name no
 //! new program.
 //!
+//! `ahma desktop`'s own window is not a browser tab. It is one process with
+//! its server, which accepts no pairing code, so it is the human's own as a
+//! terminal is, and is given the host shell and the commands that save
+//! ([`desktop_capabilities`], SPEC R-DESK.4).
+//!
 //! This is enforced where text is parsed (`ahma_tui::controller`), not by what
 //! the page shows: a `!` or a `/setup` typed into chat reaches the same parser.
 //! And it is an allow-list, so a command the TUI gains later is closed to the
@@ -191,6 +196,136 @@ pub const fn capabilities() -> Capabilities {
             allow: COMMANDS,
             refused: REFUSED,
         },
+    }
+}
+
+/// The slash commands ahma's own window may run (SPEC R-DESK.4): every one
+/// a browser session runs, and the ones that save a setting, a provider, a
+/// profile or an MCP server. What is left out is in `DESKTOP_REFUSED`, each
+/// because the page cannot show what the command opens, not because the
+/// window is not trusted with it.
+pub const DESKTOP_COMMANDS: &[CommandRule] = &[
+    rule("/help"),
+    rule("/?"),
+    rule("/intro"),
+    rule("/getting-started"),
+    rule("/scope"),
+    rule("/clear"),
+    rule("/compact"),
+    rule("/resume"),
+    rule("/export"),
+    rule("/model"),
+    rule("/provider"),
+    rule("/tools"),
+    rule("/skills"),
+    rule("/skill"),
+    rule("/analyze"),
+    rule("/projects"),
+    rule("/cancel"),
+    rule("/access"),
+    // `/doctor fix` asks before it changes a file, in a question the page
+    // has no way to show yet.
+    CommandRule {
+        head: "/doctor",
+        refuse_first_arg: &["fix"],
+        only_first_arg: &[],
+    },
+    rule("/run"),
+    // Every form that changes a server, `/mcp add stdio` among them: it
+    // stores a program ahma will start, which is the window's to do as `!`
+    // is. `/mcp list` is the page's Tools panel.
+    CommandRule {
+        head: "/mcp",
+        refuse_first_arg: &["list"],
+        only_first_arg: &[],
+    },
+    rule("/agent"),
+    rule("/sync"),
+    rule("/async"),
+    rule("/minimize"),
+    // A log monitor on a path the human names. The forms that move the
+    // terminal's log pane change nothing a page shows.
+    CommandRule {
+        head: "/log",
+        refuse_first_arg: &[],
+        only_first_arg: &["file"],
+    },
+];
+
+/// Why the window does not run a command: the page cannot show what it opens
+/// yet, or already does the thing another way. Never because it saves.
+pub const DESKTOP_REFUSED: &[CommandRefusal] = &[
+    refusal(
+        "/setup",
+        in_the_terminal!("it opens the setup view, which this window does not show yet."),
+    ),
+    refusal(
+        "/connect",
+        in_the_terminal!("it asks in steps this window does not show yet."),
+    ),
+    refusal(
+        "/settings",
+        in_the_terminal!("it opens the settings editor, which this surface does not have."),
+    ),
+    CommandRefusal {
+        head: "/doctor",
+        first_args: &["fix"],
+        why: in_the_terminal!(
+            "it asks before it changes a file, and this window cannot ask that yet."
+        ),
+    },
+    CommandRefusal {
+        head: "/mcp",
+        first_args: &["list"],
+        why: "your MCP servers and their tools are on this page, in the Tools panel.",
+    },
+    refusal(
+        "/approve",
+        "a question is answered with its own buttons, at the top of this page.",
+    ),
+    refusal(
+        "/reject",
+        "a question is answered with its own buttons, at the top of this page.",
+    ),
+    refusal("/quit", "closing this tab or window ends the session."),
+    refusal("/exit", "closing this tab or window ends the session."),
+    refusal("/q", "closing this tab or window ends the session."),
+    refusal(
+        "/log",
+        "ahma's log is always on this page, in the Log panel at the bottom.",
+    ),
+    refusal("/tasks", "the work list is always on this page."),
+    refusal("/chat", "the conversation is always on this page."),
+    refusal("/pin", "pins are not shown on this page."),
+];
+
+/// What ahma's own window may do (SPEC R-DESK.4). It is the human's own, as a
+/// terminal is: one process with its server, which accepts no pairing code,
+/// so nothing but that window can send it a word (R-DESK.2). It runs the host
+/// shell and the commands that save.
+///
+/// It does not save an *answer* yet. The page cannot show the line that says
+/// what a saved answer writes, nor ask for `always` twice, so an `always`
+/// there would be a button that fails; the folder-trust question is not on
+/// the page either.
+pub const fn desktop_capabilities() -> Capabilities {
+    Capabilities {
+        host_commands: true,
+        persistent_answers: false,
+        wait_for_presentation: true,
+        commands: CommandPolicy::Only {
+            allow: DESKTOP_COMMANDS,
+            refused: DESKTOP_REFUSED,
+        },
+    }
+}
+
+/// What a session on `surface` may do. Only ahma's own window is given more
+/// than a browser session; anything else served from here gets the least.
+pub const fn capabilities_for(surface: ahma_common::hub::Surface) -> Capabilities {
+    match surface {
+        ahma_common::hub::Surface::Desktop => desktop_capabilities(),
+        ahma_common::hub::Surface::Web | ahma_common::hub::Surface::Tui => capabilities(),
     }
 }
 
@@ -439,6 +574,199 @@ mod tests {
             assert_eq!(caps.allows_command(cmd), ok, "{cmd:?}");
         }
         assert!(!caps.host_commands && !caps.persistent_answers);
+        assert!(caps.wait_for_presentation);
+    }
+
+    // ── ahma's own window ──────────────────────────────────────────────────
+
+    /// The window is the human's own: it is given the host shell, which no
+    /// browser session is (SPEC R-DESK.4). Which one a session is follows
+    /// from the surface, and the surface from the server having no pairing
+    /// (`crate::surface_for`).
+    #[test]
+    fn the_window_runs_the_host_shell_and_a_browser_session_does_not() {
+        use ahma_common::hub::Surface;
+        assert!(capabilities_for(Surface::Desktop).host_commands);
+        assert!(!capabilities_for(Surface::Web).host_commands);
+        // A terminal is never served by this crate; asked anyway, it gets the
+        // least, not the most.
+        assert!(!capabilities_for(Surface::Tui).host_commands);
+        for surface in [Surface::Web, Surface::Tui] {
+            assert!(
+                !capabilities_for(surface).allows_command("/mcp add stdio sh -c x"),
+                "{surface:?}"
+            );
+        }
+    }
+
+    /// Every command the TUI advertises is decided for the window too: it
+    /// runs, or it is refused with a reason. One added later is closed there
+    /// until someone decides.
+    #[test]
+    fn every_advertised_command_is_decided_for_the_window() {
+        let caps = desktop_capabilities();
+        let mut heads: Vec<&str> = ahma_tui::commands::COMMANDS
+            .iter()
+            .filter_map(|c| c.usage.split_whitespace().next())
+            .collect();
+        heads.sort_unstable();
+        heads.dedup();
+        for head in heads {
+            let rule = DESKTOP_COMMANDS.iter().find(|r| r.head == head);
+            let allowed = rule.is_some_and(|r| r.only_first_arg.is_empty());
+            let refused = DESKTOP_REFUSED
+                .iter()
+                .any(|r| r.head == head && r.first_args.is_empty());
+            assert!(
+                allowed ^ refused,
+                "{head} is advertised by the TUI but not decided for the window (or decided \
+                 twice): add it to DESKTOP_COMMANDS or to DESKTOP_REFUSED, with why"
+            );
+            assert_eq!(caps.allows_command(head), allowed, "{head}");
+            assert_eq!(caps.refusal(head).is_some(), refused, "{head}");
+        }
+        for rule in DESKTOP_COMMANDS {
+            for arg in rule.refuse_first_arg {
+                let cmd = format!("{} {arg} x", rule.head);
+                let said = caps
+                    .refusal(&cmd)
+                    .unwrap_or_else(|| panic!("{cmd} is refused with no reason"));
+                assert!(said.first_args.contains(arg), "{cmd} got the general line");
+            }
+        }
+    }
+
+    /// The window is never given less than a browser tab.
+    #[test]
+    fn the_window_runs_everything_a_browser_session_runs() {
+        let (browser, window) = (capabilities(), desktop_capabilities());
+        let table = ahma_tui::commands::COMMANDS
+            .iter()
+            .map(|row| ahma_tui::commands::get(row.usage).expect(row.usage).name());
+        for cmd in table.chain(["/mcp refresh", "/doctor why", "/provider", "/run x"]) {
+            if browser.allows_command(cmd) {
+                assert!(window.allows_command(cmd), "{cmd}");
+            }
+        }
+        assert!(browser.runs_bare_skill_names() && window.runs_bare_skill_names());
+    }
+
+    /// What the window runs that a browser session does not: the commands that
+    /// save a setting, a provider, a profile or an MCP server, the one that
+    /// stores a program ahma will start, and a log monitor on a path the
+    /// human names.
+    #[test]
+    fn the_window_saves_what_a_browser_session_may_not() {
+        let (browser, window) = (capabilities(), desktop_capabilities());
+        for cmd in [
+            "/sync",
+            "/async",
+            "/minimize on",
+            "/provider add x http://y m",
+            "/provider numctx 4096",
+            "/agent list",
+            "/agent save a",
+            "/agent load a",
+            "/agent delete a",
+            "/mcp add stdio node server.js",
+            "/mcp add http http://x y",
+            "/mcp remove y",
+            "/mcp on",
+            "/mcp off",
+            "/log file build.log",
+        ] {
+            assert!(!browser.allows_command(cmd), "{cmd} in a browser");
+            assert!(window.allows_command(cmd), "{cmd} in the window");
+            assert!(window.refusal(cmd).is_none(), "{cmd}");
+        }
+    }
+
+    /// What the window does not run, every one named, and none of them for a
+    /// reason about trust: each opens something the page cannot show yet, or
+    /// is something the page already does another way. So the list is what
+    /// is left to build, and a command added to it is a decision.
+    #[test]
+    fn what_the_window_does_not_run_is_named_and_is_about_the_page() {
+        use ahma_tui::commands::{COMMANDS as TABLE, get};
+        let caps = desktop_capabilities();
+        let refused: Vec<&str> = TABLE
+            .iter()
+            .map(|row| get(row.usage).expect(row.usage).name())
+            .filter(|name| !caps.allows_command(name))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                // Each opens a view or a question only the terminal draws.
+                "/setup",
+                "/connect",
+                // On the page already.
+                "/mcp list",
+                "/tasks",
+                "/chat",
+                "/log",
+                "/log wrap",
+                "/log files",
+                "/log filter",
+                // Answered with the question's own buttons.
+                "/approve",
+                "/reject",
+                // A view or a question only the terminal draws, again.
+                "/doctor fix",
+                "/settings",
+                // The page's work list has no pins to show.
+                "/pin",
+                // Closing the window is how it is left.
+                "/quit",
+            ]
+        );
+        for r in DESKTOP_REFUSED {
+            assert!(r.why.ends_with('.'), "{}: {}", r.head, r.why);
+            assert!(
+                r.why.contains("`ahma tui`")
+                    || r.why.contains("buttons")
+                    || r.why.contains("closing this")
+                    || r.why.contains("on this page"),
+                "{} does not say where: {}",
+                r.head,
+                r.why
+            );
+            for trust in [
+                "saves",
+                "writes",
+                "changes ahma's settings",
+                "changes which",
+            ] {
+                assert!(
+                    !r.why.contains(trust),
+                    "{}: the window may do that, so it is no reason: {}",
+                    r.head,
+                    r.why
+                );
+            }
+        }
+        for (cmd, says) in [
+            ("/setup", "does not show"),
+            ("/setup set tools.timeout_secs 1", "does not show"),
+            ("/connect", "does not show"),
+            ("/settings", "does not have"),
+            ("/doctor fix 1", "cannot ask"),
+            ("/mcp list", "Tools panel"),
+            ("/log", "Log panel"),
+        ] {
+            let why = caps.refusal(cmd).expect(cmd).why;
+            assert!(why.contains(says), "{cmd}: {why}");
+        }
+    }
+
+    /// Saved answers are not the window's yet: the page has no way to give
+    /// one (it cannot show the line that says what is saved, nor ask twice).
+    /// Until it has, an `always` is refused there as in a browser, so no
+    /// button on the page is one that fails.
+    #[test]
+    fn the_window_does_not_save_an_answer_yet() {
+        let caps = desktop_capabilities();
+        assert!(!caps.persistent_answers);
         assert!(caps.wait_for_presentation);
     }
 }

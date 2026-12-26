@@ -135,7 +135,8 @@ command that was denied access.
 ## What it will not do
 
 The terminal runs as you, outside the sandbox. A browser tab is reached over a socket, so it is
-trusted with less. A browser session cannot:
+trusted with less. ([`ahma desktop`](desktop.md)'s own window is not a browser tab, and runs
+some of what follows: see that page.) A browser session cannot:
 
 - run a command in the host shell (`!`, `/mcp add stdio`);
 - give an answer that is saved to settings or outlives the session (`always`, a lease,
