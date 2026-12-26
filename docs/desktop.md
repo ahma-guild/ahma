@@ -49,6 +49,7 @@ is yours as a terminal is: nothing else can connect to it. So it also runs:
 | `!command` | Runs `command` in your shell, **outside the sandbox**, in the session's folder. The conversation says what was started, and its output is in the work list, marked as run outside the sandbox. |
 | `/sync`, `/async`, `/minimize on\|off` | Saved to `~/.ahma/settings.toml`. |
 | `/provider add …`, `/provider numctx …` | Saved to your provider configuration. |
+| `/connect` | Connects a model in two steps, each a dialog with rows to click: where it runs, then one of the models that provider lists. Choosing a model of a cloud provider saves the provider to `~/.ahma/config.toml`, and the dialog says so first. See below for its key. |
 | `/agent list\|save\|load\|delete` | This workspace's agent profiles (`.ahma/agent-profiles.toml`). |
 | `/mcp add http\|stdio …`, `/mcp remove …`, `/mcp on\|off` | Changes which MCP servers ahma uses. `/mcp add stdio` stores a program ahma will start. |
 | `/log file <path>` | Starts a log monitor on that file. |
@@ -56,13 +57,35 @@ is yours as a terminal is: nothing else can connect to it. So it also runs:
 Only what you type in the window runs. Nothing an agent, a tool or a file sends is ever typed
 there: it is shown as text.
 
+### Connecting a model: where the key comes from
+
+`/connect` never asks for an API key. For a cloud provider it reads the key from the window's
+own environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), uses it to fetch the provider's model
+list, and writes only a `${VAR}` reference to `~/.ahma/config.toml`. The first step says this
+above its rows, and the second says what choosing a model will save, when it saves anything.
+With no model connected, **Chat with this window** on a section opens the same dialog.
+
+So start the window from a shell that has the key:
+
+```bash
+export ANTHROPIC_API_KEY="$(cat ~/.secrets/anthropic-key)"
+ahma desktop
+```
+
+A window has the environment of whatever started it. One started from the Dock, a launcher or
+an agent (`/ahma desktop`) may have none of what your shell profile exports. When the key is
+not there, `/connect` says which variable to set and to start `ahma desktop` again from a shell
+that has it; nothing is saved. Ollama and LM Studio need no key. See
+[llm-providers.md](llm-providers.md).
+
 Not in the window yet, each answered with why and with `ahma tui`:
 
-- `/setup`, `/connect`, `/settings` and `/doctor fix`, which open a view or a question the page
-  cannot show yet;
+- `/setup` (and `/setup llm`, which is `/connect`), `/settings` and `/doctor fix`, which open a
+  view or a question the page cannot show yet;
 - an answer that is saved (`always`, a 24-hour lease, always-allow for a tool). The window
   offers deny, once and for this session, as a browser tab does. A model chosen with `/model`
-  is used in this workspace and is not written to your settings.
+  or connected with `/connect` is used in this workspace and is not written to
+  `~/.ahma/settings.toml`.
 
 On Linux, and wherever `ahma desktop` opens `ahma web` instead, the session is a browser
 session and none of this applies.

@@ -700,9 +700,9 @@ fn submit_model_picker(picker: crate::state::PickerState, state: &mut crate::sta
     }
 }
 
-/// The provider or model picker that is open, for a surface that draws it from
-/// data: its title, and each row with whether it is the one in use. Every
-/// row, whatever a terminal's filter narrowed it to.
+/// The picker that is open (`/provider`, `/model`, or a step of `/connect`),
+/// for a surface that draws it from data: its title, and each row with whether
+/// it is the one in use. Every row, whatever a terminal's filter narrowed it to.
 pub(crate) fn picker_rows(state: &crate::state::AppState) -> Option<(String, Vec<(String, bool)>)> {
     use crate::state::ModalState;
     match &state.modal {
@@ -723,6 +723,39 @@ pub(crate) fn picker_rows(state: &crate::state::AppState) -> Option<(String, Vec
                 row.as_deref() == Some(item) || (!model.is_empty() && item == model)
             }))
         }
+        // `/connect` is for when nothing is connected: no row is in use.
+        ModalState::LlmSetupProvider(picker) | ModalState::LlmSetupModel { picker, .. } => {
+            Some(rows_of(picker, |_| false))
+        }
+        _ => None,
+    }
+}
+
+/// What a surface that draws the open picker from data says above its rows
+/// (SPEC R-DESK.4): for a step of `/connect`, where a cloud provider's key is
+/// read from, and what choosing a model writes. `None` for a picker that
+/// needs no such line, and for step 2 when choosing writes no configuration.
+///
+/// Plain text, with no file read: whether step 2 registers a provider was
+/// settled when its model list arrived ([`handle_setup_models`]).
+pub(crate) fn picker_note(state: &crate::state::AppState) -> Option<String> {
+    use crate::state::ModalState;
+    match &state.modal {
+        ModalState::LlmSetupProvider(_) => Some(format!(
+            "A cloud provider's key is read from the environment this was started with \
+             ({ANTHROPIC_KEY_ENV}, {OPENAI_KEY_ENV}): start ahma {surface} from a shell that \
+             has it. The key is never typed here or stored.",
+            surface = state.surface.as_str()
+        )),
+        ModalState::LlmSetupModel { provider_name, .. } => {
+            let cloud = state.setup_pending.as_ref()?.cloud.as_ref()?;
+            Some(format!(
+                "Choosing a model saves {provider_name} to ~/.ahma/config.toml as the provider \
+                 \"{name}\". Its key is written there as ${{{var}}}, never the key itself.",
+                name = cloud.config_name,
+                var = cloud.key_env
+            ))
+        }
         _ => None,
     }
 }
@@ -740,18 +773,16 @@ fn rows_of(
     (picker.title.clone(), rows)
 }
 
-/// Choose the row `value` of the provider or model picker that is open, for a
-/// surface that names a row instead of moving a highlight to it. A row that is
-/// not in the list is refused, so nothing a surface sends becomes a provider
-/// or a model the picker did not offer.
+/// Choose the row `value` of the picker that is open (`/provider`, `/model`,
+/// or a step of `/connect`), for a surface that names a row instead of moving
+/// a highlight to it. A row that is not in the list is refused, so nothing a
+/// surface sends becomes a provider or a model the picker did not offer.
 pub(crate) fn choose_in_picker(
     state: &mut crate::state::AppState,
     value: &str,
 ) -> Result<(), crate::controller::Refused> {
     use crate::controller::Refused;
-    use crate::state::ModalState;
-    let (ModalState::ProviderPicker(picker) | ModalState::ModelPicker(picker)) = &mut state.modal
-    else {
+    let Some(picker) = active_picker_mut(state) else {
         return Err(Refused::NotOffered);
     };
     let Some(index) = picker.items.iter().position(|item| item == value) else {
@@ -764,15 +795,26 @@ pub(crate) fn choose_in_picker(
 }
 
 fn close_active_pickers(state: &mut crate::state::AppState) {
+    use crate::state::ModalState;
     if matches!(
         state.modal,
-        crate::state::ModalState::ProviderPicker(_)
-            | crate::state::ModalState::ModelPicker(_)
-            | crate::state::ModalState::LlmSetupProvider(_)
-            | crate::state::ModalState::LlmSetupModel { .. }
+        ModalState::ProviderPicker(_) | ModalState::ModelPicker(_)
     ) {
         state.close_modal();
+    } else if matches!(
+        state.modal,
+        ModalState::LlmSetupProvider(_) | ModalState::LlmSetupModel { .. }
+    ) {
+        close_llm_setup(state);
     }
+}
+
+/// Close `/connect` at either step and forget the provider it was connecting,
+/// on every surface: a model list that arrives later must not open step 2 of
+/// a wizard that was closed.
+pub(crate) fn close_llm_setup(state: &mut crate::state::AppState) {
+    state.close_modal();
+    state.setup_pending = None;
 }
 
 fn selected_instance_header_key(state: &crate::state::AppState) -> Option<String> {
@@ -789,8 +831,8 @@ fn selected_instance_header_key(state: &crate::state::AppState) -> Option<String
 /// where it already is changes nothing; the terminal's own key, which opens
 /// and closes a window's chat, is [`activate_window_chat`].
 ///
-/// With no model configured, a session that cannot show the model-setup
-/// wizard says where to configure one.
+/// With no model configured, a session that does not run `/connect` says
+/// where one is connected.
 pub(crate) fn chat_with(
     state: &mut crate::state::AppState,
     key: &str,
@@ -808,16 +850,19 @@ pub(crate) fn chat_with(
     Ok(())
 }
 
-/// With no model configured, a session that cannot show the model-setup
-/// wizard says in the conversation where one is configured, and the caller
-/// refuses what was asked. The terminal's own paths start the wizard instead.
+/// With no model configured, a session that does not run `/connect` says in
+/// the conversation where one is connected, and the caller refuses what was
+/// asked. Where `/connect` runs (the terminal, ahma's own window) the caller
+/// goes on and the wizard opens: it is a dialog every surface that runs the
+/// command can draw (SPEC R-UI.4, R-DESK.4).
 fn has_no_model_and_cannot_set_one(state: &mut crate::state::AppState) -> bool {
-    if state.llm_selection.is_some() || state.caps.asks_in_terminal_views() {
+    if state.llm_selection.is_some() || state.caps.allows_command("/connect") {
         return false;
     }
     push_assistant_message(
         state,
-        "No model is configured. Connect one in `ahma tui` (/connect), then chat here.",
+        "No model is configured. Connect one in `ahma tui` or `ahma desktop` (/connect), \
+         then chat here.",
     );
     true
 }
@@ -934,6 +979,10 @@ const SETUP_ANTHROPIC: &str = "Anthropic Claude — key from $ANTHROPIC_API_KEY"
 const SETUP_OPENAI: &str = "OpenAI — key from $OPENAI_API_KEY";
 const SETUP_OTHER: &str = "Another OpenAI-compatible server — see /provider add";
 const SETUP_SAMPLING: &str = "Use the client's own model: ";
+/// The environment variables `/connect` reads a cloud provider's key from:
+/// what is registered as `${VAR}`, and what a surface is told ([`picker_note`]).
+const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+const OPENAI_KEY_ENV: &str = "OPENAI_API_KEY";
 
 /// Step 1 of `/setup`: choose where the model runs.
 ///
@@ -993,14 +1042,14 @@ fn submit_llm_setup_provider(
         let cloud = CloudSetup {
             config_name: "anthropic",
             kind: ProviderKind::Anthropic,
-            key_env: "ANTHROPIC_API_KEY",
+            key_env: ANTHROPIC_KEY_ENV,
         };
         begin_cloud_setup(state, "Anthropic", "https://api.anthropic.com/v1", cloud);
     } else if item.starts_with(SETUP_OPENAI) {
         let cloud = CloudSetup {
             config_name: "openai",
             kind: ProviderKind::OpenAi,
-            key_env: "OPENAI_API_KEY",
+            key_env: OPENAI_KEY_ENV,
         };
         begin_cloud_setup(state, "OpenAI", "https://api.openai.com/v1", cloud);
     } else if item.starts_with(SETUP_OTHER) {
@@ -1024,8 +1073,11 @@ fn submit_llm_setup_provider(
 }
 
 /// A cloud provider needs its key in the environment first. The key is never
-/// typed into the TUI or written anywhere: the provider is registered with a
-/// `${VAR}` reference that ahma resolves when it calls the API.
+/// typed into any surface or written anywhere: the provider is registered
+/// with a `${VAR}` reference that ahma resolves when it calls the API.
+///
+/// The environment is this process's, so without the key the sentence names
+/// the surface to start again: in ahma's own window that is `ahma desktop`.
 fn begin_cloud_setup(
     state: &mut crate::state::AppState,
     name: &str,
@@ -1036,11 +1088,12 @@ fn begin_cloud_setup(
         .ok()
         .filter(|k| !k.trim().is_empty());
     let Some(key) = key else {
+        let surface = state.surface.as_str();
         push_assistant_message(
             state,
             format!(
                 "{name} needs an API key in the environment: set `{var}` (e.g. \
-                 `export {var}=…` in your shell profile), restart `ahma tui` from that \
+                 `export {var}=…` in your shell profile), restart `ahma {surface}` from that \
                  shell, and run /connect again. The key is never typed here or stored — \
                  ahma reads it from `${var}` when it calls {name}.",
                 var = cloud.key_env
@@ -1104,6 +1157,17 @@ fn handle_setup_models(models: Vec<String>, state: &mut crate::state::AppState) 
         };
         push_assistant_message(state, advice);
         return;
+    }
+    // A provider the configuration already has at this address is not
+    // registered again. Settled here, once, so that a surface can say before
+    // a model is chosen whether choosing writes the file ([`picker_note`])
+    // without reading it each time it draws.
+    if pending.cloud.is_some()
+        && ahma_common::config::AhmaConfig::load()
+            .provider_for_base_url(&pending.base_url)
+            .is_some()
+    {
+        pending.cloud = None;
     }
     let picker = crate::state::PickerState::new(
         format!(
@@ -12886,9 +12950,9 @@ mod tests {
     /// What a surface can draw is a capability of its own, apart from what
     /// it may save (SPEC R-UI.4). A session that saves answers but draws
     /// none of the terminal's own views is never asked the folder-trust
-    /// question, never shown the first-run tour, and never opened onto the
-    /// model wizard: each would wait behind a screen that shows nothing. The
-    /// terminal, which has both, is asked as before.
+    /// question and never shown the first-run tour: each would wait behind a
+    /// screen that shows nothing. The terminal, which has both, is asked as
+    /// before. (The model wizard is not one of these: see the next test.)
     #[test]
     fn a_session_is_never_put_in_a_state_its_surface_cannot_draw() {
         use crate::state::{AppState, Capabilities, ModalState};
@@ -12920,12 +12984,6 @@ mod tests {
             !home.path().join(".ahma").join("intro-shown").exists(),
             "and the tour is not marked as shown"
         );
-        state.llm_selection = None;
-        assert!(
-            super::has_no_model_and_cannot_set_one(&mut state),
-            "it is told where a model is configured"
-        );
-        assert!(matches!(state.modal, ModalState::None), "no model wizard");
 
         // Drawing without saving is not enough either: each of these saves.
         let mut draws_but_cannot_save = Capabilities::terminal();
@@ -12945,6 +13003,58 @@ mod tests {
 
         // SAFETY: as above.
         unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// The model wizard is a dialog a surface draws from data (SPEC R-UI.4,
+    /// R-DESK.4), so what sends a session with no model into it is whether
+    /// the session runs `/connect`, not what only a terminal draws. A session
+    /// that does not run it opens nothing and is told where it is run, by
+    /// both names: a browser tab was told `ahma tui` alone.
+    #[test]
+    fn a_session_with_no_model_is_sent_to_connect_only_where_connect_runs() {
+        use crate::state::{Capabilities, CommandPolicy, CommandRule, ModalState};
+        const RUNS_CONNECT: &[CommandRule] = &[CommandRule {
+            head: "/connect",
+            refuse_first_arg: &[],
+            only_first_arg: &[],
+        }];
+
+        let mut tab = restricted_state();
+        tab.llm_selection = None;
+        assert!(!tab.caps.allows_command("/connect"));
+        assert!(super::has_no_model_and_cannot_set_one(&mut tab));
+        let said = last_notice(&tab);
+        assert!(
+            said.contains("`ahma tui` or `ahma desktop`") && said.contains("/connect"),
+            "{said}"
+        );
+        assert!(matches!(tab.modal, ModalState::None), "no wizard opened");
+
+        // The window: it draws none of the terminal's own views and saves no
+        // answer, and it runs `/connect`.
+        let mut window = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        window.surface = ahma_common::hub::Surface::Desktop;
+        window.caps = Capabilities {
+            host_commands: true,
+            persistent_answers: false,
+            wait_for_presentation: true,
+            terminal_views: false,
+            commands: CommandPolicy::Only {
+                allow: RUNS_CONNECT,
+                refused: &[],
+            },
+        };
+        window.llm_selection = None;
+        assert!(!super::has_no_model_and_cannot_set_one(&mut window));
+        assert!(
+            !last_notice(&window).contains("No model is configured"),
+            "it is not sent elsewhere: the wizard opens here"
+        );
+        assert_eq!(super::chat_with(&mut window, "w"), Ok(()));
+        assert!(
+            matches!(window.modal, ModalState::LlmSetupProvider(_)),
+            "chatting with a window opens step 1 there"
+        );
     }
 
     /// The trust question: Enter/Esc/`n` never trust; only `y` does, and it
@@ -14668,6 +14778,132 @@ mod tests {
             e,
             crate::state::ChatEntry::Assistant { content, .. } if content.contains("OPENAI_API_KEY")
         )));
+    }
+
+    /// The sentence about a missing key names the surface the person is on.
+    /// The key is read from that process's environment, so in ahma's own
+    /// window "restart `ahma tui`" named a program that was not running, and
+    /// following it left the window without the key.
+    #[test]
+    fn a_missing_key_says_to_restart_the_surface_it_is_missing_from() {
+        use ahma_common::hub::Surface;
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::remove_var("OPENAI_API_KEY") };
+        for (surface, restart) in [
+            (Surface::Tui, "restart `ahma tui` from that shell"),
+            (Surface::Desktop, "restart `ahma desktop` from that shell"),
+        ] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.surface = surface;
+            super::start_llm_setup_wizard(&mut state);
+            wizard_pick(&mut state, super::SETUP_OPENAI);
+            let said = last_notice(&state);
+            assert!(said.contains(restart), "{surface:?}: {said}");
+            assert!(said.contains("OPENAI_API_KEY"), "{said}");
+            assert!(state.setup_pending.is_none(), "nothing is connecting");
+        }
+    }
+
+    /// Step 2 of `/connect` says above its rows that choosing a model writes
+    /// the provider to `~/.ahma/config.toml`, and says it only when it will:
+    /// for a cloud provider whose address no entry there has yet. What it
+    /// says is the `${VAR}` reference that is written, never the key. The
+    /// file is read when the model list arrives, not each time a surface
+    /// draws the step.
+    #[test]
+    fn connect_says_it_saves_a_provider_only_when_it_will() {
+        use ahma_common::config::AhmaConfig;
+        const URL: &str = "https://api.anthropic.com/v1";
+        const KEY: &str = "not-a-real-key-0123";
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: nextest runs this test in its own process; set before any read.
+        unsafe {
+            std::env::set_var("AHMA_TEST_HOME", home.path());
+            std::env::set_var("ANTHROPIC_API_KEY", KEY);
+        }
+        // The wizard at step 2, as a model list arriving leaves it.
+        let at_step_two = || {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            super::start_llm_setup_wizard(&mut state);
+            assert!(super::picker_note(&state).is_some(), "step 1 has its line");
+            wizard_pick(&mut state, super::SETUP_ANTHROPIC);
+            let pending = state.setup_pending.clone().expect("connecting");
+            assert_eq!(pending.base_url, URL);
+            assert_eq!(super::picker_note(&state), None, "nothing is open");
+            super::handle_model_refreshed(pending.base_url, vec!["claude-test".into()], &mut state);
+            state
+        };
+
+        let mut state = at_step_two();
+        assert_eq!(
+            super::picker_note(&state).as_deref(),
+            Some(
+                "Choosing a model saves Anthropic to ~/.ahma/config.toml as the provider \
+                 \"anthropic\". Its key is written there as ${ANTHROPIC_API_KEY}, never the \
+                 key itself."
+            )
+        );
+        assert_eq!(super::choose_in_picker(&mut state, "claude-test"), Ok(()));
+        let saved = AhmaConfig::load();
+        let entry = saved.provider_for_base_url(URL).expect("registered");
+        assert_eq!(entry.name, "anthropic");
+        assert_eq!(entry.default_model, "claude-test");
+        assert_eq!(entry.api_key.as_deref(), Some("${ANTHROPIC_API_KEY}"));
+        let file = home.path().join(".ahma").join("config.toml");
+        assert!(
+            !std::fs::read_to_string(&file).unwrap().contains(KEY),
+            "the key itself is never written"
+        );
+        assert!(!format!("{:?}", state.chat.entries()).contains(KEY));
+
+        // Registered already: step 2 says nothing about saving, and saves nothing.
+        let mut state = at_step_two();
+        assert_eq!(super::picker_note(&state), None);
+        assert_eq!(super::choose_in_picker(&mut state, "claude-test"), Ok(()));
+        assert_eq!(
+            AhmaConfig::load()
+                .providers
+                .iter()
+                .filter(|p| p.base_url == URL)
+                .count(),
+            1,
+            "not registered twice"
+        );
+        assert!(
+            !format!("{:?}", state.chat.entries()).contains("Could not register"),
+            "and no second write was tried"
+        );
+
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+            std::env::remove_var("AHMA_TEST_HOME");
+        }
+    }
+
+    /// Closing `/connect` forgets the provider it was connecting, in the
+    /// terminal as on a page (`controller::Intent::CloseDialog`): one rule
+    /// for every surface.
+    #[test]
+    fn esc_on_the_connect_wizard_forgets_the_provider_it_was_connecting() {
+        use crate::state::ModalState;
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::start_llm_setup_wizard(&mut state);
+        wizard_pick(&mut state, super::SETUP_OLLAMA);
+        let pending = state.setup_pending.clone().expect("connecting");
+        super::handle_model_refreshed(pending.base_url, vec!["llama3.3".into()], &mut state);
+        assert!(matches!(state.modal, ModalState::LlmSetupModel { .. }));
+        assert!(state.setup_pending.is_some());
+
+        assert!(super::handle_picker_action(
+            &crate::keymap::Action::NavEsc,
+            &mut state
+        ));
+        assert!(matches!(state.modal, ModalState::None));
+        assert!(state.setup_pending.is_none());
+        assert!(state.llm_selection.is_none(), "and nothing was chosen");
     }
 
     /// Only clients that declared MCP sampling are offered as a provider; the

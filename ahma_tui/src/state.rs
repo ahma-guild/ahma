@@ -2057,6 +2057,9 @@ pub struct CloudSetup {
 pub struct SetupPending {
     pub provider_name: String,
     pub base_url: String,
+    /// What choosing a model will register. `None` for a local server, and
+    /// once the listing arrived for an address the configuration already
+    /// has: a surface says "this saves a provider" from this alone.
     pub cloud: Option<CloudSetup>,
     /// The listing arrived and the model picker is open.
     pub connected: bool,
@@ -2265,10 +2268,12 @@ pub struct Capabilities {
     /// terminal draws at once, so it needs no report.
     pub wait_for_presentation: bool,
     /// Whether the surface draws what only the terminal draws: the
-    /// folder-trust question, the first-run tour, a blocked log's question
-    /// and the model wizard. Apart from `persistent_answers` because what a
-    /// surface may save and what it can show are two things: a session is
-    /// never put in a state its surface cannot show (SPEC R-UI.4).
+    /// folder-trust question, the first-run tour and a blocked log's
+    /// question. Apart from `persistent_answers` because what a surface may
+    /// save and what it can show are two things: a session is never put in a
+    /// state its surface cannot show (SPEC R-UI.4). The model wizard is not
+    /// one of these: it is a dialog drawn from data, opened wherever
+    /// `/connect` runs.
     pub terminal_views: bool,
     pub commands: CommandPolicy,
 }

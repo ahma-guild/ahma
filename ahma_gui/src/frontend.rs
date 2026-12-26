@@ -1126,6 +1126,134 @@ mod tests {
         assert_eq!(said("not available here"), 2, "/setup and /quit");
     }
 
+    /// The published `dialog` region, as the page is sent it.
+    fn dialog_json(published: &Published) -> String {
+        published
+            .regions
+            .iter()
+            .find(|r| r.name == "dialog")
+            .map(|r| r.json.clone())
+            .unwrap_or_default()
+    }
+
+    /// Wait, within a bound, for the published `dialog` region to be what
+    /// `wanted` says, and return it. Publishing is throttled, so what an
+    /// intent changed is not yet on the wire when the intent is answered.
+    async fn dialog_region(
+        published: &mut watch::Receiver<Arc<Published>>,
+        wanted: impl Fn(&str) -> bool,
+    ) -> String {
+        use ahma_common::timeouts::{TestTimeouts, TimeoutCategory};
+        let shown = tokio::time::timeout(
+            TestTimeouts::get(TimeoutCategory::Quick),
+            published.wait_for(|p| wanted(&dialog_json(p))),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|shown| dialog_json(&shown));
+        shown.unwrap_or_else(|| {
+            panic!(
+                "the dialog region never became what was waited for: {}",
+                dialog_json(&published.borrow())
+            )
+        })
+    }
+
+    /// In ahma's own window `/connect` opens its first step as a dialog the
+    /// page is sent, with the session's line above the rows, and the page
+    /// chooses in it and closes it by name (SPEC R-DESK.4). In a browser
+    /// session the same text is still refused where it is parsed, by the
+    /// controller (R-GUI.9): nothing opens, and the conversation says why.
+    #[tokio::test]
+    async fn connect_opens_in_the_window_and_is_refused_in_a_browser() {
+        use ahma_tui::state::ModalState;
+        let connect = || WireIntent::Submit {
+            text: "/connect".into(),
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.surface = ahma_common::hub::Surface::Desktop;
+        state.caps = crate::policy::desktop_capabilities();
+        state.workspace = dir.path().display().to_string();
+        let mut session = Session::detached(state);
+        run(&mut session, |d, mut published| async move {
+            d.open(TAB_A).await;
+            assert_eq!(d.intent(TAB_A, connect()).await, Ok(()));
+            let step =
+                dialog_region(&mut published, |json| json.contains(r#""id":"connect""#)).await;
+            assert!(step.contains("step 1/2"), "{step}");
+            assert!(
+                step.contains("never typed here or stored"),
+                "the session's line is sent: {step}"
+            );
+            assert!(step.contains("Ollama"), "and the rows: {step}");
+
+            assert_eq!(
+                d.intent(
+                    TAB_A,
+                    WireIntent::ChooseInDialog {
+                        id: "connect".into(),
+                        value: "a provider nobody offered".into(),
+                    },
+                )
+                .await,
+                Err(IntentError::NotOffered)
+            );
+            assert_eq!(
+                d.intent(TAB_A, WireIntent::CloseDialog { id: "model".into() })
+                    .await,
+                Err(IntentError::Stale),
+                "a close meant for another dialog"
+            );
+            assert_eq!(
+                d.intent(
+                    TAB_A,
+                    WireIntent::CloseDialog {
+                        id: "connect".into()
+                    }
+                )
+                .await,
+                Ok(())
+            );
+            dialog_region(&mut published, |json| json == r#"{"open":null}"#).await;
+        })
+        .await;
+        assert!(matches!(session.state.modal, ModalState::None));
+        assert!(session.state.setup_pending.is_none());
+        assert!(
+            session.state.llm_selection.is_none(),
+            "closing chose nothing"
+        );
+
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.surface = ahma_common::hub::Surface::Web;
+        state.caps = crate::policy::capabilities();
+        let mut session = Session::detached(state);
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            assert_eq!(
+                d.intent(TAB_A, connect()).await,
+                Ok(()),
+                "accepted as text, answered with a notice"
+            );
+        })
+        .await;
+        assert!(
+            matches!(session.state.modal, ModalState::None),
+            "nothing opened"
+        );
+        assert_eq!(project::dialog(&session.state).open, None);
+        assert!(
+            session.state.chat.entries().iter().any(|e| {
+                matches!(e, ahma_tui::state::ChatEntry::Assistant { content, .. }
+                    if content.contains("`/connect` is not available here"))
+            }),
+            "refused where it was parsed"
+        );
+    }
+
     /// A dialog a command opened reaches the page as its own region, and the
     /// page closes it by name: a close meant for another is stale.
     #[tokio::test]

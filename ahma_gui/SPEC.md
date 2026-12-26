@@ -46,7 +46,12 @@ Criteria in the root SPEC are cited by id, not restated.
   text, and for a picker its rows to choose from. The page draws it under the pinned question
   and sends back `close_dialog` or `choose_in_dialog` by name; what either does is the
   controller's (`ahma_tui::controller`). The help and tour text is the page's own
-  (`guide.rs`), held by tests to commands a browser session runs.
+  (`guide.rs`), held by tests to commands a browser session runs. In ahma's own window
+  `/connect` is one more (R-DESK.4): its two steps are one dialog, `connect`, each a picker
+  with one section above its rows. That section is the session's sentence
+  (`ahma_tui::controller::picker_note`), not the page's or this crate's: where a cloud
+  provider's key is read from, then what choosing a model writes, said only when it writes.
+  Nothing is read from disk to project it.
 - **The workspace's files (R-GUI.15)**: the Files panel (`web/src/view/files.ts`) is not a
   region: the server publishes nothing for it. Its state is the page's (`web/src/files.ts`):
   the folders walked into, the folder's listing, the open document, and the number of the
@@ -81,7 +86,8 @@ Criteria in the root SPEC are cited by id, not restated.
 - **The window's own policy (R-DESK.4)**: `policy::capabilities_for(surface)` gives ahma's own
   window the host shell and the commands that save (`DESKTOP_COMMANDS`), and a browser session
   what it had. `surface_for(pairing)` makes a session the window's only on a linked server.
-  Saved answers are not the window's yet.
+  `/connect` runs there and is refused in a browser session; `/setup llm` is refused in both,
+  with `/setup`. Saved answers are not the window's yet.
 - **First-party page, committed build (R-GUI.10)**.
 - **Disclosure on every start (R-GUI.11)**.
 - **`ahma desktop` (R-DESK)**: `desktop.rs` holds the window (wry and tao, compiled for macOS
