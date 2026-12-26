@@ -105,6 +105,14 @@ What follows is how this crate meets them.
   `Intent`; the controller's refusal is returned as a typed error.
 - `POST /api/report`: what this tab showed (`GateVisible`, `GateHidden`), which is what starts
   a grant's arming delay (R-GUI.6).
+- **A request's body is parsed in one place** (`server::parse_body`). A body is at most 64 KiB:
+  the router refuses a longer one before a handler runs, and the function checks the length
+  again. It is parsed into the route's own type, which refuses a field it does not name
+  (`deny_unknown_fields`) and holds no trait object. A body that is too long or is not that
+  type is answered with a typed error, never unwrapped. No handler parses a body for itself; a
+  test in `server.rs` fails if one does, and another sends every body-reading route a body over
+  the cap. Why one place: the cap and the strict type are what make it safe to parse what a
+  page sends, and a route that parsed for itself could leave either out without anyone seeing.
 
 ### Threads
 

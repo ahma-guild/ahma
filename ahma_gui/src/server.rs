@@ -36,6 +36,7 @@ use axum::{
 };
 use futures::stream::{self, Stream};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,6 +123,30 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
+/// The one place a request's body becomes a typed request (`ahma_gui/SPEC.md`,
+/// Routes). Whatever a page sends is untrusted until it has passed here:
+///
+/// - it is at most [`MAX_BODY`] long. The router refuses a longer one before a
+///   handler runs; the length is checked again here so the rule is stated
+///   beside the parse and holds for a caller the router's layer does not cover;
+/// - it parses as `T`, whose type refuses a field it does not name
+///   (`deny_unknown_fields`), so nothing a page adds is carried along;
+/// - a body that does not is answered, never unwrapped: `shape` is the
+///   sentence the page is given for it.
+///
+/// Every route that reads a body calls this, and nothing else in this file
+/// parses one (pinned by `one_function_parses_a_request_body`).
+fn parse_body<T: DeserializeOwned>(body: &[u8], shape: &str) -> Result<T, Response> {
+    if body.len() > MAX_BODY {
+        return Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "That is more than this page ever sends.",
+        ));
+    }
+    serde_json::from_slice(body).map_err(|_| error(StatusCode::BAD_REQUEST, "bad_request", shape))
+}
+
 fn intent_error(e: IntentError) -> Response {
     let (status, code, message) = match e {
         IntentError::Stale => (
@@ -185,12 +210,9 @@ struct PairRequest {
 }
 
 async fn pair(State(ctx): State<Arc<AppCtx>>, body: Bytes) -> Response {
-    let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "Send {\"code\": \"...\"}.",
-        );
+    let request: PairRequest = match parse_body(&body, "Send {\"code\": \"...\"}.") {
+        Ok(request) => request,
+        Err(refusal) => return refusal,
     };
     let result = ctx.auth.pair(&request.code);
     let background = matches!(ctx.pairing, Pairing::Background { .. });
@@ -426,12 +448,9 @@ async fn intent(
     Extension(tab): Extension<TabId>,
     body: Bytes,
 ) -> Response {
-    let Ok(intent) = serde_json::from_slice::<WireIntent>(&body) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "That is not something this page can ask.",
-        );
+    let intent: WireIntent = match parse_body(&body, "That is not something this page can ask.") {
+        Ok(intent) => intent,
+        Err(refusal) => return refusal,
     };
     let (reply, answer) = oneshot::channel();
     if ctx
@@ -461,12 +480,9 @@ async fn report(
     Extension(tab): Extension<TabId>,
     body: Bytes,
 ) -> Response {
-    let Ok(report) = serde_json::from_slice::<WireReport>(&body) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "That is not a report.",
-        );
+    let report: WireReport = match parse_body(&body, "That is not a report.") {
+        Ok(report) => report,
+        Err(refusal) => return refusal,
     };
     // Dropped under load rather than waited for: the next report corrects it, and
     // a report that is late only delays a tab's standing, never grants one.
@@ -927,6 +943,123 @@ mod tests {
         let huge = format!(r#"{{"code":"{}"}}"#, "A".repeat(MAX_BODY + 10));
         let r = send(&h.ctx, request(Method::POST, "/api/pair", HOST), &huge).await;
         assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    // ── request bodies ───────────────────────────────────────────────────────
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Probe {
+        name: String,
+    }
+
+    async fn error_code(r: Response) -> (StatusCode, String) {
+        let status = r.status();
+        let body: serde_json::Value =
+            serde_json::from_slice(&collect(r.into_body()).await).unwrap_or_default();
+        (
+            status,
+            body["error"]["code"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    /// A body becomes a request only when it is within the cap and is exactly
+    /// the type asked for. The cap holds here too, without the router's layer
+    /// in front of it, and a refusal is an answer, never a panic.
+    #[tokio::test]
+    async fn a_body_is_parsed_only_within_the_cap_and_as_the_type_asked_for() {
+        assert_eq!(
+            parse_body::<Probe>(br#"{"name":"a"}"#, "shape").ok(),
+            Some(Probe { name: "a".into() })
+        );
+
+        for bad in [
+            "",
+            "name=a",
+            "[]",
+            r#"{"name":1}"#,
+            r#"{"name":"a","extra":1}"#,
+            r#"{"name":"a"} trailing"#,
+        ] {
+            let refusal = parse_body::<Probe>(bad.as_bytes(), "Send a name.").unwrap_err();
+            let status = refusal.status();
+            let body = String::from_utf8(collect(refusal.into_body()).await).unwrap();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+            assert!(body.contains("bad_request"), "{bad:?}: {body}");
+            assert!(
+                body.contains("Send a name."),
+                "the route's own sentence: {body}"
+            );
+        }
+
+        // One byte over, and well formed: refused for its length alone.
+        let at_cap = format!(r#"{{"name":"{}"}}"#, "a".repeat(MAX_BODY - 11));
+        assert_eq!(at_cap.len(), MAX_BODY);
+        assert!(parse_body::<Probe>(at_cap.as_bytes(), "shape").is_ok());
+        let over = format!(r#"{{"name":"{}"}}"#, "a".repeat(MAX_BODY - 10));
+        let refusal = parse_body::<Probe>(over.as_bytes(), "shape").unwrap_err();
+        assert_eq!(
+            error_code(refusal).await,
+            (StatusCode::PAYLOAD_TOO_LARGE, "too_large".to_string())
+        );
+    }
+
+    /// Every route that reads a body refuses one over the cap, with or without
+    /// a session, and a well-formed one at that: the length is what is refused.
+    #[tokio::test]
+    async fn every_route_that_reads_a_body_refuses_one_over_the_cap() {
+        let h = harness();
+        let token = paired(&h).await;
+        let pad = "A".repeat(MAX_BODY + 10);
+        let bodies = [
+            ("/api/pair", format!(r#"{{"code":"{pad}"}}"#)),
+            (
+                "/api/intent",
+                format!(r#"{{"type":"submit","text":"{pad}"}}"#),
+            ),
+            (
+                "/api/report",
+                format!(r#"{{"type":"gate_hidden","decision_id":"{pad}"}}"#),
+            ),
+        ];
+        for (path, body) in &bodies {
+            let builder = match *path {
+                "/api/pair" => request(Method::POST, path, HOST),
+                _ => authed(Method::POST, path, &token),
+            };
+            let r = send(&h.ctx, builder, body).await;
+            assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        }
+
+        // The list above is every route that takes a body: a new one is added
+        // to both, or this fails.
+        let production = include_str!("server.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default();
+        assert_eq!(
+            production.matches("body: Bytes").count(),
+            bodies.len(),
+            "a route reads a body and is not in this test"
+        );
+    }
+
+    /// Nothing in the server parses a body but `parse_body`, so the cap and
+    /// the strict type cannot be skipped by a route that parses for itself.
+    #[test]
+    fn one_function_parses_a_request_body() {
+        let production = include_str!("server.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or_default();
+        assert_eq!(
+            production.matches("serde_json::from_").count(),
+            1,
+            "parse a request body with `parse_body`"
+        );
     }
 
     #[tokio::test]
