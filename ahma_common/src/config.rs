@@ -206,7 +206,56 @@ pub fn endpoint_supports_num_ctx(base_url: &str, kind: ProviderKind) -> bool {
     base_url.contains(":11434") || base_url.to_ascii_lowercase().contains("ollama")
 }
 
+/// A URL as it may be shown to a person or written to a log: without the
+/// credentials a URL can carry (the part before `@`, and the query, where
+/// some gateways take an `api-key`). A URL that carries none is returned as
+/// it was written. Text that is not a URL with a host is shown only when it
+/// could not hold either part.
+pub fn url_for_display(url: &str) -> String {
+    const HIDDEN: &str = "<not shown: it may hold credentials>";
+    let Some(mut parsed) = url::Url::parse(url).ok().filter(url::Url::has_host) else {
+        return if url.contains(['@', '?']) {
+            HIDDEN.to_string()
+        } else {
+            url.to_string()
+        };
+    };
+    let holds =
+        !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some();
+    if !holds {
+        return url.to_string();
+    }
+    // A URL with a host takes both; if it ever did not, show nothing of it.
+    if parsed.set_username("").is_err() || parsed.set_password(None).is_err() {
+        return HIDDEN.to_string();
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    format!("{parsed} (credentials not shown)")
+}
+
 impl ProviderEntry {
+    /// What a person is shown about this provider's key, which is never the
+    /// key. A bare `${NAME}` is a reference and is named, so a person can see
+    /// which variable is read. Anything else is only "set": a literal key,
+    /// and also a value that starts like a reference but holds more, since
+    /// `${VAR:-fallback}` and `${VAR}suffix` both carry literal text
+    /// ([`interpolate_env_vars`]).
+    pub fn key_hint(&self) -> String {
+        let Some(key) = self.api_key.as_deref() else {
+            return "no key".to_string();
+        };
+        let name = key
+            .strip_prefix("${")
+            .and_then(|rest| rest.strip_suffix('}'))
+            .filter(|name| !name.is_empty())
+            .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        match name {
+            Some(name) => format!("key: ${{{name}}}"),
+            None => "key: <set>".to_string(),
+        }
+    }
+
     /// Return a copy of this entry with `api_key` resolved via env-var interpolation.
     ///
     /// Returns `Err` if the key contains a `${VAR}` reference to an unset variable.
@@ -5374,6 +5423,76 @@ mod tests {
         // Re-serialize and confirm the field survives.
         let out = toml::to_string(&cfg).expect("serialize");
         assert!(out.contains("num_ctx = 16384"), "got: {out}");
+    }
+
+    /// What a person is shown about a provider's key never holds key
+    /// material: a literal key, a fallback inside `${VAR:-…}` or text beside
+    /// a reference is "set", and only a bare `${NAME}` is named.
+    #[test]
+    fn a_key_hint_never_holds_key_material() {
+        let entry = |api_key: Option<&str>| ProviderEntry {
+            name: "p".into(),
+            kind: ProviderKind::OpenAi,
+            base_url: "http://localhost:11434/v1".into(),
+            default_model: "m".into(),
+            api_key: api_key.map(str::to_string),
+            num_ctx: None,
+        };
+        assert_eq!(entry(None).key_hint(), "no key");
+        assert_eq!(
+            entry(Some("${OPENAI_API_KEY}")).key_hint(),
+            "key: ${OPENAI_API_KEY}"
+        );
+        for held in [
+            "sk-literal-0123456789abcdef",
+            "${OPENAI_API_KEY:-sk-fallback-0123456789}",
+            "${OPENAI_API_KEY}sk-suffix-0123456789",
+            "sk-prefix-0123456789${OPENAI_API_KEY}",
+            "${A}${B}",
+            "${A:-}",
+            "${}",
+            "${NOT A NAME}",
+            "${UNCLOSED",
+            "",
+        ] {
+            let hint = entry(Some(held)).key_hint();
+            assert_eq!(hint, "key: <set>", "{held:?}");
+        }
+    }
+
+    /// A URL is shown without the credentials it can carry: the part before
+    /// `@` and the query. One that carries none is shown as it was written.
+    #[test]
+    fn a_url_is_shown_without_its_credentials() {
+        for plain in [
+            "http://localhost:11434/v1",
+            "https://api.anthropic.com/v1",
+            "http://[::1]:8080",
+            "${MY_BASE_URL}",
+        ] {
+            assert_eq!(url_for_display(plain), plain);
+        }
+        for (held, secret) in [
+            ("https://user:hunter2@example.com/v1", "hunter2"),
+            ("https://tok3n@example.com/v1", "tok3n"),
+            ("https://example.com/v1?api-key=hunter2", "hunter2"),
+            ("https://example.com/v1?hunter2", "hunter2"),
+            ("not a url but user:hunter2@host", "hunter2"),
+            ("user:hunter2@host", "hunter2"),
+            ("mailto:hunter2@host", "hunter2"),
+            ("//host/path?k=hunter2", "hunter2"),
+        ] {
+            let shown = url_for_display(held);
+            assert!(!shown.contains(secret), "{held:?} is shown as {shown:?}");
+            assert!(
+                shown.contains("not shown"),
+                "{shown:?} says something was left out"
+            );
+        }
+        assert_eq!(
+            url_for_display("https://user:hunter2@example.com:8443/v1?k=v#frag"),
+            "https://example.com:8443/v1 (credentials not shown)"
+        );
     }
 
     #[test]

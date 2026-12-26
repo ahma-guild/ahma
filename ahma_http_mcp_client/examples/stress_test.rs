@@ -349,7 +349,8 @@ impl StressClient {
             )
             .await
             {
-                eprintln!("SSE task error for session {}: {}", post_session_id, e);
+                // The session id lets a request speak for the session: not printed.
+                eprintln!("SSE task error: {e}");
             }
         }));
 
