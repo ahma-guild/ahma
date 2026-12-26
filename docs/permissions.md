@@ -63,6 +63,12 @@ are the two commands above. A client that cannot show a prompt is told to relay 
 body to you unchanged. Ahma raises at most five such questions per ten minutes per
 session; past that the agent is told to ask you in conversation instead.
 
+The command in the question is on one line, cut to 200 characters, with secrets removed
+by the rules the [execution audit log](execution-audit-log.md#redaction) uses, so a value
+hidden there is hidden here: you see `Authorization: [REDACTED]`, not the token. The
+question is shown on other surfaces and kept with the grant's record. A secret in a shape
+no rule knows, such as a bare password given as an argument, is still shown.
+
 **Commands run through Claude Code's Bash tool** (the terminal hook) are refused
 mid-command, where no prompt is possible. When the command **failed**, ahma remembers
 the refusal, and before
