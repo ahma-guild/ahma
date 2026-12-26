@@ -46,7 +46,7 @@ takes over.
 ── hooks · …/github/ahma ── ✓ pre-commit lint ───────────── 1⟳ 2✓ ──
 ── this terminal (you) ── ! rm -rf build ───────────────────── 1✓ ──
 ── ahma: qwen2.5-coder ────────────────────────────────────────────
-│Message ahma… (/ commands · ? help · ! shell · # goal)
+│Message ahma… (/ commands · @ file · ? help · ! shell · # goal)
  AHMA │  Enter send  Esc clear / cancel  Tab work list  / commands  ? help  Ctrl-C quit
 ```
 
@@ -163,6 +163,7 @@ useful keys:
 | `y` / `a` / `n` | Approve / always allow / reject a pending gate. While you are typing in the chat input these keys type; press `Esc` to clear the input first. `a` asks to be pressed twice: the first press says what it saves. `y` and `a` pressed in the first moment after the question appears do nothing |
 | `/` | Command navigator, when the message box is empty (typed in the box, the work list or the log pane) |
 | `/help`, or `?` on an empty box | Help |
+| `@` (in the message box, where a word starts) | Name a file: lists this workspace's files, and `Enter` puts the path in the message. See [Naming a file with `@`](#naming-a-file-with-) |
 | `/log wrap` | Wrap long log lines, or cut them at the edge |
 | `/log files` | Choose which log file the pane shows. Choosing one that is a link to a file outside the workspace asks "Read this log file?", answered with `y` or `n` |
 | `/log filter [text]` | Show only the log lines with the text; with no text, every line |
@@ -202,6 +203,38 @@ session's tools may read and no more:
 Opening a file here shows it to you, not to the model: nothing is added to the
 conversation. `/files` is in the terminal only for now. In `ahma web` and
 `ahma desktop` it answers with where to run it.
+
+## Naming a file with `@`
+
+Type `@` in the message box where a word starts (at the start of a line, or
+after a space) and a list of this workspace's files opens. What you type next
+narrows it: any part of the path will do, in any case.
+
+| Key | What it does |
+|-----|--------------|
+| `↑` / `↓` | Move the highlight |
+| `Enter` or `Tab` | Put the highlighted file's path in the message |
+| `Esc`, or a space | Close the list. `@` and what you typed stay in the message as text |
+| `Backspace` over the `@` | Close the list and leave the message as it was |
+
+What goes in the message is the file's path below the workspace, as text, with
+`/` between its parts on every operating system (`docs/plan.md`). A path with a
+space in it is written between backticks. Nothing is read and nothing is
+attached: the model reads the file with its own tools when it needs it, so the
+conversation shows exactly what the model was given.
+
+- An `@` that follows another character, as in `bob@example.com`, is just a
+  character. Pasted text never opens the list.
+- The files are found by the session's sandboxed MCP worker, as the Files view's
+  are, so hidden files, what a `.gitignore` leaves out and what team policy
+  forbids are never listed. At most 50 files are listed, a match in the file's
+  own name first; the list says when more matched.
+- While a search is on its way and nothing is listed yet, `Enter` waits. When
+  nothing matches, `Enter` sends the message as you typed it.
+- A file whose name holds a control character is not listed. Type its path by
+  hand.
+
+`@` is in the terminal only for now.
 
 ## Setup
 

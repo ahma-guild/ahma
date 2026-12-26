@@ -298,6 +298,13 @@ pub const KEY_REFERENCE: &[KeyDoc] = &[
         footer: Some("help"),
     },
     KeyDoc {
+        scope: KeyScope::Chat,
+        keys: &[(KeyCode::Char('@'), SHIFT)],
+        label: "@",
+        action: "name a file (where a word starts)",
+        footer: None,
+    },
+    KeyDoc {
         scope: KeyScope::Gate,
         keys: &[(KeyCode::Char('y'), NONE)],
         label: "y",
@@ -352,7 +359,9 @@ pub fn map_key(key: KeyEvent, focus: Focus, modal: &ModalState) -> Action {
     // switcher. (Help and the inline pickers are dispatched before map_key is
     // reached.)
     match modal {
-        ModalState::Navigator(_) => return map_navigator_key(key),
+        // The `@` file picker is typed in and chosen from with the
+        // navigator's keys (SPEC R24.17).
+        ModalState::Navigator(_) | ModalState::Mention(_) => return map_navigator_key(key),
         ModalState::LogFiles { .. } => return map_log_modal_key(key),
         ModalState::OperationDetail(_) => return map_op_detail_key(key),
         ModalState::LogLineDetail(_) => return map_log_line_detail_key(key),
@@ -1402,6 +1411,56 @@ mod altgr_tests {
                     "AltGr {c:?}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+    use crate::state::{CommandNavigator, Focus, ModalState};
+
+    /// The file picker is typed in and chosen from with the navigator's keys
+    /// (SPEC R24.17), whichever pane had the keyboard.
+    #[test]
+    fn the_file_picker_has_the_navigators_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let (picker, _) = crate::mention::MentionPicker::open(root.path());
+        let modal = ModalState::Mention(picker);
+        let navigator = ModalState::Navigator(CommandNavigator::default());
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        for focus in [Focus::Chat, Focus::Work, Focus::Log] {
+            for (code, does) in [
+                (KeyCode::Esc, Action::NavEsc),
+                (KeyCode::Enter, Action::NavSubmit),
+                (KeyCode::Tab, Action::NavComplete),
+                (KeyCode::Up, Action::NavUp),
+                (KeyCode::Down, Action::NavDown),
+                (KeyCode::Backspace, Action::NavBackspace),
+                (KeyCode::Char('j'), Action::NavChar('j')),
+                (KeyCode::Char('/'), Action::NavChar('/')),
+                (KeyCode::Char(' '), Action::NavChar(' ')),
+            ] {
+                assert_eq!(
+                    map_key(key(code), focus, &modal),
+                    does,
+                    "{code:?} in {focus:?}"
+                );
+                assert_eq!(
+                    map_key(key(code), focus, &modal),
+                    map_key(key(code), focus, &navigator),
+                    "{code:?} is the navigator's key too"
+                );
+            }
+            assert_eq!(
+                map_key(
+                    KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                    focus,
+                    &modal
+                ),
+                Action::Quit
+            );
         }
     }
 }

@@ -18,6 +18,8 @@ Criteria specified in §3 or in the root SPEC are cited by id, not restated.
   conversation; the mouse wheel scrolls it.
 - **A message box that is always there (R24.15)**: the keyboard starts in it, and what is sent
   from it is shown.
+- **`@` names a file (R24.17)**: typed where a word starts, it lists the workspace's files
+  through the worker and puts the chosen path in the message.
 - **Current at startup (R24.2)**.
 - **Live streaming**: an operation window appears when the hub reports `OpStarted` and streams
   `OpOutput` end to end; polling is only periodic reconciliation against the store of record
@@ -488,6 +490,42 @@ tree. The view must be correct **at startup**, not only for events that happen a
     - **R24.16.6 — Where there is no such view yet, the command says so.** A browser tab and
       ahma's own window have no Files panel yet. `/files` typed there is refused, with where
       to run it (root R-GUI.9).
+  - **R24.17 — `@` names a file in a message.** Typing `@` in the message box where a word
+    starts opens a list of the workspace's files over the screen. What is typed next is
+    shown in the list's own line and narrows it; ↑ and ↓ move the highlight and wrap; Enter
+    or Tab puts the highlighted file's path in the message; Esc closes the list. These are
+    the command navigator's keys, and the list's bottom edge names them (R24.15.4). The
+    box's own line says `@` is there.
+    - **R24.17.1 — Found by the worker.** The files **must** be asked of the session's MCP
+      worker, with `files_list` and a `query`, rooted at the workspace (root R26.7), in the
+      session `/run` uses (R25). R24.16.1 applies as it stands: a hidden file, one
+      `.gitignore` leaves out and one team policy forbids are never listed, a session that
+      cannot reach its worker says so in the list, and nothing falls back to reading the
+      disk. At most 50 files are listed, a match in the file's own name first, and the list
+      says when more matched.
+    - **R24.17.2 — Only a typed `@`, and only where a word starts.** The list opens when `@`
+      is typed at the start of a line or after white space. An `@` after any other character
+      (`bob@example.com`) is a character. Pasted text never opens it, and nothing typed in
+      the command navigator does. The name has no white space: a space ends it.
+    - **R24.17.3 — What is chosen is text.** Choosing a file puts its path below the
+      workspace in the message, in place of the `@` and what was typed after it, with one
+      space after it. The path has `/` between its parts on every operating system, and is
+      written between backticks when it holds white space. Nothing is read and nothing is
+      attached: the message sent is the text in the box (R24.15.2), and a model that wants
+      the file reads it with its own tools, which is the read root R26.1 asks for. A file
+      whose name holds a control character, or one that reorders the text around it
+      (R24.16.4), is not listed: what goes in the box is what the row showed.
+    - **R24.17.4 — Nothing typed is lost, and Enter never sends half a name.** Esc, a space
+      and a paste close the list and leave `@` and what followed it in the message as text;
+      Backspace over the `@` closes it and leaves the box as it was. While a search is on
+      its way and no file is listed, Enter and Tab do nothing. When there is nothing to
+      choose (no file matches, or the worker refused), Enter sends the message as typed.
+    - **R24.17.5 — One search at a time, and a row always matches what is typed.** While a
+      search is on its way no other is made; when it answers, what is typed then is asked
+      for if it has changed. The rows listed are the files last found whose path has what is
+      typed now, so a row never shows a file that does not match. An answer to anything but
+      the search on its way is dropped (R24.16.3), and when an answer replaces the list the
+      highlight stays on the same file if it is still listed.
   - **R24.14 — Only a typed `!` runs outside the sandbox.** The host shell runs exactly one
     kind of command: one the human typed after `!` (R-HUB.9), in a terminal or in ahma's own
     window (root SPEC R-DESK.4), never in a browser session (R-GUI.9). Everything else the TUI starts

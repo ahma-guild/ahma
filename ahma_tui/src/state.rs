@@ -1996,6 +1996,8 @@ pub enum ModalState {
     /// The Files view: a folder of the workspace, and a document open from
     /// it (SPEC R24.16).
     Files(crate::files::FilesState),
+    /// The `@` file picker over the message box (SPEC R24.17).
+    Mention(crate::mention::MentionPicker),
     /// Step 1 of LLM setup wizard: select provider.
     LlmSetupProvider(PickerState),
     /// Step 2 of LLM setup wizard: pick one of the models the provider listed
@@ -3145,13 +3147,15 @@ impl AppState {
         matches!(self.focus, Focus::Chat | Focus::Work) && !self.chat_input_is_empty()
     }
 
-    /// True when a text-entry overlay (navigator or an inline picker) is open.
+    /// True when a text-entry overlay (navigator, the `@` file picker or an
+    /// inline picker) is open.
     /// Used to decide whether a bare key should be consumed as overlay input
     /// rather than a global shortcut (e.g. approval `y`/`n`).
     pub fn text_entry_modal_open(&self) -> bool {
         matches!(
             self.modal,
             ModalState::Navigator(_)
+                | ModalState::Mention(_)
                 | ModalState::ProviderPicker(_)
                 | ModalState::ModelPicker(_)
                 | ModalState::LlmSetupProvider(_)

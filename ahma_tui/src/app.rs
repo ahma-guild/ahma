@@ -275,6 +275,8 @@ fn handle_action(action: crate::keymap::Action, state: &mut crate::state::AppSta
 /// not the second press an offer to save was waiting for (SPEC R24.10.4).
 fn paste(state: &mut crate::state::AppState, text: &str) {
     state.withdraw_always_offer();
+    // A paste is not a name being typed: it ends one (SPEC R24.17.4).
+    close_mention_keeping_text(state);
     state.handle_paste(text);
 }
 
@@ -1313,11 +1315,135 @@ fn send_files_ask(state: &mut crate::state::AppState, ask: crate::files::Ask) {
     if let Some(tx) = &state.bridge_tx {
         crate::llm_bridge::spawn_files_task(ask, mcp_chat_config(state), tx.clone());
     } else if let crate::state::ModalState::Files(files) = &mut state.modal {
-        files.answer(
-            ask.id,
-            Err("This session cannot reach its worker, so nothing can be read.".to_string()),
-        );
+        files.answer(ask.id, Err(NO_WORKER.to_string()));
     }
+}
+
+/// What a surface shows where a folder, a document or the files found would
+/// be when the session has no way to its worker. Nothing is read from the
+/// disk instead (SPEC R24.16.1).
+const NO_WORKER: &str = "This session cannot reach its worker, so nothing can be read.";
+
+// ─── The `@` file picker (SPEC R24.17) ───────────────────────────────────────
+
+/// Whether an `@` typed now starts a file's name: the session has a
+/// workspace, and the cursor is where a word starts (SPEC R24.17.2).
+fn mention_opens_here(state: &crate::state::AppState) -> bool {
+    if state.workspace.is_empty() {
+        return false;
+    }
+    let (row, column) = state.chat_input.cursor();
+    let before: String = state
+        .chat_input
+        .lines()
+        .get(row)
+        .map(|line| line.chars().take(column).collect())
+        .unwrap_or_default();
+    crate::mention::opens_after(&before)
+}
+
+/// Open the file picker over the message box and return what to ask the
+/// worker. The box is not touched until the picker closes.
+fn open_mention_picker(state: &mut crate::state::AppState) -> crate::files::Ask {
+    let root = std::path::PathBuf::from(&state.workspace);
+    let (picker, ask) = crate::mention::MentionPicker::open(&root);
+    state.modal = crate::state::ModalState::Mention(picker);
+    ask
+}
+
+/// Send the picker's search to the session's worker. A session with no way
+/// to its worker says so in the list.
+fn send_mention_ask(state: &mut crate::state::AppState, ask: crate::files::Ask) {
+    if let Some(tx) = &state.bridge_tx {
+        crate::llm_bridge::spawn_files_task(ask, mcp_chat_config(state), tx.clone());
+    } else {
+        answer_mention(state, ask.id, Err(NO_WORKER.to_string()));
+    }
+}
+
+/// Give the picker the worker's answer, and ask again when what is typed
+/// has changed since that search was made (SPEC R24.17.5).
+fn answer_mention(state: &mut crate::state::AppState, id: u64, result: Result<String, String>) {
+    let crate::state::ModalState::Mention(picker) = &mut state.modal else {
+        return;
+    };
+    if let Some(next) = picker.answer(id, result) {
+        send_mention_ask(state, next);
+    }
+}
+
+/// Close the picker with nothing chosen: `@` and what was typed after it go
+/// in the message as text (SPEC R24.17.4).
+fn close_mention_keeping_text(state: &mut crate::state::AppState) {
+    if !matches!(state.modal, crate::state::ModalState::Mention(_)) {
+        return;
+    }
+    if let crate::state::ModalState::Mention(picker) = std::mem::take(&mut state.modal) {
+        state.chat_input.insert_str(picker.typed_text());
+    }
+}
+
+/// Put a chosen file's path in the message, with one space after it unless
+/// one is there already (SPEC R24.17.3). Nothing is sent.
+fn insert_mention(state: &mut crate::state::AppState, path: &str) {
+    state.modal = crate::state::ModalState::None;
+    state.chat_input.insert_str(path);
+    let (row, column) = state.chat_input.cursor();
+    let next = state
+        .chat_input
+        .lines()
+        .get(row)
+        .and_then(|line| line.chars().nth(column));
+    if !next.is_some_and(char::is_whitespace) {
+        state.chat_input.insert_char(' ');
+    }
+}
+
+/// A key in the file picker. It has the navigator's keys, so it is given the
+/// navigator's actions.
+fn handle_mention_action(
+    action: &crate::keymap::Action,
+    state: &mut crate::state::AppState,
+) -> bool {
+    use crate::keymap::Action;
+    use crate::mention::{Backspace, Enter};
+
+    let crate::state::ModalState::Mention(picker) = &mut state.modal else {
+        return false;
+    };
+    match action {
+        // White space ends the name: what was typed is text.
+        Action::NavChar(c) if c.is_whitespace() => {
+            close_mention_keeping_text(state);
+            state.chat_input.insert_char(*c);
+        }
+        Action::NavChar(c) => {
+            if let Some(ask) = picker.type_char(*c) {
+                send_mention_ask(state, ask);
+            }
+        }
+        Action::NavBackspace => match picker.backspace() {
+            Backspace::Closed => state.modal = crate::state::ModalState::None,
+            Backspace::Edited(Some(ask)) => send_mention_ask(state, ask),
+            Backspace::Edited(None) => {}
+        },
+        Action::NavUp => picker.select_prev(),
+        Action::NavDown => picker.select_next(),
+        Action::NavSubmit | Action::NavComplete => match picker.enter() {
+            Enter::Insert(path) => insert_mention(state, &path),
+            Enter::Wait => {}
+            // Nothing to choose: Enter is the box's key, and sends the
+            // message as typed. Tab chooses, and has nothing to choose.
+            Enter::Pass if matches!(action, Action::NavSubmit) => {
+                close_mention_keeping_text(state);
+                submit_chat_input(state);
+            }
+            Enter::Pass => {}
+        },
+        Action::NavEsc => close_mention_keeping_text(state),
+        _ => return false,
+    }
+    true
 }
 
 /// `/files [folder]`: browse the workspace (SPEC R24.16).
@@ -1672,6 +1798,9 @@ fn handle_chat_action(action: &crate::keymap::Action, state: &mut crate::state::
 fn insert_chat_character(c: char, state: &mut crate::state::AppState) {
     if c == '/' && state.chat_input_is_empty() {
         open_navigator(state);
+    } else if c == '@' && mention_opens_here(state) {
+        let ask = open_mention_picker(state);
+        send_mention_ask(state, ask);
     } else {
         state.chat_input.insert_char(c);
     }
@@ -2519,6 +2648,9 @@ fn handle_navigator_action(
 ) -> bool {
     use crate::keymap::Action;
 
+    if matches!(state.modal, crate::state::ModalState::Mention(_)) {
+        return handle_mention_action(action, state);
+    }
     match action {
         Action::NavEsc => {
             if state.navigator().is_some() {
@@ -3666,6 +3798,15 @@ fn handle_chat_input_key(
         }
         (KeyCode::Char('/'), KeyModifiers::NONE) if state.chat_input_is_empty() => {
             open_navigator(state);
+            true
+        }
+        // `@` where a word starts names a file (SPEC R24.17.2). Anywhere
+        // else, as in `bob@example.com`, it is a character.
+        (KeyCode::Char('@'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+            if mention_opens_here(state) =>
+        {
+            let ask = open_mention_picker(state);
+            send_mention_ask(state, ask);
             true
         }
         _ => state.chat_input.input(textarea_input_from_key_event(key)),
@@ -6458,9 +6599,13 @@ pub(crate) fn handle_bridge_event(
             state.session_id = Some(session_id);
         }
         BridgeEvent::FilesAnswered { id, result } => {
-            // A view closed since it asked has no use for the answer.
-            if let crate::state::ModalState::Files(files) = &mut state.modal {
-                files.answer(id, result);
+            // A view closed since it asked has no use for the answer. Ids
+            // are the process's, so the Files view and the `@` picker cannot
+            // take each other's.
+            match &mut state.modal {
+                crate::state::ModalState::Files(files) => files.answer(id, result),
+                crate::state::ModalState::Mention(_) => answer_mention(state, id, result),
+                _ => {}
             }
         }
     }
@@ -13517,7 +13662,9 @@ mod tests {
     #[test]
     fn a_character_typed_with_altgr_is_typed() {
         use crate::state::Focus;
-        const TEXT: &str = "@{[]}\\|~€";
+        // The `@` is not where a word starts: there it names a file (SPEC
+        // R24.17.2, the test below).
+        const TEXT: &str = "{@[]}\\|~€";
         for focus in [Focus::Chat, Focus::Work, Focus::Log] {
             let mut state = AppState::new("http://localhost:3000", "HTTP", true);
             state.log_window_open = true;
@@ -13534,6 +13681,33 @@ mod tests {
             }
             assert!(!state.should_quit && state.quit_armed_at.is_none());
         }
+    }
+
+    /// An `@` typed with AltGr where a word starts names a file, as one typed
+    /// with Shift does (SPEC R24.17.2, R24.15.10): on a Nordic or German
+    /// layout AltGr is the only way to type it. What follows goes to the
+    /// picker, not the box.
+    #[test]
+    fn an_at_typed_with_altgr_opens_the_file_picker() {
+        use crate::state::ModalState;
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.workspace = root.path().display().to_string();
+        super::handle_key(altgr('@'), &mut state);
+        if crate::keymap::ALTGR_IS_CTRL_ALT {
+            assert!(matches!(state.modal, ModalState::Mention(_)));
+            super::handle_key(altgr('{'), &mut state);
+            match &state.modal {
+                ModalState::Mention(picker) => assert_eq!(picker.query(), "{"),
+                other => panic!("the picker stays open, got {other:?}"),
+            }
+        } else {
+            assert!(
+                matches!(state.modal, ModalState::None),
+                "a chord opens nothing"
+            );
+        }
+        assert!(state.chat_input_is_empty(), "the box is not touched");
     }
 
     /// The commands and a picker's filter are typed in as the box is (SPEC
@@ -15297,5 +15471,228 @@ mod files_view_tests {
 
         assert_eq!(state.focus, crate::state::Focus::Work);
         assert!(matches!(state.modal, ModalState::Files(_)));
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use crate::llm_bridge::BridgeEvent;
+    use crate::mention::{MentionPicker, Shown};
+    use crate::state::{AppState, Focus, ModalState};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn state_in(dir: &std::path::Path) -> AppState {
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace = dir.display().to_string();
+        state.focus = Focus::Chat;
+        state
+    }
+
+    fn picker(state: &AppState) -> &MentionPicker {
+        match &state.modal {
+            ModalState::Mention(picker) => picker,
+            other => panic!("the file picker is not open: {other:?}"),
+        }
+    }
+
+    fn type_text(state: &mut AppState, text: &str) {
+        for c in text.chars() {
+            let mods = if c == '@' || c.is_uppercase() {
+                KeyModifiers::SHIFT
+            } else {
+                KeyModifiers::NONE
+            };
+            super::handle_key(KeyEvent::new(KeyCode::Char(c), mods), state);
+        }
+    }
+
+    fn press(state: &mut AppState, code: KeyCode) {
+        super::handle_key(KeyEvent::new(code, KeyModifiers::NONE), state);
+    }
+
+    fn found(names: &[&str]) -> String {
+        serde_json::json!({
+            "path": "unused",
+            "entries": names
+                .iter()
+                .map(|name| serde_json::json!({
+                    "name": name, "is_dir": false, "size_bytes": 4200
+                }))
+                .collect::<Vec<_>>(),
+            "truncated": false,
+        })
+        .to_string()
+    }
+
+    fn answer(state: &mut AppState, id: u64, result: Result<String, String>) {
+        super::handle_bridge_event(BridgeEvent::FilesAnswered { id, result }, state);
+    }
+
+    /// `@` opens the picker where a word starts and is a character anywhere
+    /// else (SPEC R24.17.2). Typed in the work list, it starts a message and
+    /// opens the picker there.
+    #[test]
+    fn an_at_opens_the_picker_only_where_a_word_starts() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "see @");
+        assert_eq!(picker(&state).typed_text(), "@");
+        assert_eq!(
+            state.chat_input_text(),
+            "see ",
+            "the box waits for the choice"
+        );
+
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "bob@example.com");
+        assert!(!state.modal_open(), "an address is text");
+        assert_eq!(state.chat_input_text(), "bob@example.com");
+
+        let mut state = state_in(dir.path());
+        state.focus = Focus::Work;
+        type_text(&mut state, "@");
+        assert_eq!(state.focus, Focus::Chat);
+        assert!(matches!(state.modal, ModalState::Mention(_)));
+
+        // A session with no workspace has no files to name.
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.workspace.clear();
+        state.focus = Focus::Chat;
+        type_text(&mut state, "@");
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "@");
+    }
+
+    /// A paste is not typing: it never opens the picker, and one made while
+    /// the picker is open closes it and keeps what was typed.
+    #[test]
+    fn a_paste_never_opens_the_picker_and_closes_an_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        super::paste(&mut state, "mail @home and @work");
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "mail @home and @work");
+
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "@pl");
+        super::paste(&mut state, "an.md is it");
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "@plan.md is it");
+    }
+
+    /// The terminal reads nothing itself (SPEC R24.16.1): a session with no
+    /// way to its worker says so in the list, though the file is on disk.
+    #[test]
+    fn the_picker_asks_the_worker_and_reads_nothing_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("on-disk.md"), "# here").unwrap();
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "@on");
+        assert!(
+            matches!(picker(&state).shown(), Shown::Failed(why) if why.contains("cannot reach its worker")),
+            "{:?}",
+            picker(&state).shown()
+        );
+
+        // What it asks: the tool that lists for a person, with a query.
+        let mut state = state_in(dir.path());
+        let ask = super::open_mention_picker(&mut state);
+        let (tool, args) = ask.tool_call();
+        assert_eq!(tool, "files_list");
+        assert_eq!(args["query"], "");
+        assert_eq!(args["root"], dir.path().display().to_string());
+    }
+
+    /// Choosing puts the path where the `@` was typed, with a space after
+    /// it, and sends nothing (SPEC R24.17.3).
+    #[test]
+    fn choosing_puts_the_path_in_the_message_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "see ");
+        let said = state.chat.len();
+        let ask = super::open_mention_picker(&mut state);
+        answer(
+            &mut state,
+            ask.id,
+            Ok(found(&["docs/plan.md", "src/plan.rs"])),
+        );
+        press(&mut state, KeyCode::Down);
+        press(&mut state, KeyCode::Enter);
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "see src/plan.rs ");
+        assert_eq!(state.chat.len(), said, "nothing was sent");
+
+        // Tab chooses as Enter does.
+        let ask = super::open_mention_picker(&mut state);
+        answer(&mut state, ask.id, Ok(found(&["a b.md"])));
+        press(&mut state, KeyCode::Tab);
+        assert_eq!(state.chat_input_text(), "see src/plan.rs `a b.md` ");
+    }
+
+    /// Nothing typed is lost (SPEC R24.17.4): Esc and a space leave `@` and
+    /// what followed it in the message, and Backspace over the `@` leaves
+    /// the box as it was.
+    #[test]
+    fn closing_without_choosing_keeps_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "ask @bo");
+        press(&mut state, KeyCode::Esc);
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "ask @bo");
+        // After Esc the name is text: more letters do not open it again.
+        type_text(&mut state, "b");
+        assert!(!state.modal_open());
+
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "ask @bob now");
+        assert!(!state.modal_open(), "the space ended the name");
+        assert_eq!(state.chat_input_text(), "ask @bob now");
+
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "ask @b");
+        press(&mut state, KeyCode::Backspace);
+        assert!(matches!(state.modal, ModalState::Mention(_)));
+        press(&mut state, KeyCode::Backspace);
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "ask ");
+    }
+
+    /// Enter never sends half a name: while the search is on its way it
+    /// waits. With nothing to choose it sends the message as typed.
+    #[test]
+    fn enter_waits_for_a_search_and_sends_when_there_is_nothing_to_choose() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        type_text(&mut state, "hello ");
+        let said = state.chat.len();
+        let ask = super::open_mention_picker(&mut state);
+        press(&mut state, KeyCode::Enter);
+        assert!(
+            matches!(state.modal, ModalState::Mention(_)),
+            "still searching"
+        );
+        assert_eq!(state.chat.len(), said);
+
+        answer(&mut state, ask.id, Ok(found(&[])));
+        press(&mut state, KeyCode::Enter);
+        assert!(!state.modal_open());
+        assert!(state.chat_input_is_empty(), "the message was taken");
+        assert!(state.chat.len() > said, "and answered");
+    }
+
+    /// An answer for a picker that has closed is nobody's, and one for the
+    /// Files view is not the picker's.
+    #[test]
+    fn an_answer_after_closing_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path());
+        let ask = super::open_mention_picker(&mut state);
+        press(&mut state, KeyCode::Esc);
+        answer(&mut state, ask.id, Ok(found(&["late.md"])));
+        assert!(!state.modal_open());
+        assert_eq!(state.chat_input_text(), "@");
     }
 }
