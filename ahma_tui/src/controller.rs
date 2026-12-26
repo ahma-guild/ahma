@@ -6,9 +6,9 @@
 //! that decides whether a human's answer is taken lives here, once: that the
 //! question named is the one on screen, that it was shown and read before a
 //! granting answer counts (R-PERM.3.5), that a saving answer waited for the
-//! exact line it saves (R-PERM.2), and what this session may do at all
-//! (R-GUI.9). The terminal's key handlers call these functions after turning a
-//! key into an intent; nothing here knows what a key is.
+//! exact line it saves (R-PERM.2, R-GUI.16), and what this session may do at
+//! all (R-GUI.9). The terminal's key handlers call these functions after
+//! turning a key into an intent; nothing here knows what a key is.
 //!
 //! An intent names its target — a decision id, an operation — and never a
 //! position, so it means the same thing whichever surface sent it and whatever
@@ -198,7 +198,9 @@ pub enum Report {
     /// delay starts now, the first time only (R-GUI.6).
     GatePresented { decision_id: String },
     /// Whether the whole "If you choose always" section is on screen. A saving
-    /// answer is taken only while it is (R-PERM.3.5).
+    /// answer is taken only while it is (R-PERM.3.5). For the other
+    /// questions, whether the line of the open step ([`save_step`]) is: a
+    /// surface that reports what it shows saves only while it is (R-GUI.16).
     GateSaveLine { decision_id: String, visible: bool },
 }
 
@@ -215,9 +217,11 @@ pub enum Refused {
     /// A saving answer: the first press brings the exact line that answer
     /// writes into view; the same answer is taken once that was reported shown
     /// (R-PERM.3.5). A different saving answer starts over with its own line.
+    /// Also the second press of any other saving answer on a surface that
+    /// reports what it shows, until it reported the step's line (R-GUI.16).
     SaveLineNotShown,
-    /// `Always` for a web host, or a saving answer to a link question: the
-    /// first step shows the line it would write.
+    /// `Always` for a web host or a tool, or a saving answer to a link
+    /// question: the first step shows the line it would write.
     NeedsConfirmation,
     /// The question does not offer that answer.
     NotOffered,
@@ -368,8 +372,106 @@ pub fn report(state: &mut AppState, report: Report) {
                     ..view
                 });
             }
+            // The other questions' line belongs to a step, so a report counts
+            // only while one is open: one made before the first press unlocks
+            // nothing (R-GUI.16).
+            if let Some(gate) = state
+                .web_approval
+                .as_mut()
+                .filter(|g| g.decision_id == decision_id)
+            {
+                gate.save_line_shown = visible && gate.confirm_always;
+            }
+            if let Some(gate) = state
+                .link_ask
+                .as_mut()
+                .filter(|g| g.decision_id == decision_id)
+            {
+                gate.save_line_shown = visible && gate.confirm.is_some();
+            }
+            // A tool approval is known by its operation's id.
+            if let Some(gate) = state.approval.as_mut().filter(|g| g.op_id == decision_id) {
+                gate.save_line_shown = visible && gate.confirm_always;
+            }
         }
     }
+}
+
+/// The second step of a saving answer (SPEC R-GUI.16): which answer was
+/// pressed once, and what a second press of it writes and where, in the words
+/// the terminal shows. A surface draws the step from this and composes none of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveStep {
+    /// The question: its decision id, or a tool approval's operation id.
+    pub id: String,
+    /// The answer the step is for, by the value a surface sends for it
+    /// (`read-write-24h`, `always`, `always-site-this-repo`).
+    pub value: String,
+    /// What `text` is, as a title above it.
+    pub heading: String,
+    /// What the answer writes and where. May hold newlines.
+    pub text: String,
+    /// What to read before it: the any-site warning of a link question.
+    pub warning: Option<String>,
+}
+
+/// The heading of a step whose text is the line the terminal shows after
+/// `[key] again`.
+const AGAIN_HEADING: &str = "The same answer again";
+
+/// The open step of the question on top, or `None` when no saving answer was
+/// pressed there (SPEC R-GUI.16). One question is on top at a time, in the
+/// order every surface shows them: scope, web, link, tool approval. A step
+/// left open on a question underneath is not returned: nobody can see it.
+pub fn save_step(state: &AppState) -> Option<SaveStep> {
+    if let Some(gate) = &state.scope_grant {
+        let decision = gate.save_line_for?;
+        let body = gate.prompt_body();
+        let value = body.options.iter().find(|o| o.decision == decision)?.value;
+        // The section the terminal scrolls to, which now shows this answer's
+        // own row (`grant_prompt::settings_block`, R-PERM.3.4).
+        let section = body
+            .sections
+            .into_iter()
+            .find(|s| s.heading == ahma_common::grant_prompt::SAVE_HEADING)?;
+        return Some(SaveStep {
+            id: gate.decision_id.clone(),
+            value: value.to_string(),
+            heading: section.heading,
+            text: section.body,
+            warning: None,
+        });
+    }
+    if let Some(gate) = &state.web_approval {
+        return gate.confirm_always.then(|| SaveStep {
+            id: gate.decision_id.clone(),
+            value: "always".to_string(),
+            heading: AGAIN_HEADING.to_string(),
+            text: gate.save_line(),
+            warning: None,
+        });
+    }
+    if let Some(gate) = &state.link_ask {
+        let choice = gate.confirm?;
+        return Some(SaveStep {
+            id: gate.decision_id.clone(),
+            value: choice.value().to_string(),
+            heading: AGAIN_HEADING.to_string(),
+            text: gate.ask.save_line(choice)?,
+            // The terminal says this above the line, for this choice only.
+            warning: (choice == LinkChoice::AlwaysAnyThisRepo)
+                .then(|| ahma_common::open_url::ANY_SITE_WARNING.to_string()),
+        });
+    }
+    let gate = state.approval.as_ref()?;
+    gate.confirm_always.then(|| SaveStep {
+        id: gate.op_id.clone(),
+        value: "always".to_string(),
+        heading: AGAIN_HEADING.to_string(),
+        text: gate.save_line(),
+        warning: None,
+    })
 }
 
 /// Answer the sandbox-scope question `decision_id` with the option whose value
@@ -457,11 +559,19 @@ pub fn answer_web_approval(
         // Saving to settings shows the exact line first; the second step saves
         // it (R-PERM.3.5).
         WebAnswer::Always if gate.confirm_always => {
+            // A surface that reports what it shows must have reported that
+            // line on screen since the step opened (R-GUI.16). A terminal
+            // draws it beside the keys and reports nothing.
+            if state.caps.wait_for_presentation && !gate.save_line_shown {
+                return Err(Refused::SaveLineNotShown);
+            }
             crate::app::resolve_web_approval(state, WebApprovalDecision::AllowAlways)
         }
         WebAnswer::Always => {
             if let Some(gate) = state.web_approval.as_mut() {
                 gate.confirm_always = true;
+                // The step opens now: nothing reported before was its line.
+                gate.save_line_shown = false;
             }
             return Err(Refused::NeedsConfirmation);
         }
@@ -506,8 +616,16 @@ pub fn answer_link_ask(
     if saving && gate.confirm != Some(choice) {
         if let Some(gate) = state.link_ask.as_mut() {
             gate.confirm = Some(choice);
+            // This choice's step opens now: a line reported before was
+            // another choice's, or none.
+            gate.save_line_shown = false;
         }
         return Err(Refused::NeedsConfirmation);
+    }
+    // A surface that reports what it shows must have reported the step's
+    // line on screen since it opened (R-GUI.16); a terminal reports nothing.
+    if saving && state.caps.wait_for_presentation && !gate.save_line_shown {
+        return Err(Refused::SaveLineNotShown);
     }
     crate::app::resolve_link_ask(state, choice);
     Ok(())
@@ -541,10 +659,20 @@ pub fn answer_tool_approval(
     }
     match answer {
         ToolAnswer::Once => crate::app::resolve_approval(state, true),
-        ToolAnswer::Always if gate.confirm_always => crate::app::resolve_approval_always(state),
+        ToolAnswer::Always if gate.confirm_always => {
+            // A surface that reports what it shows must have reported the
+            // step's line on screen since it opened (R-GUI.16); a terminal
+            // reports nothing.
+            if state.caps.wait_for_presentation && !gate.save_line_shown {
+                return Err(Refused::SaveLineNotShown);
+            }
+            crate::app::resolve_approval_always(state)
+        }
         ToolAnswer::Always => {
             if let Some(gate) = state.approval.as_mut() {
                 gate.confirm_always = true;
+                // The step opens now: nothing reported before was its line.
+                gate.save_line_shown = false;
             }
             return Err(Refused::NeedsConfirmation);
         }
@@ -1797,5 +1925,325 @@ mod tests {
         }
         assert_eq!(link(&mut gui, &id, LinkChoice::Session), Ok(()));
         assert!(gui.link_ask.is_none());
+    }
+
+    /// A surface that reports what it shows and may save. No surface is one
+    /// yet (root R-GUI.16): the rule is held for the first that is.
+    fn window_caps() -> Capabilities {
+        Capabilities {
+            persistent_answers: true,
+            ..gui_caps()
+        }
+    }
+
+    /// The surface reports the question `id` on screen.
+    fn presented(state: &mut AppState, id: &str) {
+        report(
+            state,
+            Report::GatePresented {
+                decision_id: id.into(),
+            },
+        );
+    }
+
+    /// The surface reports the line of the open step off screen again.
+    fn line_gone(state: &mut AppState, id: &str) {
+        report(
+            state,
+            Report::GateSaveLine {
+                decision_id: id.into(),
+                visible: false,
+            },
+        );
+    }
+
+    /// Long enough ago for a question shown then to have been read.
+    fn long_ago() -> std::time::Instant {
+        std::time::Instant::now() - GRANT_ARMING_DELAY * 2
+    }
+
+    /// Root R-GUI.16: on a surface that reports what it shows, `always` for a
+    /// web host is taken only after a first press opened its step and the
+    /// surface then reported the step's line on screen. A report from before
+    /// the step opened unlocks nothing, and a report that the line left the
+    /// screen takes the earlier one back.
+    #[test]
+    fn a_saving_web_answer_waits_for_its_line_to_be_reported() {
+        let mut state = state(window_caps());
+        web_gate(&mut state, "w");
+        presented(&mut state, "w");
+        state.web_approval.as_mut().unwrap().shown_at = long_ago();
+        let always = |state: &mut AppState| answer_web_approval(state, "w", WebAnswer::Always);
+
+        // No step is open yet: this report counts for nothing.
+        line_shown(&mut state, "w");
+        assert_eq!(always(&mut state), Err(Refused::NeedsConfirmation));
+        assert_eq!(
+            always(&mut state),
+            Err(Refused::SaveLineNotShown),
+            "the step is open and nobody has reported its line"
+        );
+        assert!(state.web_approval.is_some(), "nothing was saved");
+
+        // A report about another question unlocks nothing.
+        line_shown(&mut state, "other");
+        assert_eq!(always(&mut state), Err(Refused::SaveLineNotShown));
+
+        // On screen, then scrolled away again.
+        line_shown(&mut state, "w");
+        line_gone(&mut state, "w");
+        assert_eq!(always(&mut state), Err(Refused::SaveLineNotShown));
+
+        line_shown(&mut state, "w");
+        assert_eq!(always(&mut state), Ok(()));
+        assert!(state.web_approval.is_none(), "saved by the press after it");
+    }
+
+    /// Root R-GUI.16: the same for a tool's always-allow, whose step and
+    /// report are named by its operation's id. Nothing is written until the
+    /// line was reported.
+    #[test]
+    fn always_allow_for_a_tool_waits_for_its_line_to_be_reported() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let workspace = tempfile::tempdir().expect("a workspace");
+        let mut state = state(window_caps());
+        state.workspace = workspace.path().display().to_string();
+        let saved = |ws: &std::path::Path| {
+            ahma_core::approvals::grant_status(ws, "list_dir")
+                == ahma_core::approvals::GrantStatus::ApprovedHere
+        };
+        state.request_approval(
+            crate::state::ApprovalGate::new("op1", "list_dir", "list the folder"),
+            None,
+        );
+        presented(&mut state, "op1");
+        state.approval.as_mut().unwrap().shown_at = long_ago();
+        let always = |state: &mut AppState| answer_tool_approval(state, "op1", ToolAnswer::Always);
+
+        // No step is open yet: this report counts for nothing.
+        line_shown(&mut state, "op1");
+        assert_eq!(always(&mut state), Err(Refused::NeedsConfirmation));
+        assert_eq!(always(&mut state), Err(Refused::SaveLineNotShown));
+
+        // On screen, then scrolled away again.
+        line_shown(&mut state, "op1");
+        line_gone(&mut state, "op1");
+        assert_eq!(always(&mut state), Err(Refused::SaveLineNotShown));
+        assert!(state.approval.is_some(), "still asked");
+        assert!(!saved(workspace.path()), "nothing was saved");
+
+        line_shown(&mut state, "op1");
+        assert_eq!(always(&mut state), Ok(()));
+        assert!(state.approval.is_none());
+        assert!(saved(workspace.path()), "saved once its line was reported");
+    }
+
+    /// Root R-GUI.16: a link question's step is for one choice. Another saving
+    /// choice opens its own step and forgets the report made for the first,
+    /// so its own line has to be reported before it is taken.
+    #[test]
+    fn a_saving_link_answer_waits_for_the_line_of_that_choice() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let mut state = state(window_caps());
+        let id = link_gate(&mut state, "github.com", false);
+        read_link(&mut state);
+        let this_repo = LinkChoice::AlwaysSiteThisRepo;
+        let all_repos = LinkChoice::AlwaysSiteAllRepos;
+
+        assert_eq!(
+            link(&mut state, &id, this_repo),
+            Err(Refused::NeedsConfirmation)
+        );
+        line_shown(&mut state, &id);
+        // Another saving choice: its own step, and the report was for the
+        // first one's line.
+        assert_eq!(
+            link(&mut state, &id, all_repos),
+            Err(Refused::NeedsConfirmation)
+        );
+        assert_eq!(
+            link(&mut state, &id, all_repos),
+            Err(Refused::SaveLineNotShown)
+        );
+        assert!(state.link_ask.is_some(), "nothing was saved");
+
+        line_shown(&mut state, &id);
+        assert_eq!(link(&mut state, &id, all_repos), Ok(()));
+        assert!(state.link_ask.is_none(), "answered");
+    }
+
+    /// Root R-GUI.16, R-PERM.3.5: on a surface that reports, a scope question's
+    /// saving answer needs a report made after its step opened. A page shows
+    /// the settings section all the time, so it may report the section before
+    /// any answer was pressed: what it showed then was another answer's row.
+    #[test]
+    fn a_saving_scope_answer_on_a_reporting_surface_needs_a_report_after_its_step() {
+        let mut state = state(window_caps());
+        ask(&mut state, "q");
+        presented(&mut state, "q");
+        read(&mut state);
+        let saving = option(true);
+
+        line_shown(&mut state, "q");
+        assert_eq!(
+            answer(&mut state, "q", &saving),
+            Err(Refused::SaveLineNotShown)
+        );
+        assert_eq!(
+            answer(&mut state, "q", &saving),
+            Err(Refused::SaveLineNotShown),
+            "the report from before the step is forgotten"
+        );
+        assert!(state.scope_grant.is_some(), "nothing was saved");
+
+        line_shown(&mut state, "q");
+        assert_eq!(answer(&mut state, "q", &saving), Ok(()));
+        assert!(state.scope_grant.is_none());
+    }
+
+    /// Root R-GUI.16: the open step is the controller's to describe: the
+    /// question and the answer it is for, and what that answer writes, in the
+    /// words the terminal shows. There is none before a saving answer was
+    /// pressed, and only the question on top has one.
+    #[test]
+    fn the_open_step_names_its_answer_and_its_line() {
+        let mut state = state(Capabilities::terminal());
+        assert_eq!(save_step(&state), None, "nothing is asked");
+
+        // A tool approval, which sits under every other question.
+        tool_gate(&mut state, true);
+        assert_eq!(save_step(&state), None, "nothing was pressed");
+        let _ = answer_tool_approval(&mut state, "op1", ToolAnswer::Always);
+        let step = save_step(&state).expect("the tool's step is open");
+        assert_eq!((step.id.as_str(), step.value.as_str()), ("op1", "always"));
+        assert_eq!(
+            step.text,
+            "always allows `list_dir` in this workspace (saved in ~/.ahma/settings.toml)"
+        );
+        assert_eq!(step.warning, None);
+
+        // A web question above it: the step underneath is not on screen.
+        web_gate(&mut state, "w");
+        state.web_approval.as_mut().unwrap().shown_at = long_ago();
+        assert_eq!(save_step(&state), None, "the question on top has no step");
+        let _ = answer_web_approval(&mut state, "w", WebAnswer::Always);
+        let step = save_step(&state).expect("the web step is open");
+        assert_eq!((step.id.as_str(), step.value.as_str()), ("w", "always"));
+        assert_eq!(
+            step.text,
+            "writes \"example.com\" to [web].always_allow in ~/.ahma/settings.toml"
+        );
+        assert_eq!(step.warning, None);
+
+        // A link question: the line of the choice pressed, and the warning
+        // the terminal puts above the any-site line and no other.
+        state.web_approval = None;
+        let id = link_gate(&mut state, "github.com", false);
+        read_link(&mut state);
+        let _ = link(&mut state, &id, LinkChoice::AlwaysAnyThisRepo);
+        let step = save_step(&state).expect("the link step is open");
+        assert_eq!(
+            (step.id.as_str(), step.value.as_str()),
+            (id.as_str(), "always-any-site-this-repo")
+        );
+        let asked = state.link_ask.as_ref().unwrap().ask.clone();
+        assert_eq!(
+            Some(step.text),
+            asked.save_line(LinkChoice::AlwaysAnyThisRepo)
+        );
+        assert_eq!(
+            step.warning.as_deref(),
+            Some(ahma_common::open_url::ANY_SITE_WARNING)
+        );
+        let _ = link(&mut state, &id, LinkChoice::AlwaysSiteThisRepo);
+        let step = save_step(&state).expect("the other choice's step");
+        assert_eq!(step.value, "always-site-this-repo");
+        assert_eq!(
+            Some(step.text),
+            asked.save_line(LinkChoice::AlwaysSiteThisRepo)
+        );
+        assert_eq!(step.warning, None);
+
+        // A scope question, on top of them all: the section the terminal
+        // scrolls to, holding the row this answer writes.
+        ask(&mut state, "q");
+        read(&mut state);
+        assert_eq!(save_step(&state), None, "the question on top has no step");
+        let _ = answer(&mut state, "q", "read-write-24h");
+        let step = save_step(&state).expect("the scope step is open");
+        assert_eq!(
+            (step.id.as_str(), step.value.as_str()),
+            ("q", "read-write-24h")
+        );
+        assert_eq!(step.heading, ahma_common::grant_prompt::SAVE_HEADING);
+        let gate = state.scope_grant.as_ref().unwrap();
+        let row = ahma_common::grant_prompt::settings_block(
+            &gate.request,
+            gate.save_line_for.expect("the answer pressed"),
+        )
+        .expect("a 24-hour answer writes a row");
+        assert!(step.text.contains(&row), "{}", step.text);
+        assert_eq!(
+            step.text,
+            settings_section(&state),
+            "what the terminal draws"
+        );
+    }
+
+    /// The terminal is unchanged by R-GUI.16: it draws the line beside the
+    /// keys, so `always` for a web host is taken on the second press with no
+    /// report, whatever was reported.
+    #[test]
+    fn a_terminal_still_saves_a_web_answer_on_the_second_press() {
+        let mut state = state(Capabilities::terminal());
+        web_gate(&mut state, "w");
+        state.web_approval.as_mut().unwrap().shown_at = long_ago();
+        assert_eq!(
+            answer_web_approval(&mut state, "w", WebAnswer::Always),
+            Err(Refused::NeedsConfirmation)
+        );
+        assert!(
+            state.web_approval.is_some(),
+            "the first press saves nothing"
+        );
+        line_gone(&mut state, "w");
+        assert_eq!(
+            answer_web_approval(&mut state, "w", WebAnswer::Always),
+            Ok(())
+        );
+        assert!(state.web_approval.is_none());
+    }
+
+    /// The terminal is unchanged by R-GUI.16 for a tool too: always-allow is
+    /// saved on the second press with no report, whatever was reported.
+    #[test]
+    fn a_terminal_still_saves_always_allow_for_a_tool_on_the_second_press() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let workspace = tempfile::tempdir().expect("a workspace");
+        let mut state = state(Capabilities::terminal());
+        state.workspace = workspace.path().display().to_string();
+        let saved = |ws: &std::path::Path| {
+            ahma_core::approvals::grant_status(ws, "list_dir")
+                == ahma_core::approvals::GrantStatus::ApprovedHere
+        };
+        tool_gate(&mut state, true);
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Always),
+            Err(Refused::NeedsConfirmation)
+        );
+        assert!(!saved(workspace.path()), "the first press saves nothing");
+        line_gone(&mut state, "op1");
+        assert_eq!(
+            answer_tool_approval(&mut state, "op1", ToolAnswer::Always),
+            Ok(())
+        );
+        assert!(state.approval.is_none());
+        assert!(saved(workspace.path()), "the second press saved it");
     }
 }
