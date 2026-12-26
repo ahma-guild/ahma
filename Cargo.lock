@@ -289,6 +289,7 @@ name = "ahma_llm_monitor"
 version = "0.24.0"
 dependencies = [
  "ahma_common",
+ "ahma_log_monitor",
  "bytes",
  "futures",
  "reqwest",

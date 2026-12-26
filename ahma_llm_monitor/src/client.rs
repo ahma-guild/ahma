@@ -10,7 +10,7 @@ use ahma_common::config::warn_if_looks_like_literal_secret;
 use ahma_common::http_retry::{Idempotency, RetryPolicy, send_with_retry};
 
 use crate::anthropic;
-use crate::error::LlmMonitorError;
+use crate::error::{LlmMonitorError, PROVIDER_BODY_LOG_MAX_CHARS, safe_provider_text};
 use crate::ollama;
 use crate::prompt::build_messages;
 
@@ -140,15 +140,27 @@ fn llm_retry_policy(retry_timeouts: bool) -> RetryPolicy {
 }
 
 /// Convert a non-success HTTP response into a typed [`LlmMonitorError::Api`],
-/// consuming the body. The raw status/body pair is logged here, once, so
-/// nothing the provider said is lost even when the extracted provider message
-/// is shorter than the full body.
+/// consuming the body. The failure is logged here, once, at `warn`: the status
+/// and the provider's message as the error keeps it, redacted and clipped
+/// (root SPEC R-LOG.5). The body is text ahma did not write, and a gateway may
+/// echo the request in it, so it goes to the log only at `debug`, redacted and
+/// clipped too.
 async fn api_error_from_response(response: reqwest::Response) -> LlmMonitorError {
     let status = response.status();
     let retry_after = ahma_common::http_retry::parse_retry_after(response.headers());
     let body_text = response.text().await.unwrap_or_default();
-    warn!(status = %status, body = %body_text, "llm: HTTP error from LLM endpoint");
-    LlmMonitorError::from_api_response(status.as_u16(), retry_after, &body_text)
+    let error = LlmMonitorError::from_api_response(status.as_u16(), retry_after, &body_text);
+    warn!(
+        status = %status,
+        provider_message = %error.provider_message().unwrap_or_default(),
+        "llm: HTTP error from LLM endpoint"
+    );
+    debug!(
+        status = %status,
+        body = %safe_provider_text(&body_text, PROVIDER_BODY_LOG_MAX_CHARS),
+        "llm: HTTP error body"
+    );
+    error
 }
 
 /// Send an LLM request through the shared retry helper (SPEC R-HTTP):

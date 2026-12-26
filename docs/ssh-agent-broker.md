@@ -164,6 +164,7 @@ stops ahma from starting rather than picking a mode.
 | `<runtime dir>/ssh-sign/` | session grants, one file each, bound to the harness process |
 | `<runtime dir>/agent/` | the brokers' sockets; a sandboxed command may connect, never create or remove |
 | `~/.ahma/permissions-audit.jsonl` | every grant, kind `ssh-sign` |
+| ahma's log (`ahma.log.<date>` in the log directory) | one line for each signature, refusal and refused operation: the outcome, the key's fingerprint and type, whether your agent or a key file signed, and the server's host-key fingerprint. Never the key's comment, a host name, a login name or a refusal's reason |
 
 ## See also
 

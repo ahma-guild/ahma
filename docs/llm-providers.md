@@ -226,6 +226,33 @@ Details: error sending request for url (http://localhost:11434/v1/chat/completio
 In `ahma tui`, a turn that fails this way before any answer arrived is sent again once
 automatically. The rules are in [SPEC.md](../SPEC.md) R-HTTP.
 
+### When a provider answers with an error
+
+A provider's error message is text ahma did not write, and a gateway in front of a provider
+can echo the request in it, the API key header included. Before ahma logs the message, shows
+it in the chat or saves it in a transcript, it:
+
+- puts it on one line and replaces secret-shaped values with `[REDACTED]`, using the rules
+  command output goes through ([execution-audit-log.md](execution-audit-log.md#redaction));
+- keeps the first 300 characters and says how many more there were.
+
+```text
+The model provider at gateway.example.com had an internal error.
+This is usually temporary. Try again shortly.
+Details: LLM API error (HTTP 502): upstream rejected Authorization: [REDACTED] for this route
+```
+
+At the default log level ahma's log has the HTTP status and that same message. The whole
+response body is written to the log only at `debug` level (`RUST_LOG=debug`), redacted the
+same way and clipped to 2000 characters.
+
+Redaction recognises secrets by their shape: an `Authorization` header, a bearer token, a
+value after a key named like a password, token, secret or API key, and the key formats of a
+few providers. A secret in any other shape is not recognised. Names, email addresses and
+prompt text that a gateway echoes are not secrets by shape and are not removed; the
+300-character limit bounds how much of them is kept. The rule is [SPEC.md](../SPEC.md)
+R-LOG.5.
+
 ## Tool calling
 
 - **External MCP tools work with every provider.** ahma names a tool on an external MCP
@@ -241,6 +268,8 @@ automatically. The rules are in [SPEC.md](../SPEC.md) R-HTTP.
 - **An error is reported as itself.** When a provider rejects a request, the chat shows the
   provider's own message. ahma retries a turn without tools only when the provider says the
   model does not support tools, and never once tools have already run in the conversation.
+  What the chat shows of the message is described under
+  [When a provider answers with an error](#when-a-provider-answers-with-an-error).
 
 ## See also
 
