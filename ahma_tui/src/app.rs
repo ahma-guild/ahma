@@ -2798,6 +2798,9 @@ fn handle_picker_key(key: crossterm::event::KeyEvent, state: &mut crate::state::
         return false;
     };
 
+    // The filter is typed in (SPEC R24.15.10). Without this a character typed
+    // with AltGr is refused here and typed into the box behind the picker.
+    let key = crate::keymap::as_typed(key);
     match (key.code, key.modifiers) {
         (KeyCode::Up, _) => {
             picker.select_prev();
@@ -3552,6 +3555,9 @@ fn handle_chat_input_key(
         return false;
     }
 
+    // The box takes text (SPEC R24.15.10): a character typed with AltGr
+    // reaches the arms below, and the text widget, as that character.
+    let key = crate::keymap::as_typed(key);
     match (key.code, key.modifiers) {
         (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
             if state.chat_input_is_empty() {
@@ -12973,6 +12979,124 @@ mod tests {
         type_keys(&mut state, "/");
         assert_eq!(state.focus, Focus::Chat);
         assert!(matches!(state.modal, ModalState::Navigator(_)));
+    }
+
+    /// The key the Windows console reports for a character typed with AltGr
+    /// (SPEC R24.15.10).
+    fn altgr(c: char) -> crossterm::event::KeyEvent {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        key(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT)
+    }
+
+    /// A character typed with AltGr is typed, in the box and from the work
+    /// list and the log pane (SPEC R24.15.10). The Windows console reports
+    /// `@`, `{`, `[`, `\` and `€` of a Nordic or German layout as Ctrl+Alt
+    /// with the character. Read as a chord they were typed nowhere, the box
+    /// included. Where AltGr is not reported that way, the same key is a
+    /// chord and types nothing.
+    #[test]
+    fn a_character_typed_with_altgr_is_typed() {
+        use crate::state::Focus;
+        const TEXT: &str = "@{[]}\\|~€";
+        for focus in [Focus::Chat, Focus::Work, Focus::Log] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.log_window_open = true;
+            for c in TEXT.chars() {
+                state.focus = focus;
+                super::handle_key(altgr(c), &mut state);
+            }
+            if crate::keymap::ALTGR_IS_CTRL_ALT {
+                assert_eq!(state.chat_input_text(), TEXT, "typed from {focus:?}");
+                assert_eq!(state.focus, Focus::Chat, "the keyboard is in the box");
+            } else {
+                assert!(state.chat_input_is_empty(), "a chord types nothing");
+                assert_eq!(state.focus, focus);
+            }
+            assert!(!state.should_quit && state.quit_armed_at.is_none());
+        }
+    }
+
+    /// The commands and a picker's filter are typed in as the box is (SPEC
+    /// R24.15.10): `\` is AltGr on a German layout and is in every Windows
+    /// path. A character the picker does not take is never typed into the
+    /// box behind it.
+    #[test]
+    fn a_character_typed_with_altgr_is_typed_into_the_commands_and_a_picker() {
+        use crate::state::{ModalState, PickerState};
+        let on = crate::keymap::ALTGR_IS_CTRL_ALT;
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        type_keys(&mut state, "/");
+        super::handle_key(altgr('\\'), &mut state);
+        assert_eq!(
+            state.navigator().map(|nav| nav.input.as_str()),
+            Some(if on { "\\" } else { "" })
+        );
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.modal = ModalState::ProviderPicker(PickerState::new(
+            "Select provider",
+            vec!["me@host".to_string()],
+        ));
+        super::handle_key(altgr('@'), &mut state);
+        assert_eq!(
+            state.provider_picker().map(|p| p.filter.as_str()),
+            Some(if on { "@" } else { "" })
+        );
+        assert!(
+            state.chat_input_is_empty(),
+            "nothing is typed behind the picker"
+        );
+    }
+
+    /// A question is answered by a key pressed alone (SPEC R24.10,
+    /// R24.15.10). The console reports AltGr with a key the layout gives no
+    /// character as that key's letter, so AltGr+Y must not be a yes.
+    #[test]
+    fn a_character_typed_with_altgr_answers_no_question() {
+        use crate::state::{ApprovalGate, Focus};
+        for focus in [Focus::Chat, Focus::Work] {
+            for c in ['y', 'a', 'n'] {
+                let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+                state.focus = focus;
+                state.request_approval(
+                    ApprovalGate::new("op_1", "write_file", "write a file"),
+                    None,
+                );
+                state.approval.as_mut().unwrap().shown_at =
+                    std::time::Instant::now() - crate::state::GRANT_ARMING_DELAY * 2;
+
+                super::handle_key(altgr(c), &mut state);
+                assert!(
+                    state.approval.is_some(),
+                    "AltGr {c:?} from {focus:?} answered the question"
+                );
+            }
+        }
+    }
+
+    /// Ctrl-C and Ctrl-T are chords with the rule in place: they type
+    /// nothing and do what they did.
+    #[test]
+    fn ctrl_chords_are_not_text() {
+        use crate::state::Focus;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        for focus in [Focus::Chat, Focus::Work, Focus::Log] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.log_window_open = true;
+            state.focus = focus;
+            super::handle_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), &mut state);
+            assert!(state.chat_input_is_empty(), "{focus:?}");
+            assert!(
+                state.should_quit || state.quit_armed_at.is_some(),
+                "Ctrl-C quits from {focus:?}"
+            );
+        }
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        super::handle_key(key(KeyCode::Char('t'), KeyModifiers::CONTROL), &mut state);
+        assert_eq!(state.chat_input_text(), "/run ");
+        assert!(state.navigator().is_some());
     }
 
     /// One tap is one key (SPEC R24.15.6). A Windows terminal reports the key

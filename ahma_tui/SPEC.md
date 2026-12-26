@@ -404,7 +404,7 @@ tree. The view must be correct **at startup**, not only for events that happen a
       denied), and never does nothing. These were the letters `f`, `c`, `p` and `a` of the
       work list until R24.15.8.
     - **R24.15.8 — In the work list and the log pane, a letter is the start of a message.** Neither
-      has letter keys. A character typed while one of them has the keyboard moves the keyboard to the box
+      has letter keys. A character typed while one of them has the keyboard, with AltGr or without (R24.15.10), moves the keyboard to the box
       and is typed there as the box takes it (on an empty box `/` opens the commands and `?`
       the help), so nothing typed on the first screen does anything the box would not do. The list is moved in with keys that are not text (↑ ↓, Home, End, PgUp, PgDn,
       Enter, Space, Tab, Esc), acted on with the commands of R24.15.7 or the pointer, and left
@@ -438,6 +438,19 @@ tree. The view must be correct **at startup**, not only for events that happen a
       at the terminal (root R9.2), so it has no command, and a session that may not save an
       answer (a browser tab, root R-GUI.9) is not asked. In place of a blocked log the pane
       says where to be asked.
+    - **R24.15.10 — A character typed with AltGr is a character.** The Windows console reports a
+      character typed with AltGr (`@`, `{`, `[`, `]`, `}`, `\`, `|`, `~`, `€` on a Nordic or German
+      layout) as Ctrl and Alt held with that character, because Windows makes AltGr out of the two.
+      Read as a chord it was typed nowhere, the message box included. On Windows, wherever text is
+      taken (the message box, the work list and the log pane of R24.15.8, the command navigator and
+      a picker's filter), Ctrl+Alt with a printable character is that character, with Shift as it
+      was pressed. The console does not say which it was, so Ctrl and Alt held by hand type the
+      key's character there too, and the box's own Ctrl+Alt keys (start and end of the line, top
+      and bottom of the text) give way to it. On every other terminal AltGr text arrives with no
+      modifier and Ctrl+Alt with a character stays a chord. A question is answered by a key pressed
+      alone (R24.10): a character typed with AltGr answers none, since the console reports AltGr
+      with a key the layout gives no character as that key's letter. This rule comes from how the
+      console's key records are read; it has not been checked on a Windows console.
   - **R24.16 — Files: the workspace's folders and documents, read through the worker.**
     `/files [folder]` opens a view over the whole screen, on the session's workspace or on a
     folder below it. It shows one folder at a time, folders first: a folder's name ends in
