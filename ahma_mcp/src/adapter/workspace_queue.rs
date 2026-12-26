@@ -164,12 +164,36 @@ impl SourceEffect {
     }
 }
 
+/// A command line as another session, a file or a log may be shown it (SPEC
+/// R2.7.13): on one line, through the redaction command output goes through.
+/// A command line is data that may hold a secret
+/// (`curl -H "Authorization: Bearer …"`, `API_TOKEN=… ./deploy`), and a
+/// holder's title is returned to other sessions' models, written to the holder
+/// file and logged.
+pub fn shown_command(command: &str) -> String {
+    let one_line = command.replace(['\n', '\r'], " ");
+    crate::log_monitor::redact_sensitive_line(&one_line)
+}
+
+/// The most of a holder's command a message names it by. The whole line
+/// stays in [`HolderInfo::title`], which the edit guard reads for the
+/// project's own scripts (SPEC R2.7.8).
+const DESCRIBED_TITLE_CHARS: usize = 160;
+
+fn clipped(title: &str) -> std::borrow::Cow<'_, str> {
+    match title.char_indices().nth(DESCRIBED_TITLE_CHARS) {
+        Some((at, _)) => format!("{}…", &title[..at]).into(),
+        None => title.into(),
+    }
+}
+
 /// Who holds (or is waiting for) a workspace lease — enough to name it in a
 /// message a model can act on ("cancel op X").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HolderInfo {
     pub op_id: String,
-    /// One-line human title (the command).
+    /// One-line human title: the command, with its secrets removed
+    /// ([`shown_command`]). Never the command as it was written.
     pub title: String,
     /// Process id of the ahma process holding the lease.
     pub pid: u32,
@@ -192,12 +216,15 @@ pub struct HolderInfo {
 }
 
 impl HolderInfo {
-    pub fn new(op_id: impl Into<String>, title: impl Into<String>) -> Self {
-        let title = title.into();
+    /// `command` is the command line as it was written. What it does to
+    /// sources is read from that; what is kept as the title, and so published
+    /// and shown, is [`shown_command`] of it (SPEC R2.7.13).
+    pub fn new(op_id: impl Into<String>, command: impl Into<String>) -> Self {
+        let written = command.into();
         Self {
             op_id: op_id.into(),
-            effect: super::lane::classify_source_effect(&title, &[]),
-            title,
+            effect: super::lane::classify_source_effect(&written, &[]),
+            title: shown_command(&written),
             pid: std::process::id(),
             since_unix: unix_now(),
             footprint: None,
@@ -253,10 +280,15 @@ impl HolderInfo {
                 "op `{}` (`{}`, {}; not known to write, so it hands the workspace on within \
                  {secs}s)",
                 self.op_id,
-                self.title,
+                clipped(&self.title),
                 self.age()
             ),
-            None => format!("op `{}` (`{}`, {})", self.op_id, self.title, self.age()),
+            None => format!(
+                "op `{}` (`{}`, {})",
+                self.op_id,
+                clipped(&self.title),
+                self.age()
+            ),
         }
     }
 }
@@ -1175,6 +1207,81 @@ impl Drop for Held {
 
 #[cfg(test)]
 mod tests {
+    /// SPEC R2.7.13: a holder's command is returned to other sessions'
+    /// models, written to the holder file and logged, so what is kept of it
+    /// has its secrets removed. A command line is data, not a label:
+    /// `Authorization: Bearer …` and `API_TOKEN=…` on one were shown to
+    /// another session in full.
+    #[test]
+    fn a_holder_is_never_named_by_a_secret_on_its_command_line() {
+        const BEARER: &str = "CANARYbearer0123456789";
+        const TOKEN: &str = "CANARYtoken0123456789";
+        let written = format!(
+            "curl -H \"Authorization: Bearer {BEARER}\" https://example.com \\\n  \
+             && API_TOKEN={TOKEN} ./scripts/deploy.sh"
+        );
+        let holder = HolderInfo::new("op_1", written.as_str());
+        let published = serde_json::to_string(&holder).unwrap();
+        let refusal = edit_refusal(Path::new("/ws/a.md"), Path::new("/ws"), Some(&holder), &[]);
+        let again = edit_refusal_again(Path::new("/ws/a.md"), &holder);
+        let debugged = format!("{holder:?}");
+        for (n, text) in [
+            holder.title.as_str(),
+            &holder.describe(),
+            &published,
+            &refusal,
+            &again,
+            &debugged,
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                !text.contains(BEARER) && !text.contains(TOKEN),
+                "text {n} names the holder by a secret"
+            );
+        }
+        assert!(holder.title.contains("[REDACTED]"), "it says so");
+        assert!(!holder.title.contains('\n'), "on one line");
+        assert!(
+            holder.title.contains("curl") && holder.title.contains("./scripts/deploy.sh"),
+            "the command is still recognisable: {}",
+            holder.title
+        );
+        // What it does to sources is read from the command as it was written.
+        assert_eq!(
+            holder.effect,
+            crate::adapter::lane::classify_source_effect(&written, &[])
+        );
+    }
+
+    /// A message names a holder by the start of a long command, not by all of
+    /// it. The whole line is kept, because the edit guard reads it for the
+    /// project's own scripts (SPEC R2.7.8).
+    #[test]
+    fn a_message_names_a_holder_by_the_start_of_a_long_command() {
+        let long = format!("cargo build {}&& ./scripts/last.sh", "--flag ".repeat(60));
+        let holder = HolderInfo::new("op_2", long.as_str());
+        let said = holder.describe();
+        assert!(
+            said.contains("op_2") && said.contains("cargo build"),
+            "{said}"
+        );
+        assert!(said.contains('…') && !said.contains("last.sh"), "{said}");
+        assert!(
+            said.chars().count() < 260,
+            "{} characters",
+            said.chars().count()
+        );
+        assert!(holder.title.contains("./scripts/last.sh"));
+
+        let short = HolderInfo::new("op_3", "cargo nextest run");
+        assert!(
+            short.describe().contains("`cargo nextest run`") && !short.describe().contains('…'),
+            "a short command is named whole"
+        );
+    }
+
     /// SPEC R2.7.8: a refusal names the one line a human runs so the
     /// project's own reader stops blocking edits, merged with what is already
     /// declared because `settings set` replaces the whole list, and only for a
