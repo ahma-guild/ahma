@@ -1454,6 +1454,34 @@ pub struct LogFileInfo {
     pub is_approved: bool,
 }
 
+/// The question a blocked log raises (SPEC R9.2, R24.15.9): read the file
+/// its link points at, and save that for this folder?
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogLinkAsk {
+    /// The log's name in `.ahma/logs`.
+    pub file: String,
+    /// The link itself.
+    pub path: String,
+    /// Where the link pointed when the question was raised. A yes is for that
+    /// file and no other: the link is resolved again when the answer comes.
+    pub target: Option<String>,
+    /// When the question took the screen; a `y` in the
+    /// [`GRANT_ARMING_DELAY`] after it answers nothing (SPEC R-PERM.3.5).
+    pub shown_at: std::time::Instant,
+}
+
+impl LogLinkAsk {
+    /// Whether the question is about `info` as it is now.
+    pub fn is_about(&self, info: &LogFileInfo) -> bool {
+        self.file == info.name && self.path == info.path && self.target == info.symlink_target
+    }
+
+    /// Whether it has been on screen long enough for `y` to be an answer.
+    pub fn armed(&self) -> bool {
+        self.shown_at.elapsed() >= GRANT_ARMING_DELAY
+    }
+}
+
 // ─── Approval gate ────────────────────────────────────────────────────────────
 
 /// A pending gate that requires user approval before an operation continues.
@@ -2542,6 +2570,11 @@ pub struct AppState {
     pub log_filter_active: bool,
     pub log_files: Vec<LogFileInfo>,
     pub active_log_file: Option<String>,
+    /// The blocked log being asked about, while the question is on screen.
+    pub log_link_ask: Option<LogLinkAsk>,
+    /// Blocked logs the human said no to, as (name, link target): not asked
+    /// about again until the human chooses one again.
+    pub log_links_refused: Vec<(String, Option<String>)>,
     pub active_log_lines: Vec<String>,
     pub log_wrap_enabled: bool,
     /// Which pane is maximised to the full screen, if any (`z` toggles the
@@ -2869,6 +2902,8 @@ pub enum Overlay {
     WebApproval,
     /// A link a hooked command was refused (SPEC R-LINK.6).
     LinkAsk,
+    /// Whether to read a log that is a link out of the scope (SPEC R9.2).
+    LogLink,
     /// The guided setup view.
     Setup,
     /// The settings panel.
@@ -2879,12 +2914,13 @@ pub enum Overlay {
 
 /// Every [`Overlay`], topmost first. Security questions sit over everything
 /// else; the trust and doctor questions over the grant questions.
-pub const OVERLAYS_TOP_FIRST: [Overlay; 8] = [
+pub const OVERLAYS_TOP_FIRST: [Overlay; 9] = [
     Overlay::DoctorConfirm,
     Overlay::Trust,
     Overlay::ScopeGrant,
     Overlay::WebApproval,
     Overlay::LinkAsk,
+    Overlay::LogLink,
     Overlay::Setup,
     Overlay::Settings,
     Overlay::Modal,
@@ -3072,6 +3108,7 @@ impl AppState {
             Overlay::ScopeGrant => self.scope_grant.is_some(),
             Overlay::WebApproval => self.web_approval.is_some(),
             Overlay::LinkAsk => self.link_ask.is_some(),
+            Overlay::LogLink => self.log_link_ask.is_some(),
             Overlay::Setup => self.setup_view.open,
             Overlay::Settings => self.settings_editor.open,
             Overlay::Modal => !matches!(self.modal, ModalState::None),
@@ -3331,6 +3368,8 @@ impl AppState {
             log_filter: String::new(),
             log_filter_active: false,
             log_files: vec![],
+            log_link_ask: None,
+            log_links_refused: Vec::new(),
             active_log_file: None,
             active_log_lines: vec![],
             log_wrap_enabled: false,

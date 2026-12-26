@@ -61,6 +61,7 @@ fn draw_overlay(
         Overlay::Setup => draw_setup_view(frame, state, theme, full),
         Overlay::WebApproval => draw_web_approval_modal(frame, state, theme, full),
         Overlay::LinkAsk => draw_link_ask_modal(frame, state, theme, full),
+        Overlay::LogLink => draw_log_link_modal(frame, state, theme, full),
         Overlay::ScopeGrant => draw_scope_grant_modal(frame, state, theme, full),
         Overlay::Trust => draw_trust_modal(frame, state, theme, full),
         Overlay::DoctorConfirm => draw_doctor_confirm(frame, state, theme, full),
@@ -585,6 +586,85 @@ fn draw_trust_modal(frame: &mut Frame, state: &AppState, theme: &Theme, area: Re
 
     let para = Paragraph::new(lines).wrap(Wrap { trim: false });
     frame.render_widget(para, inner);
+}
+
+/// Where a log's link points, in full: a relative target is read from the
+/// folder the link is in.
+fn log_link_target(link: &str, target: Option<&str>) -> String {
+    let target = std::path::Path::new(target.unwrap_or("unknown"));
+    if target.is_absolute() {
+        return target.to_string_lossy().into_owned();
+    }
+    let parent = std::path::Path::new(link)
+        .parent()
+        .unwrap_or(std::path::Path::new(""));
+    parent.join(target).to_string_lossy().into_owned()
+}
+
+/// What the blocked-log question says (SPEC R9.2): the log, the file its link
+/// points at, what a yes saves and where, and the keys.
+pub(crate) fn log_link_question_lines(
+    ask: &crate::state::LogLinkAsk,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled(ask.path.clone(), theme.normal().bold()),
+            Span::styled(" is a link to:", theme.normal()),
+        ]),
+        Line::from(Span::styled(
+            log_link_target(&ask.path, ask.target.as_deref()),
+            theme.pending().bold(),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "That file is outside the folders ahma may read here.",
+            theme.normal(),
+        )),
+        Line::from(Span::styled(
+            "Yes: ahma reads it, and saves that for this folder in ~/.ahma/settings.toml.",
+            theme.dim(),
+        )),
+        Line::from(Span::styled(
+            "Undo a yes with `ahma permissions revoke log-target`.",
+            theme.dim(),
+        )),
+        Line::from(Span::styled(
+            "No: it stays blocked; choose it in the log file list to be asked again.",
+            theme.dim(),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  [y] ", theme.success().bold()),
+            Span::styled("Read it    ", theme.normal().bold()),
+            Span::styled("[n] ", theme.failed().bold()),
+            Span::styled("Leave it blocked (default)", theme.normal()),
+        ]),
+        Line::from(Span::styled(
+            "  Enter / Esc = leave it blocked",
+            theme.dim(),
+        )),
+    ]
+}
+
+/// The blocked-log question, over the panes like every other question.
+fn draw_log_link_modal(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect) {
+    let Some(ask) = &state.log_link_ask else {
+        return;
+    };
+    let popup = centered_rect(84, 15, area);
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .title(Span::styled(" Read this log file? ", theme.title().bold()))
+        .borders(Borders::ALL)
+        .border_style(theme.border_focused());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let mut lines = log_link_question_lines(ask, theme);
+    lines.extend(gate_typing_note(state, theme));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 // ─── Chat layout ──────────────────────────────────────────────────────────────
@@ -4099,7 +4179,7 @@ fn draw_log(frame: &mut Frame, state: &AppState, theme: &Theme, area: Rect) {
         && !info.is_approved
     {
         frame.render_widget(block, area);
-        draw_blocked_symlink_banner(frame, file, info, theme, inner);
+        draw_blocked_symlink_banner(frame, info, theme, inner);
         return;
     }
 
@@ -4164,29 +4244,28 @@ fn register_log_line_click_targets(state: &AppState, visible_lines: &[Line<'_>],
 
 fn draw_blocked_symlink_banner(
     frame: &mut Frame,
-    _file: &str,
     info: &crate::state::LogFileInfo,
     theme: &Theme,
     area: Rect,
 ) {
-    let target_str = info.symlink_target.as_deref().unwrap_or("unknown");
-    let path_buf = std::path::PathBuf::from(&info.path);
-    let parent = path_buf.parent().unwrap_or(std::path::Path::new(""));
-    let target_path = std::path::PathBuf::from(target_str);
-    let full_target = if target_path.is_absolute() {
-        target_path
-    } else {
-        parent.join(target_path)
-    };
-    let full_target_str = full_target.to_string_lossy();
+    frame.render_widget(
+        Paragraph::new(blocked_log_banner_lines(info, theme)).wrap(Wrap { trim: true }),
+        area,
+    );
+}
 
-    // Vocabulary matched to the scope-grant modal — "outside the sandbox
-    // scope", the path shown literally, the key named in a bracketed hint —
-    // so the two out-of-scope questions read as one idiom rather than two.
-    // The glyph is unicode-gated (the emoji here were the only ones in the
-    // crate, ungated and double-width, and SPEC R22.3 forbids them anyway).
+/// What the log pane says in place of a blocked log. It asks nothing and
+/// takes no key (SPEC R24.15.9): reading the file is a question, raised when
+/// the log is chosen in the list.
+pub(crate) fn blocked_log_banner_lines(
+    info: &crate::state::LogFileInfo,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    // Vocabulary matched to the scope-grant modal ("outside the sandbox
+    // scope", the path shown literally) so the out-of-scope questions read as
+    // one idiom. The glyph is unicode-gated (SPEC R22.3 forbids emoji).
     let warn = if theme.unicode { "⚠" } else { "!" };
-    let text = vec![
+    vec![
         Line::from(""),
         Line::from(Span::styled(
             format!("  {warn} Log file · outside sandbox scope"),
@@ -4195,11 +4274,14 @@ fn draw_blocked_symlink_banner(
         Line::from(""),
         Line::from(vec![
             Span::styled("  ", theme.normal()),
-            Span::styled(&info.path, theme.normal().bold()),
+            Span::styled(info.path.clone(), theme.normal().bold()),
             Span::styled(" is a symlink pointing to:", theme.normal()),
         ]),
         Line::from(Span::styled(
-            format!("    {}", full_target_str),
+            format!(
+                "    {}",
+                log_link_target(&info.path, info.symlink_target.as_deref())
+            ),
             theme.pending().bold(),
         )),
         Line::from(""),
@@ -4208,19 +4290,11 @@ fn draw_blocked_symlink_banner(
             theme.dim(),
         )),
         Line::from(Span::styled(
-            "  Approving saves a read-only log-target grant for this workspace in \
-             ~/.ahma/settings.toml; undo with `ahma permissions revoke log-target`.",
+            "  To be asked whether to read it, choose it in the log file list (/log files).",
             theme.dim(),
         )),
         Line::from(""),
-        Line::from(vec![
-            Span::styled("  [a] ", theme.approval_key()),
-            Span::styled("Read it anyway", theme.normal().bold()),
-            Span::styled("    any other key = leave it blocked", theme.dim()),
-        ]),
-        Line::from(""),
-    ];
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
+    ]
 }
 
 fn build_log_file_list_item(
@@ -5822,6 +5896,65 @@ mod tests {
 
     use super::*;
     use ratatui::text::{Line, Span};
+
+    fn plain(lines: &[Line<'_>]) -> String {
+        lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The question about a blocked log (SPEC R9.2) names the link, the file
+    /// it points at in full, where a yes is saved, and its two keys.
+    #[test]
+    fn the_log_question_names_the_file_and_what_yes_saves() {
+        let ask = crate::state::LogLinkAsk {
+            file: "app.log".into(),
+            path: "/work/repo/.ahma/logs/app.log".into(),
+            target: Some("../../../elsewhere/app.log".into()),
+            shown_at: std::time::Instant::now(),
+        };
+        let text = plain(&log_link_question_lines(&ask, &Theme::new(true)));
+        assert!(text.contains("/work/repo/.ahma/logs/app.log is a link to:"));
+        // Joined as the platform joins paths: Windows puts `\` between the
+        // link's folder and the target.
+        let from_the_links_folder = std::path::Path::new("/work/repo/.ahma/logs")
+            .join("../../../elsewhere/app.log")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            text.contains(&from_the_links_folder),
+            "a relative target is shown from the link's folder: {text}"
+        );
+        assert!(text.contains("~/.ahma/settings.toml"), "{text}");
+        assert!(text.contains("[y] Read it"), "{text}");
+        assert!(text.contains("[n] Leave it blocked (default)"), "{text}");
+    }
+
+    /// The log pane's banner for a blocked log takes no key (SPEC R24.15.9):
+    /// it says where to be asked.
+    #[test]
+    fn the_blocked_log_banner_offers_no_key() {
+        let info = crate::state::LogFileInfo {
+            name: "app.log".into(),
+            path: "/work/repo/.ahma/logs/app.log".into(),
+            size_bytes: 0,
+            modified: None,
+            is_symlink: true,
+            symlink_target: Some("/elsewhere/app.log".into()),
+            is_approved: false,
+        };
+        let text = plain(&blocked_log_banner_lines(&info, &Theme::new(true)));
+        assert!(text.contains("/elsewhere/app.log"), "{text}");
+        assert!(text.contains("/log files"), "{text}");
+        assert!(!text.contains("[a]"), "{text}");
+    }
 
     fn make_line(text: &str) -> Line<'static> {
         Line::from(Span::raw(text.to_string()))
