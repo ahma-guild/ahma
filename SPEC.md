@@ -1244,7 +1244,8 @@ with a red-team test that fails.
 **Status: in-progress.** R-POLICY.1–2 are tests-pass: `ahma_common::policy::decide` applies
 the R-POLICY.2 order, with an overlay hook, to `fetch_webpage` (R-WEB.2), subprocess egress
 (R-WEB.16), links (R-LINK.4), SSH signatures (R-CRED), grant admission (R5.4.5, inside
-`classify_grant_risk`) and the TUI agent's tool approvals (R-PERM.1.1). R-POLICY.3, .5 and .6 are
+`classify_grant_risk`), the TUI agent's tool approvals (R-PERM.1.1) and a tool a person runs with
+`/run`. R-POLICY.3, .5 and .6 are
 experimental (`ahma_policy`; the audit log does not yet record the stage, and `verify` checks
 named cases rather than proving); R-POLICY.4 is planned (open: §11).
 
@@ -1275,6 +1276,8 @@ The same question can therefore be answered differently on two surfaces. That br
   4. The default: allow, ask, or deny when nobody can be asked.
 
   A forbid always wins, and nothing permits what a forbid covers. Where this order is stricter than a domain's order today, the change **must** land with a test that shows it.
+
+  A forbid on a tool call holds whoever makes the call. A tool that team policy forbids is refused when the model calls it and when a person runs it with `/run`, on every surface, by one function (`ahma_core::agent::standing_tool_decision`), which is also what the Tools panel's *not allowed by policy* mark is read with (R-GUI.13). `/run` is refused in the session, before anything is sent: an external MCP server's tool is called by the session itself, with no worker in front of it to refuse.
 - **R-POLICY.3 — Team policy narrows, never widens (experimental).**
   - **Where it lives.** Cedar files in the trusted tier only (R-CFG2): `~/.ahma/policy/*.cedar` and a system directory (`/etc/ahma/policy/`, `/Library/Application Support/ahma/policy/`, `%ProgramData%\ahma\policy\`), never a project's `.ahma/`. The directories **must** be on the write-grant hard denylist.
   - **Forbid only.** A file **must** contain only `forbid` statements. A `permit` fails validation.

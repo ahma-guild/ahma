@@ -69,7 +69,7 @@ until the file is fixed. `ahma policy validate` shows the problem.
 | `fetch` | `Ahma::Host` | ahma's `fetch_webpage` reads a URL |
 | `open_link` | `Ahma::Host` | the link broker would open a link in your browser |
 | `ssh_sign` | `Ahma::Host`, `Ahma::Namespace` | the SSH key broker would sign |
-| `call_tool` | `Ahma::Tool` | an MCP tool call, a hooked shell command (`run_terminal_command`), or the TUI agent's tool |
+| `call_tool` | `Ahma::Tool` | an MCP tool call, a hooked shell command (`run_terminal_command`), the TUI agent's tool, or a tool you run yourself with `/run` (an external MCP server's tool is named `<server>::<tool>`) |
 
 - **Paths** are absolute and canonical (`/private/var/…`, not `/var/…`, on macOS). A path's parent is its parent directory, so `resource in Ahma::Path::"/a"` covers `/a` and everything under it.
 - **Hosts** are lower case. A host's parent is the name with its first label removed, so `resource in Ahma::Host::"github.com"` covers `api.github.com`.
