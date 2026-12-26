@@ -2192,9 +2192,10 @@ pub enum CommandPolicy {
 /// human, outside every sandbox (SPEC R-HUB.9).
 #[derive(Debug, Clone, Copy)]
 pub struct Capabilities {
-    /// `!cmd`, which runs in the host shell, outside the sandbox, and
-    /// `/mcp add stdio`, which stores a command ahma will later spawn. Only a
-    /// keystroke the human typed at a terminal is that (SPEC R24.14).
+    /// `!cmd`, which runs in the host shell, outside the sandbox. Only what
+    /// the human typed in a terminal or in ahma's own window is that (SPEC
+    /// R24.14, R-DESK.4). `/mcp add stdio`, which stores a command ahma will
+    /// later spawn, is decided with the other commands, by `commands`.
     pub host_commands: bool,
     /// Answers that write settings and outlive the session: `always`, a
     /// 24-hour lease, always-allow for a tool (SPEC R-GUI.9). A session without

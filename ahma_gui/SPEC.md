@@ -65,7 +65,11 @@ Criteria in the root SPEC are cited by id, not restated.
   (`WireLinkAnswer`); the session answer counts only from a tab that has read the question
   (R-GUI.6), and is the hook-side session grant, audited as `web` or `desktop` (R-GUI.7).
 - **Its own audit name (R-GUI.7)**, **subscribes only while watched (R-GUI.8)**,
-  **no host commands (R-GUI.9)**.
+  **no host commands in a browser session (R-GUI.9)**.
+- **The window's own policy (R-DESK.4)**: `policy::capabilities_for(surface)` gives ahma's own
+  window the host shell and the commands that save (`DESKTOP_COMMANDS`), and a browser session
+  what it had. `surface_for(pairing)` makes a session the window's only on a linked server.
+  Saved answers are not the window's yet.
 - **First-party page, committed build (R-GUI.10)**.
 - **Disclosure on every start (R-GUI.11)**.
 - **`ahma desktop` (R-DESK)**: `desktop.rs` holds the window (wry and tao, compiled for macOS
@@ -126,7 +130,8 @@ attached too (root SPEC R-HUB.6).
 ## 5. Out of Scope
 
 - Listening on any non-loopback address, or serving more than one human.
-- Anything R-GUI.9 refuses: host commands, settings or proposals, persistent answers.
+- In a browser session, anything R-GUI.9 refuses: host commands, settings or proposals,
+  persistent answers.
 - A built-in login, accounts or TLS: the person's own SSH forward is the remote story.
 - A web framework, bundler, or any runtime package in the page.
 - Automated tests in a real browser.

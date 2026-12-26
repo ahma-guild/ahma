@@ -38,6 +38,34 @@ opens the window for the workspace itself, outside the sandbox. Elsewhere, where
 `ahma web` would put the pairing code on a clipboard a sandboxed command can read, the agent asks
 you to run it (SPEC R-PROC.7).
 
+## What the window may do that a browser tab may not
+
+A browser tab is reached over a socket, so it is trusted with less than a terminal. The window
+is yours as a terminal is: nothing else can connect to it. So it also runs:
+
+| You type | What happens |
+|---|---|
+| `!command` | Runs `command` in your shell, **outside the sandbox**, in the session's folder. The conversation says what was started, and its output is in the work list, marked as run outside the sandbox. |
+| `/sync`, `/async`, `/minimize on\|off` | Saved to `~/.ahma/settings.toml`. |
+| `/provider add …`, `/provider numctx …` | Saved to your provider configuration. |
+| `/agent list\|save\|load\|delete` | Your agent profiles. |
+| `/mcp add http\|stdio …`, `/mcp remove …`, `/mcp on\|off` | Changes which MCP servers ahma uses. `/mcp add stdio` stores a program ahma will start. |
+| `/log file <path>` | Starts a log monitor on that file. |
+
+Only what you type in the window runs. Nothing an agent, a tool or a file sends is ever typed
+there: it is shown as text.
+
+Not in the window yet, each answered with why and with `ahma tui`:
+
+- `/setup`, `/connect`, `/settings` and `/doctor fix`, which open a view or a question the page
+  cannot show yet;
+- an answer that is saved (`always`, a 24-hour lease, always-allow for a tool). The window
+  offers deny, once and for this session, as a browser tab does. A model chosen with `/model`
+  is used in this workspace and is not written to your settings.
+
+On Linux, and wherever `ahma desktop` opens `ahma web` instead, the session is a browser
+session and none of this applies.
+
 ## How it is kept safe
 
 | Layer | What it does |
@@ -45,7 +73,8 @@ you to run it (SPEC R-PROC.7).
 | Pairing | None is offered. The server mints the window's token before it opens and refuses every pairing code, so a process that finds the port gets nothing. |
 | Token | Handed to the page by a script the engine runs before the page's own code, only on the server's own origin, as a frozen property. Never in a URL, argv, a file or the environment. |
 | Navigation | The window stays on its own server. Any other address, and any request for a new window, opens in your default browser instead. Developer tools are off. |
-| Everything else | As for `ahma web`: loopback listener, same-origin guard, fixed page policy, server-side Markdown, the same limits on what the page may do. Decisions are audited under the surface `desktop`. |
+| Who can type | Only the window. Its server accepts no pairing code, and what the page shows is never markup, so nothing an agent, a tool or a file sends can type a `!` there. |
+| Everything else | As for `ahma web`: loopback listener, same-origin guard, fixed page policy, server-side Markdown. Decisions and settings changed are audited under the surface `desktop`. |
 
 ## Command reference
 

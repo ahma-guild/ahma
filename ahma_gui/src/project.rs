@@ -1040,6 +1040,12 @@ fn term(term: &str, text: impl AsRef<str>) -> DialogRow {
 fn help_sections(state: &AppState) -> Vec<DialogSection> {
     let controls = crate::guide::HELP
         .iter()
+        .chain(
+            state
+                .caps
+                .host_commands
+                .then_some(&crate::guide::HELP_HOST_SHELL),
+        )
         .map(|(key, does)| term(key, does))
         .collect();
     let runs_here = commands(state)
@@ -1195,6 +1201,32 @@ mod tests {
     /// `/help` in a browser session is about the page: its own controls, the
     /// commands that run here, and where the rest are run. Not the terminal's
     /// key reference, which names keys this surface does not have.
+    #[test]
+    fn the_windows_help_names_the_host_shell_and_what_it_runs_there() {
+        let help_of = |caps| {
+            let mut state = state();
+            state.caps = caps;
+            state.modal = ahma_tui::state::ModalState::Help;
+            open(&state)
+        };
+        let (tab, window) = (
+            help_of(crate::policy::capabilities()),
+            help_of(crate::policy::desktop_capabilities()),
+        );
+        assert!(terms(&window).contains(&"!"), "{:?}", terms(&window));
+        assert!(
+            !terms(&tab).contains(&"!"),
+            "a tab is not told of a key it is refused"
+        );
+        for here in ["/sync", "/agent list", "/mcp remove <name>"] {
+            assert!(terms(&window).contains(&here), "{here}");
+            assert!(!terms(&tab).contains(&here), "{here}");
+        }
+        for not_yet in ["/setup", "/settings [search]", "/mcp list"] {
+            assert!(!terms(&window).contains(&not_yet), "{not_yet}");
+        }
+    }
+
     #[test]
     fn help_is_the_pages_own_and_lists_what_runs_here() {
         let mut state = browser();
