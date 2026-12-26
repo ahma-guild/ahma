@@ -4681,10 +4681,27 @@ fn handle_mcp_add_http(rest: &str, state: &mut crate::state::AppState) {
                 url: url.to_string(),
             },
         });
-    if let Ok(cwd) = std::env::current_dir() {
-        let _ = state.mcp_connections.save(&cwd);
+    let saved = save_mcp_servers(state);
+    push_assistant_message(
+        state,
+        format!("Added HTTP MCP server `{name}` -> {url}{saved}"),
+    );
+}
+
+/// Write the session's MCP servers back to the folder they were read from,
+/// and say what to add to the reply (SPEC R-UI.10): nothing when the file was written, and
+/// otherwise that the change holds for this session only, with why. A reply
+/// that said "Added" over a file that was never written sent the human
+/// looking for a server that was gone the next time ahma started.
+fn save_mcp_servers(state: &crate::state::AppState) -> String {
+    let root = &state.mcp_connections.workspace_root;
+    match state.mcp_connections.save(root) {
+        Ok(()) => String::new(),
+        Err(e) => format!(
+            ". It is in use for this session, but was not saved, so it will be as it was \
+             when ahma next starts: {e:#}"
+        ),
     }
-    push_assistant_message(state, format!("Added HTTP MCP server `{name}` -> {url}"));
 }
 
 fn handle_mcp_add_stdio(rest: &str, state: &mut crate::state::AppState) {
@@ -4722,12 +4739,10 @@ fn handle_mcp_add_stdio(rest: &str, state: &mut crate::state::AppState) {
                 args,
             },
         });
-    if let Ok(cwd) = std::env::current_dir() {
-        let _ = state.mcp_connections.save(&cwd);
-    }
+    let saved = save_mcp_servers(state);
     push_assistant_message(
         state,
-        format!("Added stdio MCP server `{name}` ({})", command),
+        format!("Added stdio MCP server `{name}` ({command}){saved}"),
     );
 }
 
@@ -4787,11 +4802,43 @@ fn handle_mcp_remove(rest: &str, state: &mut crate::state::AppState) {
         push_assistant_message(state, "Usage: /mcp remove <name>");
         return;
     }
-    state.mcp_connections.remove_server(name);
-    if let Ok(cwd) = std::env::current_dir() {
-        let _ = state.mcp_connections.save(&cwd);
+    if !state.mcp_connections.servers.iter().any(|s| s.name == name) {
+        let names: Vec<&str> = state
+            .mcp_connections
+            .servers
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        let there_are = if names.is_empty() {
+            "None is configured.".to_string()
+        } else {
+            format!("The servers are: {}.", names.join(", "))
+        };
+        push_assistant_message(
+            state,
+            format!("No MCP server is named `{name}`. {there_are}"),
+        );
+        return;
     }
-    push_assistant_message(state, format!("Removed MCP server `{name}`."));
+    state.mcp_connections.remove_server(name);
+    let saved = save_mcp_servers(state);
+    // A server an editor's own MCP configuration names is merged in again
+    // each time the list is loaded, so removing it here does not last.
+    let theirs = crate::mcp_connections::discover_ide_servers()
+        .iter()
+        .any(|s| s.name == name);
+    let message = if !saved.is_empty() {
+        format!("Removed MCP server `{name}`{saved}")
+    } else if theirs {
+        format!(
+            "Removed MCP server `{name}` for this session. An editor's MCP configuration \
+             names it, so ahma will find it again when it next starts; remove it there to \
+             remove it for good."
+        )
+    } else {
+        format!("Removed MCP server `{name}`.")
+    };
+    push_assistant_message(state, message);
 }
 
 fn set_mcp_enabled(state: &mut crate::state::AppState, enabled: bool) {
@@ -8814,6 +8861,123 @@ mod tests {
         )
         .unwrap();
         tmp
+    }
+
+    /// A session whose MCP servers are the ones saved under `dir`, in a home
+    /// that configures only what `editor_servers` names.
+    fn mcp_session(dir: &std::path::Path, home: &std::path::Path) -> AppState {
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home) };
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.mcp_connections = crate::mcp_connections::McpConnectionManager::load(dir).unwrap();
+        state
+    }
+
+    fn saved_mcp_servers(dir: &std::path::Path) -> String {
+        std::fs::read_to_string(dir.join(".ahma").join("mcp-clients.toml")).unwrap_or_default()
+    }
+
+    /// `/mcp add` says "Added" for a server that is in the file. One that
+    /// could not be written is in use for the session only, and the reply
+    /// says so with why: it used to say "Added" either way.
+    #[test]
+    fn an_mcp_server_that_could_not_be_saved_is_not_reported_as_saved() {
+        let (home, good, bad) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let _home = crate::HOME_SEAM_GUARD.lock();
+
+        let mut state = mcp_session(good.path(), home.path());
+        super::dispatch_nav_command("/mcp add http http://127.0.0.1:9/mcp one", &mut state);
+        assert!(last_notice(&state).starts_with("Added HTTP MCP server `one`"));
+        assert!(!last_notice(&state).contains("not saved"));
+        assert!(saved_mcp_servers(good.path()).contains("one"));
+        super::dispatch_nav_command("/mcp add stdio node server.js --name two", &mut state);
+        assert!(last_notice(&state).starts_with("Added stdio MCP server `two`"));
+        assert!(saved_mcp_servers(good.path()).contains("two"));
+
+        // Where `.ahma` is a file, nothing can be written under it.
+        std::fs::write(bad.path().join(".ahma"), "in the way").unwrap();
+        let mut state = mcp_session(bad.path(), home.path());
+        for (cmd, name) in [
+            ("/mcp add http http://127.0.0.1:9/mcp one", "one"),
+            ("/mcp add stdio node server.js --name two", "two"),
+        ] {
+            super::dispatch_nav_command(cmd, &mut state);
+            let said = last_notice(&state);
+            assert!(said.contains("not saved"), "{cmd}: {said}");
+            assert!(said.contains("this session"), "{cmd}: {said}");
+            assert!(
+                state.mcp_connections.servers.iter().any(|s| s.name == name),
+                "{name} is in use until the session ends"
+            );
+        }
+        super::dispatch_nav_command("/mcp remove one", &mut state);
+        let said = last_notice(&state);
+        assert!(
+            said.contains("Removed") && said.contains("not saved"),
+            "{said}"
+        );
+
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// `/mcp remove` of a name that is no server says so, and writes nothing.
+    /// It used to answer "Removed" whatever was typed.
+    #[test]
+    fn removing_an_mcp_server_that_is_not_there_says_so() {
+        let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut state = mcp_session(dir.path(), home.path());
+        super::dispatch_nav_command("/mcp add http http://127.0.0.1:9/mcp one", &mut state);
+        let before = saved_mcp_servers(dir.path());
+
+        super::dispatch_nav_command("/mcp remove won", &mut state);
+        let said = last_notice(&state);
+        assert!(said.contains("No MCP server is named `won`"), "{said}");
+        assert!(said.contains("one"), "it names the ones there are: {said}");
+        assert_eq!(saved_mcp_servers(dir.path()), before);
+
+        super::dispatch_nav_command("/mcp remove one", &mut state);
+        assert_eq!(last_notice(&state), "Removed MCP server `one`.");
+        assert!(!saved_mcp_servers(dir.path()).contains("one"));
+
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// A server an editor's own MCP configuration names is found again every
+    /// time ahma starts, so removing it lasts only for the session. The reply
+    /// says that, and where to remove it for good.
+    #[test]
+    fn removing_a_server_an_editor_configures_says_it_will_be_back() {
+        let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let cursor = home.path().join(".cursor");
+        std::fs::create_dir_all(&cursor).unwrap();
+        std::fs::write(
+            cursor.join("mcp.json"),
+            serde_json::json!({ "mcpServers": { "theirs": { "url": "http://127.0.0.1:9" } } })
+                .to_string(),
+        )
+        .unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        let mut state = mcp_session(dir.path(), home.path());
+        assert!(
+            state
+                .mcp_connections
+                .servers
+                .iter()
+                .any(|s| s.name == "theirs")
+        );
+
+        super::dispatch_nav_command("/mcp remove theirs", &mut state);
+        let said = last_notice(&state);
+        assert!(said.starts_with("Removed MCP server `theirs`"), "{said}");
+        assert!(said.contains("for this session"), "{said}");
+        assert!(said.contains("editor"), "{said}");
+
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
     }
 
     fn last_notice(state: &AppState) -> String {
