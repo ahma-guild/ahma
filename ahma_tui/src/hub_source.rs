@@ -483,7 +483,7 @@ fn apply_msg(state: &mut HubState, msg: HubMsg) -> Applied {
         | HubMsg::Viewers { .. }
         | HubMsg::ReRaiseScopeGrant { .. }
         | HubMsg::RunPrompt { .. }
-        | HubMsg::CancelPrompt
+        | HubMsg::CancelPrompt { .. }
         | HubMsg::CancelOperation { .. }
         | HubMsg::SubmitApproval { .. }
         | HubMsg::SubmitScopeGrant { .. }
@@ -495,6 +495,16 @@ fn apply_msg(state: &mut HubState, msg: HubMsg) -> Applied {
             Applied::Event(SourceEvent::WebApprovalDismiss { decision_id })
         }
         HubMsg::Relay(relay) => Applied::Event(relay_to_source_event(relay)),
+        // A turn's own stream keeps its mark: the session decides whose it
+        // is (SPEC R-HUB.15). A question is for whoever is watching, and is
+        // shown whatever it arrived in.
+        HubMsg::TurnRelay(turn) if turn.relay.belongs_to_a_turn() => {
+            Applied::Event(SourceEvent::ForTurn {
+                turn_id: turn.turn_id,
+                event: Box::new(relay_to_source_event(turn.relay)),
+            })
+        }
+        HubMsg::TurnRelay(turn) => Applied::Event(relay_to_source_event(turn.relay)),
     }
 }
 
@@ -1454,9 +1464,55 @@ mod tests {
                 system_prompt: None,
                 provider: None,
                 model: None,
+                turn_id: None,
             },
         );
         assert!(matches!(a, Applied::None));
+    }
+
+    /// A reply marked with a turn keeps the mark on its way to the session,
+    /// which is what decides whose it is (SPEC R-HUB.15).
+    #[test]
+    fn a_marked_reply_keeps_its_turn_on_the_way_to_the_session() {
+        use ahma_common::hub::TurnRelay;
+        let mut s = HubState::new();
+        match apply_msg(
+            &mut s,
+            HubMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::ChatToken { token: "hi".into() },
+                turn_id: "turn-1".into(),
+            }),
+        ) {
+            Applied::Event(SourceEvent::ForTurn { turn_id, event }) => {
+                assert_eq!(turn_id, "turn-1");
+                assert!(matches!(*event, SourceEvent::ChatToken { ref token } if token == "hi"));
+            }
+            _ => panic!("a marked token must reach the session marked"),
+        }
+    }
+
+    /// A question is for every surface a person is watching. One that arrives
+    /// inside a marked message is still shown, to whoever's turn it belongs.
+    #[test]
+    fn a_question_is_shown_whatever_turn_it_is_marked_with() {
+        use ahma_common::hub::TurnRelay;
+        let mut s = HubState::new();
+        let a = apply_msg(
+            &mut s,
+            HubMsg::TurnRelay(TurnRelay {
+                relay: HubRelay::ApprovalRequested {
+                    id: "call-1".into(),
+                    tool: "cargo".into(),
+                    args: "{}".into(),
+                    workspace: None,
+                },
+                turn_id: "turn-1".into(),
+            }),
+        );
+        assert!(
+            matches!(a, Applied::Event(SourceEvent::ApprovalRequested { ref id, .. }) if id == "call-1"),
+            "the question must not be held back by the mark"
+        );
     }
 
     #[test]

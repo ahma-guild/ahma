@@ -809,8 +809,20 @@ async fn handle_incoming(
             system_prompt,
             provider,
             model,
-        } => spawn_prompt_run(messages, system_prompt, provider, model, hub_tx, session).await,
-        HubMsg::CancelPrompt => cancel_prompt_run(hub_tx, session).await,
+            turn_id,
+        } => {
+            let prompt = Prompt {
+                messages,
+                system_prompt,
+                provider,
+                model,
+                turn_id,
+            };
+            spawn_prompt_run(prompt, hub_tx, session).await
+        }
+        HubMsg::CancelPrompt { turn_id } => {
+            cancel_prompt_run(turn_id.as_deref(), hub_tx, session).await
+        }
         HubMsg::Viewers { count } => {
             debug!("hub_reporter: {count} TUI(s) watching");
             if let Some(v) = tui_viewers {
@@ -868,31 +880,67 @@ async fn handle_incoming(
 /// task, reporting its outcome back to the hub. An instance with no runner
 /// registered answers with an `AgentError` rather than going silent.
 async fn spawn_prompt_run(
-    messages: Vec<HubChatMessage>,
-    system_prompt: Option<String>,
-    provider: Option<String>,
-    model: Option<String>,
+    prompt: Prompt,
     hub_tx: &tokio::sync::mpsc::Sender<ClientMsg>,
     session: &Arc<tokio::sync::Mutex<ActiveAgentSession>>,
 ) {
     info!(
-        provider = ?provider,
-        model = ?model,
-        messages = messages.len(),
+        provider = ?prompt.provider,
+        model = ?prompt.model,
+        messages = prompt.messages.len(),
         "hub_reporter: RunPrompt received"
     );
     let Some(runner) = get_global_prompt_runner() else {
         warn!("hub_reporter: RunPrompt received but no prompt runner is registered");
+        let refusal = ClientMsg::Relay(HubRelay::AgentError {
+            error: "No prompt runner registered on this instance".to_string(),
+            transient: false,
+        });
         let _ = hub_tx
-            .send(ClientMsg::Relay(HubRelay::AgentError {
-                error: "No prompt runner registered on this instance".to_string(),
-                transient: false,
-            }))
+            .send(refusal.for_turn(prompt.turn_id.as_deref()))
             .await;
         return;
     };
-    let runner = runner.clone();
-    let hub_tx = hub_tx.clone();
+    start_turn(runner, prompt, hub_tx, session).await;
+}
+
+/// A prompt as the hub hands it over.
+struct Prompt {
+    messages: Vec<HubChatMessage>,
+    system_prompt: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    /// The id the surface gave this turn, when it gave one (SPEC R-HUB.15).
+    turn_id: Option<String>,
+}
+
+/// How many of a turn's messages may wait to be marked and sent on. The
+/// runner waits when it is full, as it waits on the hub connection itself.
+const TURN_BACKLOG: usize = 64;
+
+/// Run `prompt` on a detached task and report how it ended.
+///
+/// A turn the surface named streams through [`mark_turn`], so everything it
+/// sends, and the end reported here, carries that name in the order it was
+/// sent (SPEC R-HUB.15). A turn with no name sends straight to the hub, as it
+/// did before there were names.
+async fn start_turn(
+    runner: Arc<dyn crate::PromptRunner>,
+    prompt: Prompt,
+    hub_tx: &tokio::sync::mpsc::Sender<ClientMsg>,
+    session: &Arc<tokio::sync::Mutex<ActiveAgentSession>>,
+) {
+    let Prompt {
+        messages,
+        system_prompt,
+        provider,
+        model,
+        turn_id,
+    } = prompt;
+    let turn_tx = match &turn_id {
+        Some(turn_id) => mark_turn(turn_id.clone(), hub_tx.clone()),
+        None => hub_tx.clone(),
+    };
     let turn_session = session.clone();
     let session = session.clone();
     let handle = tokio::spawn(async move {
@@ -902,7 +950,7 @@ async fn spawn_prompt_run(
                 system_prompt,
                 provider,
                 model,
-                hub_tx.clone(),
+                turn_tx.clone(),
                 session,
             )
             .await;
@@ -913,24 +961,57 @@ async fn spawn_prompt_run(
                 transient: false,
             }),
         };
-        let _ = hub_tx.send(done).await;
+        let _ = turn_tx.send(done).await;
     });
-    turn_session.lock().await.turn = Some(handle.abort_handle());
+    let mut guard = turn_session.lock().await;
+    guard.turn = Some(handle.abort_handle());
+    guard.turn_id = turn_id;
+}
+
+/// A sender for one turn: what is sent on it reaches `hub_tx` in the same
+/// order, with the turn's stream marked `turn_id` ([`ClientMsg::for_turn`]).
+/// One task does the marking, so the order a turn sent in is the order the hub
+/// receives. It ends when the turn's last sender is dropped, which a cancelled
+/// turn's are when its task is aborted.
+fn mark_turn(
+    turn_id: String,
+    hub_tx: tokio::sync::mpsc::Sender<ClientMsg>,
+) -> tokio::sync::mpsc::Sender<ClientMsg> {
+    let (turn_tx, mut from_turn) = tokio::sync::mpsc::channel::<ClientMsg>(TURN_BACKLOG);
+    tokio::spawn(async move {
+        while let Some(msg) = from_turn.recv().await {
+            if hub_tx.send(msg.for_turn(Some(&turn_id))).await.is_err() {
+                break;
+            }
+        }
+    });
+    turn_tx
 }
 
 /// `CancelPrompt`: stop the running turn and end it for every subscriber with
 /// one `AgentError`. Pending approvals are dropped, so a waiter wakes with a
 /// closed channel instead of hanging. A turn that already finished has sent
 /// its own `AgentDone`/`AgentError`; cancelling it must not add a second end.
+///
+/// `wanted` is the turn the surface meant to stop, when it said. A cancel and
+/// the next prompt travel on separate connections, so the cancel can arrive
+/// after the turn it was for has been replaced: a running turn with another
+/// name is left alone. The end is reported under the stopped turn's own name
+/// (SPEC R-HUB.15).
 async fn cancel_prompt_run(
+    wanted: Option<&str>,
     hub_tx: &tokio::sync::mpsc::Sender<ClientMsg>,
     session: &Arc<tokio::sync::Mutex<ActiveAgentSession>>,
 ) {
-    let turn = {
+    let (turn, turn_id) = {
         let mut guard = session.lock().await;
+        if wanted.is_some_and(|wanted| guard.turn_id.as_deref() != Some(wanted)) {
+            debug!("hub_reporter: CancelPrompt for a turn that is not the running one");
+            return;
+        }
         guard.approval_tx = None;
         guard.approvals.clear();
-        guard.turn.take()
+        (guard.turn.take(), guard.turn_id.take())
     };
     let Some(turn) = turn.filter(|t| !t.is_finished()) else {
         debug!("hub_reporter: CancelPrompt with no running turn");
@@ -938,12 +1019,11 @@ async fn cancel_prompt_run(
     };
     turn.abort();
     info!("hub_reporter: agent turn cancelled by user");
-    let _ = hub_tx
-        .send(ClientMsg::Relay(HubRelay::AgentError {
-            error: "Cancelled by user".to_string(),
-            transient: false,
-        }))
-        .await;
+    let cancelled = ClientMsg::Relay(HubRelay::AgentError {
+        error: "Cancelled by user".to_string(),
+        transient: false,
+    });
+    let _ = hub_tx.send(cancelled.for_turn(turn_id.as_deref())).await;
 }
 
 /// `SubmitApproval`: wake the waiter registered for this call id, or — when the
@@ -1449,7 +1529,7 @@ mod tests {
             guard.turn = Some(turn.abort_handle());
         }
 
-        cancel_prompt_run(&hub_tx, &session).await;
+        cancel_prompt_run(None, &hub_tx, &session).await;
 
         assert!(turn.await.unwrap_err().is_cancelled());
         assert!(approval_rx.await.is_err(), "approval waiter must wake");
@@ -1461,8 +1541,195 @@ mod tests {
         }
 
         // A second cancel has nothing to stop and must not end the turn twice.
-        cancel_prompt_run(&hub_tx, &session).await;
+        cancel_prompt_run(None, &hub_tx, &session).await;
         assert!(hub_rx.try_recv().is_err());
+    }
+
+    /// A cancel ends the turn under the turn's own id, so only the surface
+    /// that started it sees its turn end (SPEC R-HUB.15).
+    #[tokio::test]
+    async fn a_cancel_ends_the_turn_under_its_own_id() {
+        for wanted in [None, Some("turn-1")] {
+            let (hub_tx, mut hub_rx) = mpsc::channel(8);
+            let session = Arc::new(tokio::sync::Mutex::new(ActiveAgentSession::default()));
+            let turn = tokio::spawn(std::future::pending::<()>());
+            {
+                let mut guard = session.lock().await;
+                guard.turn = Some(turn.abort_handle());
+                guard.turn_id = Some("turn-1".into());
+            }
+
+            cancel_prompt_run(wanted, &hub_tx, &session).await;
+
+            assert!(turn.await.unwrap_err().is_cancelled());
+            match hub_rx.try_recv() {
+                Ok(ClientMsg::TurnRelay(ahma_common::hub::TurnRelay {
+                    relay: HubRelay::AgentError { error, .. },
+                    turn_id,
+                })) => {
+                    assert!(error.contains("Cancelled"), "{error}");
+                    assert_eq!(turn_id, "turn-1");
+                }
+                other => panic!("the end should name its turn, got {other:?}"),
+            }
+        }
+    }
+
+    /// A cancel and the next prompt travel on separate connections, so a
+    /// cancel can arrive after the turn it was for has been replaced. It must
+    /// not stop the new one.
+    #[tokio::test]
+    async fn a_cancel_for_another_turn_leaves_the_running_one() {
+        let (hub_tx, mut hub_rx) = mpsc::channel(8);
+        let session = Arc::new(tokio::sync::Mutex::new(ActiveAgentSession::default()));
+        let turn = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut guard = session.lock().await;
+            guard.turn = Some(turn.abort_handle());
+            guard.turn_id = Some("turn-2".into());
+        }
+
+        cancel_prompt_run(Some("turn-1"), &hub_tx, &session).await;
+
+        assert!(
+            !turn.is_finished(),
+            "the running turn was not the one named"
+        );
+        assert!(
+            hub_rx.try_recv().is_err(),
+            "nothing ended, so nothing is said"
+        );
+        assert!(session.lock().await.turn.is_some());
+        turn.abort();
+    }
+
+    /// A runner that streams one token, asks one question, and ends as told.
+    struct ScriptedRunner {
+        outcome: Result<(), String>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::PromptRunner for ScriptedRunner {
+        async fn run_prompt(
+            &self,
+            _messages: Vec<HubChatMessage>,
+            _system_prompt: Option<String>,
+            _provider: Option<String>,
+            _model: Option<String>,
+            hub_tx: mpsc::Sender<ClientMsg>,
+            _session: Arc<tokio::sync::Mutex<ActiveAgentSession>>,
+        ) -> Result<(), String> {
+            let token = HubRelay::ChatToken { token: "hi".into() };
+            hub_tx.send(ClientMsg::Relay(token)).await.unwrap();
+            let question = HubRelay::ApprovalRequested {
+                id: "call-1".into(),
+                tool: "cargo".into(),
+                args: "{}".into(),
+                workspace: None,
+            };
+            hub_tx.send(ClientMsg::Relay(question)).await.unwrap();
+            self.outcome.clone()
+        }
+
+        async fn run_prompt_to_completion(
+            &self,
+            _messages: Vec<HubChatMessage>,
+            _system_prompt: Option<String>,
+            _provider: Option<String>,
+            _model: Option<String>,
+            _max_turns: Option<u32>,
+        ) -> Result<String, String> {
+            unreachable!("a hub prompt is not a delegated sub-task")
+        }
+    }
+
+    fn prompt_for(turn_id: Option<&str>) -> Prompt {
+        Prompt {
+            messages: vec![],
+            system_prompt: None,
+            provider: None,
+            model: None,
+            turn_id: turn_id.map(str::to_string),
+        }
+    }
+
+    async fn next_from_turn(hub_rx: &mut mpsc::Receiver<ClientMsg>) -> ClientMsg {
+        tokio::time::timeout(TestTimeouts::scale_secs(5), hub_rx.recv())
+            .await
+            .expect("the turn should send its next message")
+            .expect("the turn's channel is open")
+    }
+
+    /// What a named turn streams, and how it ends, carries the turn's id, in
+    /// the order it was sent. The question it asks does not: that goes to
+    /// every surface a person is watching (SPEC R-HUB.15, R-PERM.3).
+    #[tokio::test]
+    async fn a_named_turn_marks_what_it_streams_and_how_it_ends() {
+        use ahma_common::hub::TurnRelay;
+        for outcome in [Ok(()), Err("model went away".to_string())] {
+            let failed = outcome.is_err();
+            let (hub_tx, mut hub_rx) = mpsc::channel(8);
+            let session = Arc::new(tokio::sync::Mutex::new(ActiveAgentSession::default()));
+            let runner = Arc::new(ScriptedRunner { outcome });
+
+            start_turn(runner, prompt_for(Some("turn-1")), &hub_tx, &session).await;
+
+            assert_eq!(session.lock().await.turn_id.as_deref(), Some("turn-1"));
+            match next_from_turn(&mut hub_rx).await {
+                ClientMsg::TurnRelay(TurnRelay {
+                    relay: HubRelay::ChatToken { token },
+                    turn_id,
+                }) => {
+                    assert_eq!(token, "hi");
+                    assert_eq!(turn_id, "turn-1");
+                }
+                other => panic!("the token should be marked, got {other:?}"),
+            }
+            match next_from_turn(&mut hub_rx).await {
+                ClientMsg::Relay(HubRelay::ApprovalRequested { id, .. }) => {
+                    assert_eq!(id, "call-1")
+                }
+                other => panic!("the question should be unmarked, got {other:?}"),
+            }
+            match next_from_turn(&mut hub_rx).await {
+                ClientMsg::TurnRelay(TurnRelay { relay, turn_id }) => {
+                    assert_eq!(turn_id, "turn-1");
+                    match relay {
+                        HubRelay::AgentDone => assert!(!failed),
+                        HubRelay::AgentError { error, .. } => {
+                            assert!(failed);
+                            assert_eq!(error, "model went away");
+                        }
+                        other => panic!("not an end: {other:?}"),
+                    }
+                }
+                other => panic!("the end should be marked, got {other:?}"),
+            }
+        }
+    }
+
+    /// A prompt from a surface that names no turn is answered as before.
+    #[tokio::test]
+    async fn an_unnamed_turn_streams_unmarked() {
+        let (hub_tx, mut hub_rx) = mpsc::channel(8);
+        let session = Arc::new(tokio::sync::Mutex::new(ActiveAgentSession::default()));
+        let runner = Arc::new(ScriptedRunner { outcome: Ok(()) });
+
+        start_turn(runner, prompt_for(None), &hub_tx, &session).await;
+
+        assert!(matches!(
+            next_from_turn(&mut hub_rx).await,
+            ClientMsg::Relay(HubRelay::ChatToken { .. })
+        ));
+        assert!(matches!(
+            next_from_turn(&mut hub_rx).await,
+            ClientMsg::Relay(HubRelay::ApprovalRequested { .. })
+        ));
+        assert!(matches!(
+            next_from_turn(&mut hub_rx).await,
+            ClientMsg::Relay(HubRelay::AgentDone)
+        ));
+        assert_eq!(session.lock().await.turn_id, None);
     }
 
     /// A turn that already finished sent its own end; cancel adds nothing.
@@ -1475,7 +1742,7 @@ mod tests {
         turn.await.unwrap();
         session.lock().await.turn = Some(abort);
 
-        cancel_prompt_run(&hub_tx, &session).await;
+        cancel_prompt_run(None, &hub_tx, &session).await;
         assert!(hub_rx.try_recv().is_err());
     }
 

@@ -1827,7 +1827,9 @@ fn send_chat_turn(state: &mut crate::state::AppState, base_url: String, model: S
 
     // Another session may have saved or forgotten an answer since.
     refresh_tool_marks(state);
-    state.turn = Some(crate::state::ChatTurn::new(target_instance_id.clone()));
+    let turn = crate::state::ChatTurn::new(target_instance_id.clone());
+    let turn_id = Some(turn.id.clone());
+    state.turn = Some(turn);
     send_turn_msg(
         state,
         ahma_common::hub::ClientMsg::SubmitPrompt {
@@ -1837,6 +1839,7 @@ fn send_chat_turn(state: &mut crate::state::AppState, base_url: String, model: S
             model: Some(model),
             target_instance_id,
             origin_session_id,
+            turn_id,
         },
     );
 }
@@ -1990,6 +1993,7 @@ pub(crate) fn cancel_turn(state: &mut crate::state::AppState) -> bool {
     send_incoming(ahma_common::hub::ClientMsg::CancelPrompt {
         target_instance_id: turn.target_instance,
         origin_session_id: state.session_id.clone(),
+        turn_id: Some(turn.id),
     });
     end_turn(state);
     push_assistant_message(state, "Cancelled.");
@@ -6716,6 +6720,16 @@ pub(crate) fn handle_source_event(
         | SourceEvent::ChatStatus { .. } => {
             handle_source_chat_event(event, state);
         }
+        // Marked with the turn it belongs to. It is this session's only
+        // while its own turn has that id: otherwise it is another surface's
+        // reply, or the late end of a turn cancelled here (SPEC R-HUB.15).
+        SourceEvent::ForTurn { turn_id, event } => {
+            if state.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+                handle_source_event(*event, state);
+            } else {
+                tracing::debug!("event for another chat turn, ignored: {event:?}");
+            }
+        }
     }
 }
 
@@ -6938,7 +6952,10 @@ fn handle_source_chat_event(
     use crate::mcp_source::SourceEvent;
     // Stream events belong to the turn this TUI started. With none in flight
     // they are another TUI's turn (the hub broadcasts to every subscriber) or
-    // late output from a turn just cancelled here.
+    // late output from a turn just cancelled here. One marked with another
+    // turn's id never gets this far (`SourceEvent::ForTurn`); what arrives
+    // unmarked is from a worker that predates the mark, and is taken as it
+    // always was.
     let Some(turn) = state.turn.as_mut() else {
         tracing::debug!("chat event with no turn in flight, ignored: {event:?}");
         return;
@@ -7671,7 +7688,9 @@ fn analyze_operation(state: &mut crate::state::AppState, key: &crate::state::OpK
 
     let system_prompt = state.mcp_enabled.then(|| build_system_prompt(state));
 
-    state.turn = Some(crate::state::ChatTurn::new(None));
+    let turn = crate::state::ChatTurn::new(None);
+    let turn_id = Some(turn.id.clone());
+    state.turn = Some(turn);
     send_turn_msg(
         state,
         ahma_common::hub::ClientMsg::SubmitPrompt {
@@ -7681,6 +7700,7 @@ fn analyze_operation(state: &mut crate::state::AppState, key: &crate::state::OpK
             model: Some(model),
             target_instance_id: None,
             origin_session_id: state.session_id.clone(),
+            turn_id,
         },
     );
 }
@@ -11568,6 +11588,178 @@ mod tests {
             ahma_common::config::AhmaConfig::load().num_ctx_for_base_url(url),
             None
         );
+    }
+
+    fn chat_shows(state: &crate::state::AppState, text: &str) -> bool {
+        state
+            .chat
+            .entries()
+            .iter()
+            .any(|entry| format!("{entry:?}").contains(text))
+    }
+
+    fn for_turn(
+        turn_id: &str,
+        event: crate::mcp_source::SourceEvent,
+    ) -> crate::mcp_source::SourceEvent {
+        crate::mcp_source::SourceEvent::ForTurn {
+            turn_id: turn_id.to_string(),
+            event: Box::new(event),
+        }
+    }
+
+    /// Two surfaces with turns in flight used to read each other's replies,
+    /// and one's error ended the other's turn. A reply marked with another
+    /// turn's id is not this session's (SPEC R-HUB.15).
+    #[test]
+    fn a_reply_marked_for_another_turn_is_not_this_sessions() {
+        use crate::mcp_source::SourceEvent;
+        use crate::state::{AppState, ChatTurn};
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.turn = Some(ChatTurn::new(None));
+        let mine = state.turn.as_ref().unwrap().id.clone();
+
+        let theirs = SourceEvent::ChatToken {
+            token: "their answer".into(),
+        };
+        super::handle_source_event(for_turn("another-turn", theirs), &mut state);
+        assert!(!chat_shows(&state, "their answer"));
+        let their_end = SourceEvent::AgentError {
+            error: "their model went away".into(),
+            transient: false,
+        };
+        super::handle_source_event(for_turn("another-turn", their_end), &mut state);
+        assert!(state.turn.is_some(), "another turn's end is not this one's");
+        assert!(!chat_shows(&state, "their model went away"));
+
+        let own = SourceEvent::ChatToken {
+            token: "my answer".into(),
+        };
+        super::handle_source_event(for_turn(&mine, own), &mut state);
+        assert!(chat_shows(&state, "my answer"));
+        super::handle_source_event(for_turn(&mine, SourceEvent::AgentDone), &mut state);
+        assert!(state.turn.is_none(), "its own end ends it");
+    }
+
+    /// Each turn has its own id, so what a turn cancelled here streams late
+    /// is not taken for the next one's reply.
+    #[test]
+    fn a_cancelled_turns_late_reply_is_not_the_next_turns() {
+        use crate::mcp_source::SourceEvent;
+        use crate::state::{AppState, ChatTurn};
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.turn = Some(ChatTurn::new(None));
+        let first = state.turn.as_ref().unwrap().id.clone();
+        state.turn = Some(ChatTurn::new(None));
+        assert_ne!(state.turn.as_ref().unwrap().id, first);
+
+        let late = SourceEvent::AgentError {
+            error: "Cancelled by user".into(),
+            transient: false,
+        };
+        super::handle_source_event(for_turn(&first, late), &mut state);
+        assert!(state.turn.is_some(), "the new turn is still running");
+    }
+
+    /// A worker that predates the id marks nothing, and its reply is taken as
+    /// before: by whichever session has a turn in flight.
+    #[test]
+    fn an_unmarked_reply_is_taken_as_before() {
+        use crate::mcp_source::SourceEvent;
+        use crate::state::{AppState, ChatTurn};
+
+        let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+        state.turn = Some(ChatTurn::new(None));
+        super::handle_source_event(
+            SourceEvent::ChatToken {
+                token: "an answer".into(),
+            },
+            &mut state,
+        );
+        assert!(chat_shows(&state, "an answer"));
+    }
+
+    /// The id a session gives its turn is the one the worker is handed with
+    /// the prompt, and the one a cancel names: the whole way through a hub.
+    #[tokio::test]
+    async fn a_turns_id_travels_with_its_prompt_and_its_cancel() {
+        use ahma_common::hub::{ClientMsg, HubMsg, HubServer, recv_msg, send_msg};
+        use ahma_common::timeouts::TestTimeouts;
+
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process (SPEC R-ISO.1).
+        unsafe { std::env::set_var("AHMA_HUB_SOCK", dir.path().join("turn.sock")) };
+        let hub = HubServer::bind_at(ahma_common::hub::default_socket_path())
+            .await
+            .expect("this test owns a freshly isolated socket");
+        let hub_task = tokio::spawn(async move { hub.serve().await });
+
+        let worker = ahma_common::hub::connect_to_hub().await.unwrap();
+        let (wr, mut ww) = tokio::io::split(worker);
+        let mut worker_reader = tokio::io::BufReader::new(wr);
+        send_msg(
+            &mut ww,
+            &ClientMsg::Register {
+                pid: std::process::id(),
+                mode: "stdio".into(),
+                scope: dir.path().display().to_string(),
+                label: "worker".into(),
+                client: None,
+                session_id: Some("sess-own".into()),
+                client_pid: None,
+                sampling: false,
+                elicitation: false,
+                scopes: vec![],
+                read_scopes: vec![],
+                grants: vec![],
+                enforcement: None,
+                native_terminal: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut state = crate::state::AppState::new("http://localhost:3000", "HTTP", true);
+        state.session_id = Some("sess-own".into());
+        state.chat.push(crate::state::ChatEntry::User {
+            text: "who are you?".into(),
+            payload: None,
+            started_at: None,
+            duration_ms: None,
+        });
+        super::send_chat_turn(&mut state, "http://localhost:1/v1".into(), "m".into());
+        let turn = state.turn.as_ref().expect("a turn is in flight").id.clone();
+
+        /// The next thing the hub tells the worker about a turn.
+        async fn next<R: tokio::io::AsyncRead + Unpin>(
+            reader: &mut tokio::io::BufReader<R>,
+        ) -> HubMsg {
+            loop {
+                let msg = tokio::time::timeout(
+                    TestTimeouts::scale_secs(15),
+                    recv_msg::<_, HubMsg>(reader),
+                )
+                .await
+                .expect("the worker should hear from the hub")
+                .expect("the worker's connection is open");
+                if matches!(msg, HubMsg::RunPrompt { .. } | HubMsg::CancelPrompt { .. }) {
+                    return msg;
+                }
+            }
+        }
+        match next(&mut worker_reader).await {
+            HubMsg::RunPrompt { turn_id, .. } => assert_eq!(turn_id.as_deref(), Some(&*turn)),
+            other => panic!("expected the prompt, got {other:?}"),
+        }
+
+        assert!(super::cancel_turn(&mut state));
+        match next(&mut worker_reader).await {
+            HubMsg::CancelPrompt { turn_id } => assert_eq!(turn_id.as_deref(), Some(&*turn)),
+            other => panic!("expected the cancel, got {other:?}"),
+        }
+        hub_task.abort();
     }
 
     /// The size the model's server reported fills the context meter, for

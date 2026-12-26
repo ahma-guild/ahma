@@ -28,6 +28,9 @@ pub struct ActiveAgentSession {
     pub approvals: std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>,
     /// The running turn's task, so a `CancelPrompt` can stop it.
     pub turn: Option<tokio::task::AbortHandle>,
+    /// The id the surface gave the running turn, when it gave one: what the
+    /// turn streams back is marked with it (SPEC R-HUB.15).
+    pub turn_id: Option<String>,
 }
 
 /// A trait for executing prompts via the agent loop (implemented in ahma_core).
