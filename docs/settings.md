@@ -121,6 +121,15 @@ ahma refused this call: the settings file does not parse — /home/me/.ahma/sett
 `ahma doctor` and `ahma settings` still run, on compiled-in defaults, so you
 can diagnose and repair the file (SPEC R-CFG6.4).
 
+The line is quoted so you can find it, except a line that names a secret
+(`token`, `key`, `secret`, `password` and the like): that one is shown as
+`require_token = <not shown>`, because the report is logged and is read by
+agents. So is a line with a URL that carries credentials
+(`https://user:password@host`). The line number is still given. The same
+holds for a parse error in `~/.ahma/config.toml`, where the line is often an
+`api_key`, and in a repository's `.ahma/mcp-clients.toml`,
+`.ahma/agent-profiles.toml` and `.ahma/session.toml`.
+
 ## File location
 
 | Platform | Default path |

@@ -26,7 +26,13 @@ pub fn load_profiles(cwd: &Path) -> Result<AgentProfilesFile> {
     }
     let content = std::fs::read_to_string(&path)
         .with_context(|| format!("Failed to read {}", path.display()))?;
-    toml::from_str(&content).with_context(|| format!("Failed to parse {}", path.display()))
+    toml::from_str(&content).map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to parse {}: {}",
+            path.display(),
+            ahma_common::config::toml_error_summary(&content, &e)
+        )
+    })
 }
 
 pub fn save_profiles(cwd: &Path, profiles: &AgentProfilesFile) -> Result<()> {
@@ -114,6 +120,26 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    /// A parse error names the line and never quotes a URL that carries
+    /// credentials (root SPEC R-CFG6.5).
+    #[test]
+    fn a_parse_error_does_not_quote_a_url_with_credentials() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ahma")).unwrap();
+        fs::write(
+            profiles_path(dir.path()),
+            "[profiles.a]\nprovider_url = \"https://user:CANARYvalue0123456789@example.com\n",
+        )
+        .unwrap();
+        let err = load_profiles(dir.path()).expect_err("the file does not parse");
+        let text = format!("{err:#}");
+        assert!(
+            !text.contains("CANARYvalue0123456789"),
+            "the error quotes the URL"
+        );
+        assert!(text.contains("line 2"), "{text}");
+    }
 
     fn sample_profile(name: &str) -> AgentProfile {
         AgentProfile {
