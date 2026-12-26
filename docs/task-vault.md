@@ -60,7 +60,7 @@ the argument map, cut to 1,024 characters, so a long one is not complete JSON. A
 matches a secret rule is written as `[REDACTED]`. The line does not hold a command or an
 argument as it was given. The rules are patterns: a secret in a shape no rule knows is
 written as given, and `audit.jsonl` is inside the sandbox scope, so a command the vault runs
-can read it.
+can read it. Other users of the machine cannot: on macOS and Linux its mode is `0600`.
 
 The same schema (`ahma_vault::audit::AuditEvent`) is the wire format of the
 [execution audit log](execution-audit-log.md), which records every tool call under the

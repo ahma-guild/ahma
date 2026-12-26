@@ -137,6 +137,12 @@ holds for a parse error in `~/.ahma/config.toml`, where the line is often an
 | macOS / Linux | `~/.ahma/settings.toml` |
 | Windows | `%USERPROFILE%\.ahma\settings.toml` |
 
+On macOS and Linux only you can read the file (mode `0600`), because it can hold
+a secret such as `auth.require_token`. ahma sets that when it writes the file and,
+for a file that others can read, each time it starts. A mode you made narrower
+(`0400`) is kept. A repository's `.ahma/settings.toml` is committed, so it has
+ordinary permissions. (SPEC R-LOG.13.)
+
 Override the path for a single invocation:
 ```bash
 ahma --settings-path /path/to/my.toml serve stdio

@@ -245,6 +245,20 @@ as a bare password passed as a positional argument. Redaction lowers what the lo
 holds. It is not a reason to put a secret on a command line: pass it in the
 environment or a file instead.
 
+## Who can read it
+
+On macOS and Linux only you can: `audit.jsonl`, its older generations and
+everything else ahma writes in the log directory (`ahma.log.<date>`,
+`web_egress.jsonl`, `operations/`) have mode `0600`, and the directory has mode
+`0700`. Files that others could read are changed when ahma next starts or writes
+to them (SPEC R-LOG.13). Commands ahma runs are run as you, so they can still
+read the log.
+
+A directory you name with `--log-dir` or `[logging] dir`, and that exists, keeps
+the permissions you gave it. The files ahma writes there are still `0600`, so
+another user you share it with can list them and not read them. If someone else
+has to read the audit log, give them a copy.
+
 ## Retention
 
 The audit log is **not** swept by log retention. `cleanup_old_logs` prunes

@@ -30,6 +30,8 @@ easy one.* User guide: [docs/task-vault.md](../docs/task-vault.md).
   the whole argument map of any other tool. A `run_terminal_command` summary is still a JSON
   object afterwards. `audit.jsonl` is inside the sandbox scope, so a command the vault runs
   can read it. `audit::AuditWriter::tool_call` writes the summary it is given, unchanged.
+- On Unix `audit.jsonl` is readable only by the user (`0600`, root SPEC R-LOG.13). The vault's
+  directories get ordinary permissions, and ones that exist keep theirs.
 
 ## 3. Non-Functional Requirements
 

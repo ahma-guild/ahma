@@ -340,7 +340,8 @@ tree. The view must be correct **at startup**, not only for events that happen a
     `InstanceInfo.sampling`, a field addition per R24.5) is offered as a provider.
   - **R24.12.3 — A window's conversation is its own.** Switching windows switches transcript,
     and is refused while a reply is streaming. Transcripts are saved after each turn under
-    `~/.ahma/transcripts/` — never in the project — and restored with `/resume`.
+    `~/.ahma/transcripts/` — never in the project — readable only by the user (root
+    R-LOG.13), and restored with `/resume`.
   - **R24.12.4 — Input behaves like a terminal.** ↑/↓ recall earlier input; a paste goes where
     the user is typing and is visible; replies render Markdown; a clipped tool call opens in
     full on click (R24.8.4); `x3` is a message and `/x3` the command.
@@ -640,7 +641,8 @@ takes is a seam, and these rules keep it.
   the workspace's `.ahma/`: the session file (`session.toml`: the model in use, the recent
   models, whether MCP is on, the active profile), agent profiles (`agent-profiles.toml`:
   `/agent list|save|load|delete` and `--profile`), the project's prompts (`prompts.toml`), an
-  active profile's turn log (`conversations/`) and `/export markdown` (`exports/`). Never the
+  active profile's turn log (`conversations/`) and `/export markdown` (`exports/`). Those last
+  two hold conversations: only the user may read them, and git ignores them (root R-LOG.13). Never the
   process's current directory. The two differ whenever a surface is opened for a folder it was not
   started in: `ahma tui <path>`, `ahma web <path>`, `ahma desktop <path>`, and every surface
   an agent opens (root R-PROC.7), which starts in the hub's runtime directory (root

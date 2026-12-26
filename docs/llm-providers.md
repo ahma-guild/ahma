@@ -58,7 +58,9 @@ itself when the setting is exactly one (`key: ${OPENAI_API_KEY}`). A setting tha
 than a bare reference, such as `${OPENAI_API_KEY:-sk-…}`, is shown as `<set>`, because the part
 after `:-` is a key. A URL that carries credentials (`https://user:pass@host/…`, or a query
 such as `?api-key=…`) is listed without them, and says so. Keep the key in an environment
-variable and reference it; do not put it in the URL.
+variable and reference it; do not put it in the URL. On macOS and Linux only you can read
+`~/.ahma/config.toml` (mode `0600`): ahma sets that when it writes the file and each time it
+starts (SPEC R-LOG.13).
 
 `/connect` never asks for a key. For Anthropic and OpenAI it reads `ANTHROPIC_API_KEY` or
 `OPENAI_API_KEY` from the environment of the surface it runs in, fetches the provider's model

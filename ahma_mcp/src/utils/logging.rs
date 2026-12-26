@@ -68,6 +68,8 @@ pub const BRIDGE_CAPTURE_HEADER: &str =
 /// Delete managed log files older than this many seconds (24 hours).
 pub const LOG_RETENTION_SECS: u64 = 24 * 60 * 60;
 
+const SECS_PER_DAY: u64 = 24 * 60 * 60;
+
 /// Set the process role label included on every log line. Call once before [`init_logging`].
 pub fn set_log_role(role: &'static str) {
     let _ = LOG_ROLE.set(role);
@@ -218,6 +220,34 @@ pub fn project_log_dir() -> PathBuf {
     }
 
     PathBuf::from(".").join(".ahma").join("logs")
+}
+
+/// Whether the user named the log directory (`--log-dir`, `[logging] dir`)
+/// rather than ahma choosing it.
+fn log_dir_is_the_users() -> bool {
+    LOG_DIR_OVERRIDE.get().is_some()
+        || LOG_DIR_FROM_SETTINGS.get().is_some()
+        || (cfg!(test) && std::env::var("AHMA_TEST_LOG_DIR").is_ok_and(|v| !v.is_empty()))
+}
+
+/// Make the log directory `dir` ready to write in (SPEC R-LOG.13). One ahma
+/// creates is readable only by the user. One that exists is narrowed to that
+/// when it is ahma's own (`.ahma/logs`, `~/.ahma/logs/<project>`), and left as
+/// it is when the user named it: they may share it on purpose.
+pub(crate) fn prepare_log_dir(dir: &Path) -> std::io::Result<()> {
+    if !log_dir_is_the_users() && dir == project_log_dir() {
+        ahma_common::fs_private::create_dir(dir)
+    } else {
+        ahma_common::fs_private::create_dir_if_missing(dir)
+    }
+}
+
+/// [`prepare_log_dir`] from async code, on the blocking pool.
+pub(crate) async fn prepare_log_dir_async(dir: &Path) -> std::io::Result<()> {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || prepare_log_dir(&dir))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 /// Whether `cwd` is ahma's own runtime directory (`~/.ahma`, or
@@ -484,14 +514,15 @@ pub fn bridge_capture_paths() -> (PathBuf, PathBuf) {
 pub fn prepare_bridge_capture_files() -> Result<(PathBuf, PathBuf)> {
     disclose_log_location_once();
     let log_dir = project_log_dir();
-    std::fs::create_dir_all(&log_dir)
+    prepare_log_dir(&log_dir)
         .with_context(|| format!("Failed to create log directory {}", log_dir.display()))?;
     cleanup_old_logs(&log_dir);
+    narrow_log_files(&log_dir);
 
     let (stdout_path, stderr_path) = bridge_capture_paths();
     for path in [&stdout_path, &stderr_path] {
         if !path.exists() {
-            std::fs::write(path, BRIDGE_CAPTURE_HEADER).with_context(|| {
+            ahma_common::fs_private::write(path, BRIDGE_CAPTURE_HEADER).with_context(|| {
                 format!("Failed to create bridge capture file {}", path.display())
             })?;
         }
@@ -610,7 +641,74 @@ fn do_setup_logging(
     log_traceparent();
 }
 
-fn try_create_file_appender() -> Option<tracing_appender::rolling::RollingFileAppender> {
+/// The rolling log `ahma.log.<YYYY-MM-DD>` (UTC), one file a day.
+///
+/// `tracing_appender::rolling` cannot be told what permissions to create a file
+/// with, and it opens each new day's file itself, so the file made at midnight
+/// would be readable by other users (SPEC R-LOG.13).
+struct DailyLog {
+    dir: PathBuf,
+    /// Days since the Unix epoch.
+    day: u64,
+    file: std::fs::File,
+}
+
+impl DailyLog {
+    fn open(dir: &Path) -> std::io::Result<Self> {
+        Self::open_on(dir, Self::today())
+    }
+
+    fn open_on(dir: &Path, day: u64) -> std::io::Result<Self> {
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            day,
+            file: ahma_common::fs_private::open_append(&Self::path_on(dir, day))?,
+        })
+    }
+
+    fn today() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() / SECS_PER_DAY)
+    }
+
+    fn path_on(dir: &Path, day: u64) -> PathBuf {
+        let date = i64::try_from(day * SECS_PER_DAY)
+            .ok()
+            .and_then(|secs| jiff::Timestamp::from_second(secs).ok())
+            .unwrap_or_default()
+            .strftime("%Y-%m-%d")
+            .to_string();
+        dir.join(format!("{MCP_LOG_BASENAME}.{date}"))
+    }
+
+    /// Continue in the file of `day`. If that cannot be opened, the log goes on
+    /// in the file it has until the next day.
+    fn roll_to(&mut self, day: u64) {
+        if day == self.day {
+            return;
+        }
+        self.day = day;
+        let path = Self::path_on(&self.dir, day);
+        match ahma_common::fs_private::open_append(&path) {
+            Ok(file) => self.file = file,
+            Err(e) => eprintln!("ahma: could not open the log {}: {e}", path.display()),
+        }
+    }
+}
+
+impl std::io::Write for DailyLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.roll_to(Self::today());
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn try_create_file_appender() -> Option<DailyLog> {
     let log_dir = project_log_dir();
 
     if !test_write_permission(&log_dir) {
@@ -618,11 +716,9 @@ fn try_create_file_appender() -> Option<tracing_appender::rolling::RollingFileAp
     }
 
     cleanup_old_logs(&log_dir);
+    narrow_log_files(&log_dir);
 
-    let appender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tracing_appender::rolling::daily(&log_dir, MCP_LOG_BASENAME)
-    }))
-    .ok()?;
+    let appender = DailyLog::open(&log_dir).ok()?;
 
     #[cfg(unix)]
     try_update_current_log_symlink(&log_dir);
@@ -680,6 +776,26 @@ pub(crate) fn cleanup_old_logs(log_dir: &Path) {
     }
 }
 
+/// Narrow ahma's own files in `log_dir` to the user (SPEC R-LOG.13): those an
+/// earlier version left readable by others and nothing opens again, such as
+/// yesterday's log and the older generations of the audit log. Every other file
+/// there is somebody else's.
+fn narrow_log_files(log_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_managed_log_file(&name)
+            || name.starts_with(crate::adapter::audit::AUDIT_LOG_FILE_NAME)
+            || name == crate::egress::web_audit::WEB_EGRESS_LOG_FILE_NAME
+        {
+            ahma_common::fs_private::narrow_file(&entry.path());
+        }
+    }
+}
+
 /// Read up to `max_bytes` from the tail of a file (for post-mortem bridge diagnostics).
 pub fn read_log_tail(path: &Path, max_bytes: usize) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -708,7 +824,7 @@ fn log_traceparent() {
 }
 
 fn test_write_permission(dir: &Path) -> bool {
-    if std::fs::create_dir_all(dir).is_err() {
+    if prepare_log_dir(dir).is_err() {
         return false;
     }
 
@@ -1143,6 +1259,139 @@ mod tests {
                 "current-log symlink should exist on unix"
             );
         }
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn log_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The file is named for the UTC day, as earlier versions named it, and a
+    /// line written after midnight goes to the next day's file.
+    #[test]
+    fn the_log_continues_in_a_new_file_each_day() {
+        use std::io::Write as _;
+        let temp = tempdir().unwrap();
+        // 20,453 days after 1970-01-01 is 2025-12-31.
+        let mut log = DailyLog::open_on(temp.path(), 20_453).unwrap();
+        log.file.write_all(b"old year\n").unwrap();
+        log.roll_to(20_454);
+        log.file.write_all(b"new year\n").unwrap();
+
+        assert_eq!(
+            log_names(temp.path()),
+            ["ahma.log.2025-12-31", "ahma.log.2026-01-01"]
+        );
+        let text = fs::read_to_string(temp.path().join("ahma.log.2026-01-01")).unwrap();
+        assert_eq!(text, "new year\n");
+
+        // The writer itself asks what day it is.
+        log.write_all(b"today\n").unwrap();
+        assert_eq!(log.day, DailyLog::today());
+    }
+
+    /// SPEC R-LOG.13, for the file made at startup and the one made at
+    /// midnight.
+    #[cfg(unix)]
+    #[test]
+    fn each_days_log_is_readable_only_by_the_user() {
+        let temp = tempdir().unwrap();
+        let mut log = DailyLog::open_on(temp.path(), 20_453).unwrap();
+        log.roll_to(20_454);
+        for name in log_names(temp.path()) {
+            assert_eq!(mode(&temp.path().join(&name)), 0o600, "{name}");
+        }
+    }
+
+    /// SPEC R-LOG.13: ahma's own log directory, and what an earlier version left
+    /// in it, are narrowed when the log is opened. A workspace's `.ahma/` holds
+    /// committed files and keeps its permissions, as does a file that is not
+    /// ahma's.
+    #[cfg(unix)]
+    #[test]
+    fn ahmas_own_log_directory_and_files_are_narrowed_at_startup() {
+        let _g = ENV_MUTEX.lock();
+        let temp = tempdir().unwrap();
+        let workspace = dunce::canonicalize(temp.path()).unwrap();
+        let ahma = workspace.join(".ahma");
+        let logs = ahma.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let ours = [
+            "ahma.log.2025-12-31",
+            "audit.jsonl",
+            "audit.jsonl.1",
+            "web_egress.jsonl",
+        ];
+        for name in ours.iter().chain(&["theirs.log"]) {
+            fs::write(logs.join(name), "x").unwrap();
+            set_mode(&logs.join(name), 0o644);
+        }
+        set_mode(&ahma, 0o755);
+        set_mode(&logs, 0o755);
+
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&workspace).unwrap();
+        let appender = try_create_file_appender();
+        let _ = std::env::set_current_dir(prev);
+
+        assert!(appender.is_some());
+        assert_eq!(mode(&logs), 0o700);
+        for name in ours {
+            assert_eq!(mode(&logs.join(name)), 0o600, "{name}");
+        }
+        assert_eq!(mode(&logs.join("theirs.log")), 0o644);
+        assert_eq!(mode(&ahma), 0o755);
+    }
+
+    /// SPEC R-LOG.13: a directory the user named and made keeps its
+    /// permissions; the files ahma makes in it are the user's alone. One ahma
+    /// has to create is private.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_directory_the_user_named_keeps_its_permissions() {
+        let temp = tempdir().unwrap();
+        let named = temp.path().join("shared-logs");
+        fs::create_dir(&named).unwrap();
+        set_mode(&named, 0o755);
+        set_log_dir_from_settings(named.clone());
+
+        assert!(try_create_file_appender().is_some());
+        assert_eq!(mode(&named), 0o755);
+        let today = DailyLog::path_on(&named, DailyLog::today());
+        assert_eq!(mode(&today), 0o600);
+
+        fs::remove_dir_all(&named).unwrap();
+        assert!(try_create_file_appender().is_some());
+        assert_eq!(mode(&named), 0o700);
+    }
+
+    /// SPEC R-LOG.13, for the bridge's captured output.
+    #[cfg(unix)]
+    #[test]
+    fn bridge_capture_files_are_readable_only_by_the_user() {
+        let temp = tempdir().unwrap();
+        set_log_dir_from_settings(temp.path().join("logs"));
+        let (out, err) = prepare_bridge_capture_files().unwrap();
+        assert_eq!((mode(&out), mode(&err)), (0o600, 0o600));
+        set_mode(&out, 0o644);
+        prepare_bridge_capture_files().unwrap();
+        assert_eq!(mode(&out), 0o600);
     }
 
     #[test]

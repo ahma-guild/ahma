@@ -57,13 +57,12 @@
 //! output is redacted with before it is spilled.  One redaction standard, not two.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::fs::OpenOptions;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::AsyncWriteExt as _;
 
 /// File name of the execution audit log inside the project log directory.
@@ -410,6 +409,8 @@ pub fn command_line(program: &str, argv: &[String]) -> String {
 #[derive(Debug, Clone)]
 pub struct AuditLog {
     path: PathBuf,
+    /// Set by the first event, which makes the directory ready for all of them.
+    dir_prepared: Arc<AtomicBool>,
 }
 
 impl AuditLog {
@@ -418,6 +419,7 @@ impl AuditLog {
     pub fn at(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
+            dir_prepared: Arc::default(),
         }
     }
 
@@ -439,14 +441,19 @@ impl AuditLog {
         let mut line = serde_json::to_string(&event)?;
         line.push('\n');
 
-        // Try the open first and only pay for `create_dir_all` when it fails.
-        // The directory is missing at most once per process, and this sits on the
-        // hot path of every command — creating it eagerly would spend two
-        // syscalls on every event to save one on the first.
+        // The directory is made ready (created, or narrowed to the user: SPEC
+        // R-LOG.13) by the first event only: this sits on the hot path of every
+        // command. After that the open is tried first, and the directory looked
+        // at again only when it fails. An error here is the open's to report.
+        if let Some(parent) = self.path.parent()
+            && !self.dir_prepared.swap(true, Ordering::Relaxed)
+        {
+            let _ = crate::utils::logging::prepare_log_dir_async(parent).await;
+        }
         // Only ask the filesystem how big the log is once per
         // `ROTATION_CHECK_INTERVAL_BYTES` written, not once per event. A
         // `metadata()` call on every command would be exactly the per-event
-        // syscall the `create_dir_all` comment below refuses to pay, for a
+        // syscall the comment above refuses to pay, for a
         // condition that can only become true after megabytes of writing.
         if BYTES_SINCE_ROTATION_CHECK.fetch_add(line.len() as u64, Ordering::Relaxed)
             + line.len() as u64
@@ -455,14 +462,14 @@ impl AuditLog {
             BYTES_SINCE_ROTATION_CHECK.store(0, Ordering::Relaxed);
             Self::rotate_if_needed(&self.path).await;
         }
-        let mut file = match Self::open_for_append(&self.path).await {
+        let mut file = match ahma_common::fs_private::open_append_async(&self.path).await {
             Ok(file) => file,
             Err(first_err) => {
                 let Some(parent) = self.path.parent() else {
                     return Err(first_err.into());
                 };
-                tokio::fs::create_dir_all(parent).await?;
-                Self::open_for_append(&self.path).await?
+                crate::utils::logging::prepare_log_dir_async(parent).await?;
+                ahma_common::fs_private::open_append_async(&self.path).await?
             }
         };
         // One `write_all` for the whole line, including the terminator: this is
@@ -471,14 +478,6 @@ impl AuditLog {
         file.write_all(line.as_bytes()).await?;
         file.flush().await?;
         Ok(())
-    }
-
-    async fn open_for_append(path: &Path) -> std::io::Result<tokio::fs::File> {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await
     }
 
     /// Rotate the audit log to `audit.jsonl.1` once it exceeds
@@ -544,13 +543,9 @@ impl AuditLog {
             .and_then(|mut line| {
                 line.push('\n');
                 if let Some(parent) = self.path.parent() {
-                    std::fs::create_dir_all(parent)?;
+                    crate::utils::logging::prepare_log_dir(parent)?;
                 }
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)?
-                    .write_all(line.as_bytes())
+                ahma_common::fs_private::open_append(&self.path)?.write_all(line.as_bytes())
             });
         if let Err(e) = written {
             tracing::warn!(
@@ -1128,6 +1123,38 @@ mod tests {
         );
         // …and record does not: it returns normally, so the operation continues.
         log.record(sample_event()).await;
+    }
+
+    /// SPEC R-LOG.13, through both writers: the log is created readable only
+    /// by the user, one an earlier version left readable by others is narrowed
+    /// by the next event, and a directory the user named keeps its permissions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_log_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set_mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0o755);
+        for name in ["async.jsonl", "blocking.jsonl"] {
+            let log = AuditLog::at(tmp.path().join(name));
+            for _ in 0..2 {
+                if name == "async.jsonl" {
+                    log.emit(sample_event()).await.unwrap();
+                } else {
+                    log.record_blocking(sample_event());
+                }
+                assert_eq!(mode(log.path()), 0o600, "{name}");
+                set_mode(log.path(), 0o644);
+            }
+        }
+        assert_eq!(mode(tmp.path()), 0o755);
+
+        let missing = tmp.path().join("logs").join("audit.jsonl");
+        AuditLog::at(&missing).emit(sample_event()).await.unwrap();
+        assert_eq!(mode(missing.parent().unwrap()), 0o700);
     }
 
     fn sample_event() -> AuditEventKind {

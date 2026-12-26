@@ -12,7 +12,8 @@
 //! Lines are written as produced (stderr lines prefixed with `[stderr] `),
 //! after secret redaction but BEFORE token-minimisation, so the file is the
 //! faithful record.  Spilling degrades gracefully: any I/O error disables the
-//! writer for that operation without affecting execution.  Files older than
+//! writer for that operation without affecting execution.  Only the user may
+//! read the directory and its files (SPEC R-LOG.13).  Files older than
 //! the standard log retention window are cleaned up once per process.
 
 use std::path::PathBuf;
@@ -51,12 +52,24 @@ impl SpillWriter {
     /// disabled — execution must never fail because of spill I/O.
     pub async fn create(op_id: &str) -> Self {
         let dir = spill_dir();
-        if tokio::fs::create_dir_all(&dir).await.is_err() {
+        if let Some(log_dir) = dir.parent()
+            && crate::utils::logging::prepare_log_dir_async(log_dir)
+                .await
+                .is_err()
+        {
+            return Self { inner: None };
+        }
+        // Not the log directory, which the user may have named: this one is
+        // always ahma's own.
+        if ahma_common::fs_private::create_dir_async(&dir)
+            .await
+            .is_err()
+        {
             return Self { inner: None };
         }
         cleanup_old_spills_once(dir.clone());
 
-        match tokio::fs::File::create(operation_spill_path(op_id)).await {
+        match ahma_common::fs_private::create_async(&operation_spill_path(op_id)).await {
             Ok(f) => Self {
                 inner: Some(tokio::io::BufWriter::new(f)),
             },
@@ -137,6 +150,33 @@ mod tests {
         assert!(name.ends_with("etc_passwd.log"), "got: {name}");
         // The only dot is the .log extension — no path traversal possible.
         assert_eq!(name.matches('.').count(), 1);
+    }
+
+    /// SPEC R-LOG.13: a command's whole output is readable only by the user,
+    /// in a log directory they named and shared, which keeps its permissions.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set_mode = |p: &std::path::Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0o755);
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_LOG_DIR", tmp.path()) };
+        let file = operation_spill_path("op_1");
+        let dir = file.parent().unwrap();
+
+        for _ in 0..2 {
+            assert!(SpillWriter::create("op_1").await.inner.is_some());
+            assert_eq!((mode(dir), mode(&file)), (0o700, 0o600));
+            assert_eq!(mode(tmp.path()), 0o755);
+            set_mode(dir, 0o755);
+            set_mode(&file, 0o644);
+        }
+        unsafe { std::env::remove_var("AHMA_TEST_LOG_DIR") };
     }
 
     #[tokio::test]

@@ -576,7 +576,7 @@ Every grant and revoke is appended to `~/.ahma/permissions-audit.jsonl`, with th
 surface that answered. Filesystem grants are written through
 one function — the CLI, the TUI modal and an elicitation answer all share it — and that
 function applies the denylist above and writes the audit record, so no surface can skip
-either.
+either. On macOS and Linux only you can read the file (mode `0600`, SPEC R-LOG.13).
 
 A record's `surface` is one of these names (SPEC R-GUI.7):
 

@@ -6,7 +6,8 @@
 //! `~/.ahma/transcripts/`, keyed by the window's durable identity (client and
 //! workspace, see `AppState::window_llm_key`), and `/resume` loads it back.
 //! Not in the project: a conversation can hold secrets, and anything in the
-//! repository can be committed by accident.
+//! repository can be committed by accident. Only the user may read the
+//! directory and what is in it (root SPEC R-LOG.13).
 
 use std::path::{Path, PathBuf};
 
@@ -128,9 +129,9 @@ pub fn dir_for(home: &Path) -> PathBuf {
 
 pub fn save(path: &Path, entries: &[SavedEntry]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        ahma_common::fs_private::create_dir(parent)?;
     }
-    ahma_common::fs_atomic::write(path, serde_json::to_vec_pretty(entries)?)?;
+    ahma_common::fs_private::write(path, serde_json::to_vec_pretty(entries)?)?;
     Ok(())
 }
 
@@ -174,6 +175,32 @@ mod tests {
         let roles: Vec<&str> = saved.iter().map(|e| e.role.as_str()).collect();
         assert_eq!(roles, vec!["user", "tool", "assistant"]);
         assert_eq!(saved[0].payload.as_deref(), Some("full skill text"));
+    }
+
+    /// Root SPEC R-LOG.13, through the writer every turn uses: new, and left
+    /// readable by others by an earlier version.
+    #[cfg(unix)]
+    #[test]
+    fn a_transcript_is_readable_only_by_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let set_mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let home = tempfile::tempdir().unwrap();
+        let ahma = home.path().join(".ahma");
+        std::fs::create_dir(&ahma).unwrap();
+        set_mode(&ahma, 0o755);
+        let dir = dir_for(home.path());
+        let path = path_for(&dir, "claude-code@/w/ahma");
+
+        save(&path, &[]).unwrap();
+        assert_eq!((mode(&dir), mode(&path)), (0o700, 0o600));
+        set_mode(&dir, 0o755);
+        set_mode(&path, 0o644);
+        save(&path, &[]).unwrap();
+        assert_eq!((mode(&dir), mode(&path)), (0o700, 0o600));
+        assert_eq!(mode(&ahma), 0o755, "not a directory of transcripts only");
     }
 
     #[test]

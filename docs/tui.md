@@ -261,13 +261,16 @@ onto it and exits when you are done. See [setup.md](setup.md).
   transcript, so a question for one client's model is never sent to another.
   After each turn the conversation is saved under `~/.ahma/transcripts/` (not in
   the project, so it cannot be committed by accident); `/resume` brings it back
-  in a later session.
+  in a later session. On macOS and Linux only you can read that directory
+  (`0700`) and its files (`0600`).
 - **What ahma keeps for a folder is in that folder's `.ahma/`**: the model you
   chose (`session.toml`), agent profiles (`agent-profiles.toml`), the project's
   prompts (`prompts.toml`) and exports (`exports/`). `ahma tui <path>` uses
   `<path>`'s, wherever you run it from. The MCP servers you added
   (`mcp-clients.toml`) are the exception: they are read from the directory you
-  ran `ahma` in.
+  ran `ahma` in. An export holds the whole conversation, so `exports/` has a
+  `.gitignore` that keeps it out of git, and on macOS and Linux only you can
+  read it. To share one, copy it somewhere else.
 - **Replies are rendered Markdown**: headings, lists, emphasis, and code blocks
   that read as code.
 - **A paste lands where you can see it**: in the log filter when that is open,
