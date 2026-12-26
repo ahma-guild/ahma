@@ -90,7 +90,7 @@ What follows is how this crate meets them.
 
 ### Routes
 
-- `GET /`, `/app.css`, `/favicon.svg`, `/dist/**/*.js`: the embedded first-party files
+- `GET /`, `/app.css`, `/favicon.png`, `/dist/**/*.js`: the embedded first-party files
   (`assets.rs`). Nothing is read from disk at run time.
 - `POST /api/pair`: the only route that needs no token; it takes the typed code and returns a
   tab's token (`auth.rs`).

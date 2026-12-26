@@ -9,7 +9,7 @@
 //! security_headers          every response
 //!   guard                   peer, Host, Origin, Sec-Fetch-Site, method
 //!     body limit            64 KiB
-//!       GET  /, /app.css, /favicon.svg, /dist/*      the page; no data
+//!       GET  /, /app.css, /favicon.png, /dist/*      the page; no data
 //!       POST /api/pair                               a typed code for a token
 //!       require_session
 //!         GET  /api/events                           the view, as it changes
@@ -770,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn the_page_is_served_without_a_token_and_nothing_else_is() {
         let h = harness();
-        for path in ["/", "/app.css", "/favicon.svg", "/dist/main.js"] {
+        for path in ["/", "/app.css", "/favicon.png", "/dist/main.js"] {
             let r = send(&h.ctx, request(Method::GET, path, HOST), "").await;
             assert_eq!(r.status(), StatusCode::OK, "{path}");
         }
