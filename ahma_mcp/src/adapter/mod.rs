@@ -1640,12 +1640,13 @@ pub(crate) fn queued_message(
     }
 }
 
-/// A command line short enough to name in one notice line.
+/// A command line short enough to name in one notice line, with its secrets
+/// removed: the notice is logged (SPEC R2.7.13).
 fn short_command(cmd: &str) -> String {
-    let cmd = cmd.trim();
+    let cmd = workspace_queue::shown_command(cmd.trim());
     match cmd.char_indices().nth(80) {
         Some((at, _)) => format!("{}…", &cmd[..at]),
-        None => cmd.to_string(),
+        None => cmd,
     }
 }
 
@@ -4102,6 +4103,22 @@ mod tests {
             .await
             .expect("the next writer gets the workspace while the question is open")
             .unwrap();
+    }
+
+    /// SPEC R2.7.13: the notice that a command is queued names two commands,
+    /// the one that waits and the one ahead of it, and is logged. Neither is
+    /// named by a secret on its command line.
+    #[test]
+    fn a_queued_notice_names_neither_command_by_a_secret() {
+        const SECRET: &str = "CANARYsecret0123456789";
+        let holder = workspace_queue::HolderInfo::new("op_9", format!("API_TOKEN={SECRET} make"));
+        let waiting = format!("DEPLOY_TOKEN={SECRET} ./deploy");
+        let text = queued_message(Some(&waiting), None, std::slice::from_ref(&holder));
+        assert!(!text.contains(SECRET), "the notice holds a secret");
+        assert!(
+            text.contains("op_9") && text.contains("make") && text.contains("./deploy"),
+            "{text}"
+        );
     }
 
     #[test]

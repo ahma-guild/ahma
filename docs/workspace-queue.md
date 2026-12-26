@@ -31,6 +31,10 @@ status()                                     → ── Finished since your last
 - **Writers run one at a time, in arrival order.** A command that may write the workspace
   waits for every earlier one. If its call returns before it starts, the result says
   `NOT started — queued behind …` and names who it waits for; it runs by itself.
+  The command it names is shown with secrets removed (the same redaction command output
+  goes through) and cut to its first 160 characters, because that text goes to another
+  session and its model. A secret the redaction does not recognise, such as a bare password
+  given as an argument, is still shown: pass secrets in the environment, not on the line.
 - **Readers never wait.** `git status/diff/log/show/ls-remote`, the listing forms of `git branch/tag/remote/config/stash/worktree` (also after `git -C <dir>`), `rg`, `grep`, `ls`, `cat`, `pgrep`, `ahma ps`, `sed -n`, `gh pr view`, `curl`, `gh release view`, `sleep`, the diagnostics you run to see why a job is slow (`uptime`, `sysctl -n`, `vm_stat`, `top -l 1`, `lsof`) and similar — and **pipelines, lists and loops of them** (`grep … | head`, `cd src && ls`, `2>&1`, `>/dev/null`, `FOO=1 gh pr checks 87`, `S=/path; grep … $S`, `for f in a b; do grep -c x $f; done`, `until gh pr checks 87; do sleep 60; done`) —
   plain reads skip the queue — under a sandbox that grants the workspace **no write access**,
   so a misclassified command fails instead of writing. A braced variable (`sed -n ${n}p`)
