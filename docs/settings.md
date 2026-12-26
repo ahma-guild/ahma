@@ -24,6 +24,11 @@ the same invocation overrides the key (e.g. `ahma --timeout 30 settings show --o
 to the default value — and `default` otherwise. Both `--settings-path` and
 `--no-settings` are honored.
 
+`/settings` in [`ahma tui`](tui.md) and in [`ahma desktop`](desktop.md) shows the common
+settings with their values and switches the on/off ones. The window switches preferences only,
+and saves each as you press it; for every other row it names the command to run. A browser
+tab (`ahma web`) does not run `/settings`.
+
 ### Asking what a setting means
 
 `ahma settings explain <table>.<key>` prints the key's description (the same
@@ -84,9 +89,9 @@ To undo: ahma settings set tools.long_running '[{ command = "make serve" }]'
   `ahma egress allow|deny`, `ahma permissions revoke`). Those check a path against
   the hard denylist, or a host against the host patterns, and write the audit
   record; `settings set` does neither.
-- **Every change is recorded.** `settings set|unset` and the TUI settings panel
+- **Every change is recorded.** `settings set|unset` and `/settings` in the TUI or in ahma's own window
   append one line per key to `~/.ahma/permissions-audit.jsonl` (`kind: setting`,
-  the key, `user: false -> true`, and `cli` or `tui`). A secret's values are
+  the key, `user: false -> true`, and `cli`, `tui` or `desktop`). A secret's values are
   redacted. (SPEC R-CFG10.5-7.)
 
 ### What a server logs about its settings at startup

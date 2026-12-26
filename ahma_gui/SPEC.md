@@ -52,6 +52,12 @@ Criteria in the root SPEC are cited by id, not restated.
   (`ahma_tui::controller::picker_note`), not the page's or this crate's: where a cloud
   provider's key is read from, then what choosing a model writes, said only when it writes.
   Nothing is read from disk to project it.
+- **A dialog's row can act (R-GUI.18)**: `/settings` in ahma's own window. The rows, their
+  words, their buttons and what is hidden come from `ahma_tui::settings_editor`
+  (`panel_sections`), through `controller::open_settings`; `project::settings_section`
+  cleans and forwards them. The page sends `act_in_dialog` with the row's value.
+  A button that is pressed is drawn again: the page keeps the scroll position and gives the
+  keyboard to the same row's new button (`web/src/dialog.ts`).
 - **The workspace's files (R-GUI.15)**: the Files panel (`web/src/view/files.ts`) is not a
   region: the server publishes nothing for it. Its state is the page's (`web/src/files.ts`):
   the folders walked into, the folder's listing, the open document, and the number of the
@@ -105,7 +111,7 @@ Criteria in the root SPEC are cited by id, not restated.
 - **The window's own policy (R-DESK.4)**: `policy::capabilities_for(surface)` gives ahma's own
   window the host shell and the commands that save (`DESKTOP_COMMANDS`), and a browser session
   what it had. `surface_for(pairing)` makes a session the window's only on a linked server.
-  `/connect` runs there and is refused in a browser session; `/setup llm` is refused in both,
+  `/connect` and `/settings` run there and are refused in a browser session; `/setup llm` is refused in both,
   with `/setup`. Saved answers are not the window's yet: the step that shows what one writes
   is built (R-GUI.16) and has not been checked by hand in the window.
 - **First-party page, committed build (R-GUI.10)**.

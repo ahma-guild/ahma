@@ -514,6 +514,7 @@ pub fn to_intent(wire: WireIntent) -> Intent {
         WireIntent::ToggleProjectFilter {} => Intent::ToggleProjectFilter,
         WireIntent::CloseDialog { id } => Intent::CloseDialog { id },
         WireIntent::ChooseInDialog { id, value } => Intent::ChooseInDialog { id, value },
+        WireIntent::ActInDialog { id, action } => Intent::ActInDialog { id, action },
     }
 }
 
@@ -1804,6 +1805,157 @@ mod tests {
             }),
             "refused where it was parsed"
         );
+    }
+
+    /// A home of a test's own, in place of the person's.
+    fn test_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        home
+    }
+
+    fn session_on(surface: ahma_common::hub::Surface, home: &tempfile::TempDir) -> Session {
+        let mut state = AppState::new("http://127.0.0.1:9", "HTTP", true);
+        state.surface = surface;
+        state.caps = crate::policy::capabilities_for(surface);
+        state.workspace = home.path().display().to_string();
+        Session::detached(state)
+    }
+
+    fn settings_command() -> WireIntent {
+        WireIntent::Submit {
+            text: "/settings".into(),
+        }
+    }
+
+    fn act(action: &str) -> WireIntent {
+        WireIntent::ActInDialog {
+            id: "settings".into(),
+            action: action.into(),
+        }
+    }
+
+    /// Which setting each audit record is about, and who changed it.
+    fn audited() -> Vec<(String, Option<String>)> {
+        let log = ahma_common::permissions::audit_path().expect("a home");
+        ahma_common::permissions::read_audit_entries(&log)
+            .into_iter()
+            .map(|e| (e.subject, e.surface))
+            .collect()
+    }
+
+    /// `/settings` opens as a dialog in ahma's own window (SPEC R-DESK.4). A
+    /// browser session is refused it twice (R-GUI.9): where the text is
+    /// parsed, and, with the panel forced open, when it names a change.
+    #[tokio::test]
+    async fn settings_opens_in_the_window_and_is_refused_in_a_browser() {
+        use ahma_common::hub::Surface;
+        let home = test_home();
+        let mut session = session_on(Surface::Desktop, &home);
+        run(&mut session, |d, mut published| async move {
+            d.open(TAB_A).await;
+            assert_eq!(d.intent(TAB_A, settings_command()).await, Ok(()));
+            dialog_region(&mut published, |json| json.contains(r#""id":"settings""#)).await;
+            let close = WireIntent::CloseDialog {
+                id: "settings".into(),
+            };
+            assert_eq!(d.intent(TAB_A, close).await, Ok(()));
+            dialog_region(&mut published, |json| json == r#"{"open":null}"#).await;
+            assert_eq!(
+                d.intent(TAB_A, act("set:tools.skip_probes=on")).await,
+                Err(IntentError::Stale),
+                "a button of a dialog that was closed"
+            );
+        })
+        .await;
+        assert!(!session.state.settings_editor.open);
+
+        let mut session = session_on(Surface::Web, &home);
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            assert_eq!(
+                d.intent(TAB_A, settings_command()).await,
+                Ok(()),
+                "accepted as text, answered with a notice"
+            );
+        })
+        .await;
+        assert!(!session.state.settings_editor.open, "nothing opened");
+        assert!(
+            session.state.chat.entries().iter().any(|e| {
+                matches!(e, ahma_tui::state::ChatEntry::Assistant { content, .. }
+                    if content.contains("`/settings` is not available here"))
+            }),
+            "refused where it was parsed"
+        );
+
+        session.state.settings_editor.open = true;
+        run(&mut session, |d, _| async move {
+            d.open(TAB_A).await;
+            assert_eq!(
+                d.intent(TAB_A, act("set:tools.skip_probes=on")).await,
+                Err(IntentError::NotAllowed)
+            );
+        })
+        .await;
+        assert_eq!(
+            project::dialog(&session.state).open,
+            None,
+            "nor is it shown"
+        );
+        assert!(!ahma_common::config::AhmaSettings::load().tools.skip_probes);
+        assert!(audited().is_empty());
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// A button pressed in the window writes its one key and is recorded as
+    /// `desktop` (SPEC R-GUI.7, R-GUI.18). A security-tier key is refused
+    /// whatever the page sends, and a save that fails says so in the dialog,
+    /// without the secret the unreadable file holds.
+    #[tokio::test]
+    async fn a_setting_changed_in_the_window_is_audited_as_desktop() {
+        const MADE_UP: &str = "made-up-token-77ae";
+        let home = test_home();
+        let file = home.path().join(".ahma/settings.toml");
+        let mut session = session_on(ahma_common::hub::Surface::Desktop, &home);
+        run(&mut session, |d, mut published| async move {
+            d.open(TAB_A).await;
+            assert_eq!(d.intent(TAB_A, settings_command()).await, Ok(()));
+            assert_eq!(
+                d.intent(TAB_A, act("set:tools.skip_probes=on")).await,
+                Ok(())
+            );
+            dialog_region(&mut published, |json| {
+                json.contains("set:tools.skip_probes=off") && json.contains("Skip probes is now on")
+            })
+            .await;
+            for security in ["set:sandbox.tmp_access=off", "set:permissions.trusted=on"] {
+                assert_eq!(
+                    d.intent(TAB_A, act(security)).await,
+                    Err(IntentError::NotAllowed),
+                    "{security}"
+                );
+            }
+            let saved = ahma_common::config::AhmaSettings::load();
+            assert!(saved.tools.skip_probes);
+            assert!(saved.sandbox.tmp_access, "as it was");
+
+            // A string that does not end: the file no longer parses.
+            std::fs::write(&file, format!("[auth]\nrequire_token = \"{MADE_UP}\n")).unwrap();
+            assert_eq!(
+                d.intent(TAB_A, act("set:tools.skip_probes=off")).await,
+                Ok(())
+            );
+            let shown = dialog_region(&mut published, |json| json.contains("Not saved")).await;
+            assert!(!shown.contains(MADE_UP), "a secret reached the page");
+        })
+        .await;
+        assert_eq!(
+            audited(),
+            [("tools.skip_probes".to_string(), Some("desktop".to_string()))]
+        );
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
     }
 
     /// A dialog a command opened reaches the page as its own region, and the

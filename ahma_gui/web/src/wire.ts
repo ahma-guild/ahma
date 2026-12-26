@@ -102,9 +102,11 @@ export interface Dialogs {
 
 /** A dialog as data: the page draws it, the server decides what a choice does. */
 export interface Dialog {
-  /** Names it in `close_dialog` and `choose_in_dialog`. */
+  /** Names it in `close_dialog`, `choose_in_dialog` and `act_in_dialog`. */
   id: string;
   title: string;
+  /** What the last thing done in it came to. */
+  status: string | null;
   sections: DialogSection[];
   /** What can be chosen; empty when it only informs. */
   choices: DialogChoice[];
@@ -119,6 +121,15 @@ export interface DialogSection {
 export interface DialogRow {
   term: string | null;
   text: string;
+  /** How the row is marked: `found` is the one `/settings <words>` looked for. */
+  tone: string | null;
+  action: DialogAction | null;
+}
+
+/** A row's button: `label` is on it, `value` is sent back to press it. */
+export interface DialogAction {
+  value: string;
+  label: string;
 }
 
 /** A row to choose: `value` is shown, and sent back to choose it. */
@@ -392,7 +403,8 @@ export type WireIntent =
   | { type: "toggle_op_output"; id: string; instance?: string | null }
   | { type: "toggle_project_filter" }
   | { type: "close_dialog"; id: string }
-  | { type: "choose_in_dialog"; id: string; value: string };
+  | { type: "choose_in_dialog"; id: string; value: string }
+  | { type: "act_in_dialog"; id: string; action: string };
 
 export type WireReport =
   | { type: "gate_visible"; decision_id: string }
