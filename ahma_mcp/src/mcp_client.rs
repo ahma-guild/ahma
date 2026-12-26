@@ -84,6 +84,16 @@ impl std::fmt::Debug for McpConnectionManager {
     }
 }
 
+/// The external server a tool name belongs to and the tool's name on it:
+/// `server::tool`, split at the first `::`. `None` for one of ahma's own tools.
+///
+/// The one place a name's origin is read (SPEC R-PERM.1.4). Dispatch, tool
+/// approval and folder trust all ask this, so a call is classified by where
+/// it will be sent, never by what its last segment happens to spell.
+pub fn external_tool_name(raw: &str) -> Option<(&str, &str)> {
+    raw.split_once("::")
+}
+
 impl McpConnectionManager {
     pub fn load(cwd: &Path) -> Result<Self> {
         let path = config_path(cwd);
@@ -192,7 +202,7 @@ impl McpConnectionManager {
     }
 
     pub fn resolve_tool_name<'a>(&'a self, raw: &'a str) -> Option<(&'a str, &'a str)> {
-        raw.split_once("::")
+        external_tool_name(raw)
     }
 
     pub async fn call_tool(&self, full_name: &str, arguments: Value) -> Result<(String, bool)> {
@@ -658,6 +668,15 @@ mod tests {
             }
             _ => panic!("Expected Stdio server"),
         }
+    }
+
+    #[test]
+    fn a_names_origin_is_read_at_the_first_separator() {
+        assert_eq!(external_tool_name("srv::tool"), Some(("srv", "tool")));
+        assert_eq!(external_tool_name("a::b::tool"), Some(("a", "b::tool")));
+        assert_eq!(external_tool_name("::tool"), Some(("", "tool")));
+        assert_eq!(external_tool_name("status"), None);
+        assert_eq!(external_tool_name("file-tools_cat"), None);
     }
 
     #[test]
