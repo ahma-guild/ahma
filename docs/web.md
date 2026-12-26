@@ -87,6 +87,18 @@ The tab's icon is the ahma head, so the tab is easy to find among others.
   Its last group is your Agent Skills, each shown as the line that runs it (`/skill <name>`)
   with what it is for. Typing `/<name>` runs it too. Skills are read when the page's session starts; type `/skills` to read
   them again after adding one.
+- **Files**: this workspace's files, under Tools. Open it to list the workspace's top folder.
+  Click a folder to go into it, and a place in the line above the list (*Workspace / docs*) to
+  go back up. Click a file to read it in the panel: Markdown is drawn with headings, lists,
+  code and tables, as a reply is, and any other text file is shown as text. *Back to the
+  folder* (or Esc) returns to the list. *Filter* narrows the list to names that have what you
+  type. *Reload* asks for the folder again; the list does not follow the disk by itself.
+  It is a view: nothing in it changes a file, and opening a file shows it to you, not to the
+  model. Hidden files and anything `.gitignore` leaves out are not listed and cannot be
+  opened. A file over 1 MiB, or one that is not text, is not shown, and the panel says so; a
+  folder lists its first 2000 entries and says when there are more. The files are read by
+  ahma's sandboxed worker, not by the page's server ([file tools](file-tools.md#what-ahmas-own-surfaces-read-for-a-person)).
+  What you have open is this tab's alone, and a reload starts at the workspace again.
 - **Chat**: with ahma, or with one window's model; stop a running reply. Above the message box
   the page says who the next message goes to: **To ahma** until you press *Chat with this
   window* in the work list, then that window by the name the list gives it, with *Talk to ahma
@@ -157,10 +169,10 @@ can, stays in the terminal.
 Each is refused by the controller where the text is parsed, not by hiding a button, and the
 refusal says why that command is not run here and to use `ahma tui`. `/tasks`, `/chat` and
 `/log` only move the terminal's panes; the page shows the work list, the conversation and the
-log at once, so they answer with where each is, and so does `/mcp list`, whose servers are in
-the Tools panel. A command that only reads something the page does not show yet
-(`/agent list`, and `/files`, the terminal's view of the workspace's files) is told that, not that it would change something, and a command ahma does not
-know is called unknown. An Agent Skill runs here by its name, as `/<name>` or `/skill <name>`, as in
+log at once, so they answer with where each is, and so do `/mcp list`, whose servers are in
+the Tools panel, and `/files`, whose files are in the Files panel. A command that only reads
+something the page does not show yet (`/agent list`) is told that, not that it would change
+something, and a command ahma does not know is called unknown. An Agent Skill runs here by its name, as `/<name>` or `/skill <name>`, as in
 the terminal. A command of the same name is still the command: a skill named `setup` does not
 make `/setup` run here.
 

@@ -28,6 +28,26 @@ export interface Tools {
   groups: ToolGroup[];
 }
 
+/** One folder of the workspace, as `POST /api/files/list` answers (SPEC R-GUI.14). */
+export interface Folder {
+  entries: FileEntry[];
+  /** There are more entries than these. */
+  truncated: boolean;
+}
+
+export interface FileEntry {
+  /** The name as it is, to ask for the entry with. Never shown. */
+  name: string;
+  /** The name as it is shown: cleaned by the server, on one line. */
+  label: string;
+  is_dir: boolean;
+  /** A file's size as a person reads it; a folder has none. */
+  size: string | null;
+}
+
+/** One document, as `POST /api/files/read` answers: Markdown as the tree a reply is. */
+export type FileDocument = { kind: "markdown"; blocks: Block[] } | { kind: "text"; text: string };
+
 /**
  * ahma itself, or one external MCP server. A server's address and command
  * line are never sent: `reached` is all the page is told of either.

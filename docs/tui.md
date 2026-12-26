@@ -201,8 +201,9 @@ session's tools may read and no more:
   not followed.
 
 Opening a file here shows it to you, not to the model: nothing is added to the
-conversation. `/files` is in the terminal only for now. In `ahma web` and
-`ahma desktop` it answers with where to run it.
+conversation. In `ahma web` and `ahma desktop` the same files are in the page's
+Files panel ([what you see](web.md#what-you-see)), and `/files` typed there
+says so.
 
 ## Naming a file with `@`
 

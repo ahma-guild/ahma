@@ -4,7 +4,8 @@
 // `ahma desktop`'s own window: there the native host puts the token on a
 // frozen global before this code runs (SPEC R-DESK.2), and nothing pairs.
 
-import type { ErrorBody, WireIntent, WireReport } from "./wire.ts";
+import { asDocument, asFolder } from "./files.ts";
+import type { ErrorBody, FileDocument, Folder, WireIntent, WireReport } from "./wire.ts";
 
 let token: string | null = null;
 let onUnauthorized: () => void = () => {};
@@ -100,9 +101,9 @@ async function authed(path: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
-async function post(path: string, body: unknown, init: RequestInit = {}): Promise<void> {
+async function post(path: string, body: unknown, init: RequestInit = {}): Promise<Response> {
   try {
-    await authed(path, {
+    return await authed(path, {
       ...init,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -115,13 +116,40 @@ async function post(path: string, body: unknown, init: RequestInit = {}): Promis
 }
 
 /** Ask for something. Rejects with the server's own message when it refuses. */
-export function postIntent(intent: WireIntent): Promise<void> {
-  return post("/api/intent", intent);
+export async function postIntent(intent: WireIntent): Promise<void> {
+  await post("/api/intent", intent);
 }
 
 /** Tell the server what this tab is showing. Bounded, so a hung one cannot stall the next. */
-export function postReport(report: WireReport): Promise<void> {
-  return post("/api/report", report, { keepalive: true, signal: AbortSignal.timeout(5000) });
+export async function postReport(report: WireReport): Promise<void> {
+  await post("/api/report", report, { keepalive: true, signal: AbortSignal.timeout(5000) });
+}
+
+/** Longer than the server waits for the session's worker (30 s), so its own `busy` arrives first. */
+const FILES_WAIT_MS = 40_000;
+
+/** What a route answers with, when `read` takes the answer for what was asked for. */
+async function ask<T>(path: string, body: unknown, read: (value: unknown) => T | null): Promise<T> {
+  const res = await post(path, body, { signal: AbortSignal.timeout(FILES_WAIT_MS) });
+  let value: unknown;
+  try {
+    value = await res.json();
+  } catch {
+    value = undefined;
+  }
+  const got = read(value);
+  if (got === null) throw new ApiError(res.status, "bad_response", "The server's answer was not understood.");
+  return got;
+}
+
+/** One folder of the workspace, named by the names walked down to it (SPEC R-GUI.14). */
+export function listFolder(path: readonly string[]): Promise<Folder> {
+  return ask("/api/files/list", { path }, asFolder);
+}
+
+/** One document of the workspace. Rejects with the server's sentence when it is not shown. */
+export function readDocument(path: readonly string[]): Promise<FileDocument> {
+  return ask("/api/files/read", { path }, asDocument);
 }
 
 /** Open the event stream; the caller reads `response.body`. */

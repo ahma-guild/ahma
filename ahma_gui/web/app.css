@@ -346,11 +346,35 @@ textarea.input { resize: vertical; min-height: 64px; max-height: 240px; field-si
 .tool-about { font-size: 12px; }
 .tool-about:empty { display: none; }
 
+/* ── files ── */
+
+.files { padding: 4px 16px; }
+.files-body { padding-bottom: 12px; display: grid; gap: 8px; }
+.files-browse, .files-reader { display: grid; gap: 8px; min-width: 0; }
+.files-crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; font-size: 13px; }
+.crumb { padding: 2px 4px; background: none; border: 0; border-radius: 4px; color: var(--accent); unicode-bidi: isolate; }
+button.crumb:hover { background: var(--surface-2); }
+.crumb-here { color: var(--text); font-weight: 600; }
+.crumb-sep { color: var(--text-3); }
+.files-tools { display: flex; gap: 8px; align-items: center; }
+.files-filter { max-width: 280px; }
+.files-note { font-size: 12px; }
+.file-list { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+.file-row { width: 100%; display: flex; align-items: baseline; gap: 12px; padding: 4px 6px; background: none; border: 0; border-radius: 4px; text-align: left; font-size: 13px; }
+.file-row:hover { background: var(--surface-2); }
+.file-name { flex: 1 1 auto; min-width: 0; unicode-bidi: isolate; }
+.file-row[data-dir="true"] > .file-name { font-weight: 600; }
+.file-size { flex: 0 0 auto; font-size: 12px; white-space: nowrap; }
+.file-head { display: flex; align-items: center; gap: 12px; }
+.file-title { flex: 1 1 auto; min-width: 0; font-weight: 600; unicode-bidi: isolate; }
+.file-page { max-height: 70vh; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.file-text { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; }
+
 /* ── log ── */
 
 .log { margin-top: 16px; padding: 4px 16px; }
-.log-toggle, .tools-toggle { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 0; background: none; border: 0; text-align: left; }
-.log-summary, .tools-summary { font-size: 12px; }
+.log-toggle, .tools-toggle, .files-toggle { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 0; background: none; border: 0; text-align: left; }
+.log-summary, .tools-summary, .files-summary { font-size: 12px; }
 .log-summary[data-tone="error"] { color: var(--danger); }
 .log-summary[data-tone="warn"] { color: var(--warn); }
 .log-body { padding-bottom: 12px; display: grid; gap: 8px; }

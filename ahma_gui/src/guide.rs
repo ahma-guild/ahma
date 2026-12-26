@@ -82,6 +82,13 @@ pub const TOUR: &[Topic] = &[
                  with this window sends your next messages to that client's conversation.",
     },
     Topic {
+        title: "Files",
+        summary: "The Files panel lists this workspace's folders and opens a text file to read.",
+        detail: "Markdown is drawn with its headings, lists and tables. Reading a file there \
+                 shows it to you, not to the model. Hidden files and what .gitignore leaves out \
+                 are not listed.",
+    },
+    Topic {
         title: "Commands",
         summary: "Type / to list every command.",
         detail: "The ones that do not run here are listed too, each with why and where \
@@ -99,6 +106,20 @@ pub const TOUR: &[Topic] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page has the workspace's files in a panel (SPEC R-GUI.15); the
+    /// tour says so, and that reading one there does not show it to a model.
+    #[test]
+    fn the_tour_says_where_the_files_are() {
+        let files = TOUR.iter().find(|t| t.title == "Files");
+        let files = files.expect("the tour has a Files topic");
+        assert!(files.summary.contains("Files panel"), "{}", files.summary);
+        assert!(
+            files.detail.contains("not to the model"),
+            "{}",
+            files.detail
+        );
+    }
 
     /// Every sentence the page's help and tour are made of.
     fn sentences() -> Vec<&'static str> {
