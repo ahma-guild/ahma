@@ -2832,15 +2832,18 @@ fn handle_settings_key(
         return true;
     }
 
+    // Who changes a setting or an Access row here: this session's surface
+    // (SPEC R-GUI.7), not the terminal whatever the session runs on.
+    let surface = ahma_common::approver::ApproverSurface::from(state.surface);
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => state.settings_editor.close(),
         KeyCode::Up | KeyCode::Char('k') => state.settings_editor.item_up(),
         KeyCode::Down | KeyCode::Char('j') => state.settings_editor.item_down(),
         KeyCode::Left | KeyCode::Char('h') => state.settings_editor.category_up(),
         KeyCode::Right | KeyCode::Char('l') => state.settings_editor.category_down(),
-        KeyCode::Char(' ') | KeyCode::Enter => state.settings_editor.toggle_current(),
+        KeyCode::Char(' ') | KeyCode::Enter => state.settings_editor.toggle_current(&surface),
         KeyCode::Char('r') => state.settings_editor.reset_current(),
-        KeyCode::Char('s') => state.settings_editor.save(),
+        KeyCode::Char('s') => state.settings_editor.save(&surface),
         KeyCode::Tab => state.settings_editor.category_down(),
         KeyCode::BackTab => state.settings_editor.category_up(),
         KeyCode::Char('1') => state.settings_editor.select_category(0),
@@ -4710,7 +4713,9 @@ fn handle_setup_key(key: crossterm::event::KeyEvent, state: &mut crate::state::A
         interrupt(state);
         return true;
     }
-    match state.setup_view.handle_key(key) {
+    // A yes is applied as answered on this session's surface (SPEC R-GUI.7).
+    let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+    match state.setup_view.handle_key(key, &surface) {
         Action::Prefill(text) => {
             // Leave the view and let the user finish the sentence in the chat
             // input: they have chosen to stay.
@@ -8222,13 +8227,15 @@ fn handle_click_target(target: crate::state::ClickTarget, state: &mut crate::sta
         }
         ClickTarget::SettingsItem(item_idx) => {
             if state.settings_editor.selected_item == item_idx {
-                state.settings_editor.toggle_current();
+                let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+                state.settings_editor.toggle_current(&surface);
             } else {
                 state.settings_editor.selected_item = item_idx;
             }
         }
         ClickTarget::SettingsSave => {
-            state.settings_editor.save();
+            let surface = ahma_common::approver::ApproverSurface::from(state.surface);
+            state.settings_editor.save(&surface);
         }
         ClickTarget::SettingsReset => {
             state.settings_editor.reset_current();
@@ -10404,6 +10411,112 @@ mod tests {
         );
 
         unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// The surface of each audit record about `subject`, oldest first.
+    fn audited_surfaces(subject: &str) -> Vec<String> {
+        let log = ahma_common::permissions::audit_path().expect("a home");
+        ahma_common::permissions::read_audit_entries(&log)
+            .into_iter()
+            .filter(|e| e.subject == subject)
+            .map(|e| e.surface.unwrap_or_else(|| "none".to_string()))
+            .collect()
+    }
+
+    /// The settings panel records a save, and a change to an Access row, under
+    /// the surface of the session it is open in (SPEC R-GUI.7), whether a key
+    /// or a click made it. It wrote `tui` whatever the session was; a terminal
+    /// session's is still `tui`.
+    #[test]
+    fn the_settings_panel_records_the_sessions_surface() {
+        use crate::state::ClickTarget;
+        use ahma_common::hub::Surface;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+        let project = home.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let panel_key = |state: &mut AppState, code: KeyCode| {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert!(super::handle_settings_key(key, state));
+        };
+
+        for surface in [Surface::Desktop, Surface::Tui] {
+            let mut state = AppState::new("http://localhost:3000", "HTTP", true);
+            state.surface = surface;
+            state.workspace = project.to_string_lossy().into_owned();
+
+            // Tools → execution mode: changed and saved by key, then by click.
+            state.settings_editor.open_at(&project, "");
+            for code in [KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('s')] {
+                panel_key(&mut state, code);
+            }
+            super::handle_click_target(ClickTarget::SettingsItem(1), &mut state);
+            super::handle_click_target(ClickTarget::SettingsSave, &mut state);
+
+            // Access → trust this folder: on by key and off by click, each on
+            // its second press.
+            state.settings_editor.open_at(&project, "trust this folder");
+            panel_key(&mut state, KeyCode::Char(' '));
+            panel_key(&mut state, KeyCode::Char(' '));
+            assert!(ahma_core::approvals::is_workspace_trusted(&project));
+            super::handle_click_target(ClickTarget::SettingsItem(0), &mut state);
+            super::handle_click_target(ClickTarget::SettingsItem(0), &mut state);
+            assert!(!ahma_core::approvals::is_workspace_trusted(&project));
+        }
+
+        assert_eq!(
+            audited_surfaces("tools.execution_mode"),
+            ["desktop", "desktop", "tui", "tui"]
+        );
+        assert_eq!(
+            audited_surfaces(ahma_common::permissions::TRUSTED_WORKSPACE_TOOL),
+            ["desktop", "desktop", "tui", "tui"]
+        );
+        unsafe { std::env::remove_var("AHMA_TEST_HOME") };
+    }
+
+    /// Answer `/setup` in a session on `surface`, yes to the GPU and no to the
+    /// rest, and return the surface the GPU's audit records name.
+    fn surfaces_of_a_setup_yes(surface: ahma_common::hub::Surface) -> Vec<String> {
+        use crate::setup_view::Mode;
+        use crossterm::event::KeyCode;
+        let (mut f, _g) = setup_fixture();
+        f.state.surface = surface;
+        super::dispatch_nav_command("/setup", &mut f.state);
+        assert!(f.state.setup_view.open);
+        while f.state.setup_view.mode() == Mode::Review {
+            let key = if setup_card_title(&f.state).contains("GPU") {
+                'y'
+            } else {
+                'n'
+            };
+            setup_press(&mut f.state, KeyCode::Char(key));
+        }
+        assert!(gpu_on(), "the yes was applied");
+        audited_surfaces("sandbox.allow_gpu")
+    }
+
+    /// A `/setup` yes is applied as answered on the session's surface (SPEC
+    /// R-GUI.7). The view recorded it as the terminal's whatever the session
+    /// was.
+    #[test]
+    fn a_setup_answer_is_audited_under_the_sessions_surface() {
+        assert_eq!(
+            surfaces_of_a_setup_yes(ahma_common::hub::Surface::Desktop),
+            ["desktop"]
+        );
+    }
+
+    /// And in a terminal session it is recorded as `tui`, as it always was.
+    #[test]
+    fn a_setup_answer_in_a_terminal_is_still_audited_as_the_terminals() {
+        assert_eq!(
+            surfaces_of_a_setup_yes(ahma_common::hub::Surface::Tui),
+            ["tui"]
+        );
     }
 
     fn press(state: &mut AppState, code: crossterm::event::KeyCode) {

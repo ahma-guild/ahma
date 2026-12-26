@@ -5,9 +5,14 @@
 //! Uses the same `AHMA_TEST_HOME` seam as `approvals_persistence` (one writer of
 //! the env var per test process; nextest runs each test in its own process).
 
+use ahma_common::approver::ApproverSurface;
+use ahma_common::permissions::{
+    AuditAction, TRUSTED_WORKSPACE_TOOL, audit_path, read_audit_entries,
+};
 use ahma_core::approvals::{
-    covered_by_trust, forget_tool_approvals, is_tool_allowed, is_workspace_trusted,
-    remember_tool_approval, trust_workspace, untrust_workspace,
+    covered_by_trust, forget_tool_approvals, forget_tool_approvals_from, is_tool_allowed,
+    is_workspace_trusted, remember_tool_approval, remember_tool_approval_from, trust_workspace,
+    trust_workspace_from, untrust_workspace, untrust_workspace_from,
 };
 use tempfile::TempDir;
 
@@ -101,4 +106,51 @@ async fn a_saved_answer_never_reaches_a_namesake_on_another_server() {
     trust_workspace(own).expect("trusting a folder persists");
     assert!(!is_tool_allowed(own, "files::read_file").await);
     assert!(!covered_by_trust("files::read_file"));
+}
+
+/// Taking trust back, and forgetting saved answers, is audited under the
+/// surface that asked (SPEC R-GUI.7). The record said `tui` whoever asked; the
+/// forms that name no surface are the terminal's, as before.
+#[test]
+fn taking_back_trust_or_saved_answers_is_audited_under_the_surface_that_asked() {
+    let home = TempDir::new().unwrap();
+    // SAFETY: set once, before any approvals call, in a process running only
+    // this test.
+    unsafe { std::env::set_var("AHMA_TEST_HOME", home.path()) };
+
+    let ws_dir = TempDir::new().unwrap();
+    let ws = ws_dir.path();
+
+    // From ahma's own window.
+    let desktop = ApproverSurface::Desktop;
+    trust_workspace_from(ws, &desktop).unwrap();
+    remember_tool_approval_from(ws, "fetch_webpage", &desktop).unwrap();
+    assert_eq!(forget_tool_approvals_from(ws, &desktop).unwrap(), 1);
+    assert!(untrust_workspace_from(ws, &desktop).unwrap());
+
+    // And from a terminal.
+    trust_workspace(ws).unwrap();
+    remember_tool_approval(ws, "fetch_webpage").unwrap();
+    assert_eq!(forget_tool_approvals(ws).unwrap(), 1);
+    assert!(untrust_workspace(ws).unwrap());
+
+    let log = audit_path().expect("a home");
+    let revoked: Vec<String> = read_audit_entries(&log)
+        .iter()
+        .filter(|e| e.action == AuditAction::Revoke)
+        .map(|e| {
+            let surface = e.surface.as_deref().unwrap_or("none");
+            format!("{} by {surface}", e.subject)
+        })
+        .collect();
+    let trust = TRUSTED_WORKSPACE_TOOL;
+    assert_eq!(
+        revoked,
+        [
+            "fetch_webpage by desktop".to_string(),
+            format!("{trust} by desktop"),
+            "fetch_webpage by tui".to_string(),
+            format!("{trust} by tui"),
+        ]
+    );
 }

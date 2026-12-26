@@ -6539,7 +6539,9 @@ mod tests {
             !card.contains("sandbox.allow_gpu"),
             "the key waits for Space: {card}"
         );
-        state.setup_view.handle_key(key(' '));
+        state
+            .setup_view
+            .handle_key(key(' '), &ahma_common::approver::ApproverSurface::Tui);
         let details = render_setup_view(&state, 110, 34);
         for label in ["Change", "Undo", "sandbox.allow_gpu"] {
             assert!(details.contains(label), "{label}: {details}");
@@ -6560,7 +6562,9 @@ mod tests {
         );
 
         // `n` was the only change: the result screen says what happened.
-        state.setup_view.handle_key(key('n'));
+        state
+            .setup_view
+            .handle_key(key('n'), &ahma_common::approver::ApproverSurface::Tui);
         let done = render_setup_view(&state, 110, 34);
         assert!(done.contains("result"), "{done}");
         assert!(done.contains("declined"), "{done}");
@@ -6570,7 +6574,9 @@ mod tests {
         }
 
         // `r` asks about it again: a proposal is waiting while we look around.
-        state.setup_view.handle_key(key('r'));
+        state
+            .setup_view
+            .handle_key(key('r'), &ahma_common::approver::ApproverSurface::Tui);
         assert!(
             render_setup_view(&state, 110, 34).contains("question 1 of 1"),
             "asked again"

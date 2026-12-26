@@ -327,18 +327,36 @@ pub fn trust_workspace_from(workspace: &Path, surface: &ApproverSurface) -> std:
     Ok(())
 }
 
-/// Stop trusting `workspace` (SPEC R-PERM.1.3). Its tools ask again; any
-/// individual "always allow" grants there are kept. Returns whether it was
-/// trusted.
+/// Stop trusting `workspace` (SPEC R-PERM.1.3), as asked in the terminal. Its
+/// tools ask again; any individual "always allow" grants there are kept.
+/// Returns whether it was trusted. A session on another surface calls
+/// [`untrust_workspace_from`].
 pub fn untrust_workspace(workspace: &Path) -> std::io::Result<bool> {
-    revoke_workspace_tools(workspace, |tool| tool == TRUSTED_WORKSPACE_TOOL)
+    untrust_workspace_from(workspace, &ApproverSurface::Tui)
+}
+
+/// [`untrust_workspace`], recorded as asked on `surface` (SPEC R-GUI.7).
+pub fn untrust_workspace_from(
+    workspace: &Path,
+    surface: &ApproverSurface,
+) -> std::io::Result<bool> {
+    revoke_workspace_tools(workspace, surface, |tool| tool == TRUSTED_WORKSPACE_TOOL)
         .map(|removed| removed > 0)
 }
 
 /// Forget every "always allow" tool grant for `workspace` (trust, if any, is
-/// kept). Returns how many were removed.
+/// kept), as asked in the terminal. Returns how many were removed. A session on
+/// another surface calls [`forget_tool_approvals_from`].
 pub fn forget_tool_approvals(workspace: &Path) -> std::io::Result<usize> {
-    revoke_workspace_tools(workspace, |tool| tool != TRUSTED_WORKSPACE_TOOL)
+    forget_tool_approvals_from(workspace, &ApproverSurface::Tui)
+}
+
+/// [`forget_tool_approvals`], recorded as asked on `surface` (SPEC R-GUI.7).
+pub fn forget_tool_approvals_from(
+    workspace: &Path,
+    surface: &ApproverSurface,
+) -> std::io::Result<usize> {
+    revoke_workspace_tools(workspace, surface, |tool| tool != TRUSTED_WORKSPACE_TOOL)
 }
 
 fn matching_workspace_tools(
@@ -356,9 +374,11 @@ fn matching_workspace_tools(
         .collect()
 }
 
-/// Revoke the `workspace` entries `which` selects, auditing each.
+/// Revoke the `workspace` entries `which` selects, auditing each under
+/// `surface`: who asked for it (SPEC R-GUI.7).
 fn revoke_workspace_tools(
     workspace: &Path,
+    surface: &ApproverSurface,
     which: impl Fn(&str) -> bool,
 ) -> std::io::Result<usize> {
     let key = workspace_key(workspace);
@@ -382,7 +402,7 @@ fn revoke_workspace_tools(
                 tool,
                 GrantTier::Always,
             )
-            .with_surface(&ApproverSurface::Tui),
+            .with_surface(surface),
         );
     }
     Ok(removed.len())
