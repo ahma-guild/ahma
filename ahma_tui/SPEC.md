@@ -514,6 +514,14 @@ takes is a seam, and these rules keep it.
   pointed back at ahma first, so the answer is read where the next message will go. What is written to
   the conversation names the operation by its title as well as its id. It is not taken while a reply
   is coming (`TurnRunning`), and an operation that is no longer listed is answered `Nothing`.
+- **R-UI.10 — A command that saves says whether it did.** A command that writes a file a later
+  session reads says so only when the file was written. `/mcp add` and `/mcp remove` write
+  `.ahma/mcp-clients.toml` in the folder the servers were read from: when that cannot be
+  written the reply says the change is in use for this session and was not saved, with why (it
+  used to say "Added" or "Removed" over a file that had not changed). `/mcp remove` of a name
+  that is no server says so and names the ones there are, and writes nothing. A server that
+  an editor's own MCP configuration names is merged in each time the list is loaded, so
+  removing it lasts for the session: the reply says that, and to remove it there.
 
 ### R25: Tool-call session reuse (TUI chat)
 
