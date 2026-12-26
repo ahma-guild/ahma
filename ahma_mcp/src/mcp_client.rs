@@ -100,8 +100,13 @@ impl McpConnectionManager {
         let mut servers = if path.exists() {
             let content = std::fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
-            let cfg: McpClientConfigFile = toml::from_str(&content)
-                .with_context(|| format!("Failed to parse {}", path.display()))?;
+            let cfg: McpClientConfigFile = toml::from_str(&content).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to parse {}: {}",
+                    path.display(),
+                    ahma_common::config::toml_error_summary(&content, &e)
+                )
+            })?;
             cfg.servers
         } else {
             Vec::new()
@@ -571,6 +576,27 @@ async fn call_mcp_tool_http(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `.ahma/mcp-clients.toml` is where a server's token is put. A parse
+    /// error there names the line and never quotes its value (root SPEC
+    /// R-CFG6.5): the error is shown and logged.
+    #[test]
+    fn a_parse_error_in_the_client_file_does_not_quote_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ahma")).unwrap();
+        std::fs::write(
+            config_path(dir.path()),
+            "[[servers]]\nname = \"x\"\nenv = { API_TOKEN = \"CANARYvalue0123456789 }\n",
+        )
+        .unwrap();
+        let err = McpConnectionManager::load(dir.path()).expect_err("the file does not parse");
+        let text = format!("{err:#}");
+        assert!(
+            !text.contains("CANARYvalue0123456789"),
+            "the error quotes the value"
+        );
+        assert!(text.contains("line 3"), "{text}");
+    }
 
     // ── Self-reference filter (process-table exhaustion regression) ───────────
 

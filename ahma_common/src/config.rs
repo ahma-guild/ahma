@@ -68,7 +68,7 @@ pub fn interpolate_env_vars(s: &str) -> Result<String> {
 
         let end = rest
             .find('}')
-            .with_context(|| format!("Unclosed '${{{rest}' in config value"))?;
+            .context("Unclosed '${' in config value: a '}' is missing")?;
 
         out.push_str(&resolve_placeholder(&rest[..end])?);
         rest = &rest[end + 1..];
@@ -315,7 +315,7 @@ impl AhmaConfig {
     /// separately by [`Self::load_from`] and [`Self::load_async`] once one
     /// is available.
     pub fn parse(contents: &str) -> Result<Self, String> {
-        toml::from_str(contents).map_err(|e| e.to_string())
+        toml::from_str(contents).map_err(|e| toml_error_summary(contents, &e))
     }
 
     /// Load `~/.ahma/config.toml` asynchronously (the async counterpart of
@@ -402,8 +402,13 @@ impl AhmaConfig {
     /// config if the file doesn't exist yet.
     fn read_config_for_edit(path: &Path) -> Result<AhmaConfig> {
         match std::fs::read_to_string(path) {
-            Ok(contents) => toml::from_str(&contents)
-                .map_err(|e| anyhow::anyhow!("Failed to parse {}: {e}", path.display())),
+            Ok(contents) => toml::from_str(&contents).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to parse {}: {}",
+                    path.display(),
+                    toml_error_summary(&contents, &e)
+                )
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AhmaConfig::default()),
             Err(e) => anyhow::bail!("Failed to read {}: {e}", path.display()),
         }
@@ -2244,6 +2249,118 @@ impl Default for NetworkSettings {
     }
 }
 
+/// Words that, anywhere in a config line, say the line holds a secret.
+const SECRET_LINE_WORDS: [&str; 8] = [
+    "token",
+    "key",
+    "secret",
+    "password",
+    "passwd",
+    "credential",
+    "authorization",
+    "cookie",
+];
+
+/// A line of a config file as an error may show it (SPEC R-CFG6.4). A parse
+/// error names the line it is on, and that line can be the one that holds a
+/// secret (`api_key = "sk-…` with its closing quote missing), so a line that
+/// names one is shown up to its first `=` and no further, and so is a line
+/// with a URL that has a part before `@` (`https://user:password@host`),
+/// whatever its name. A table header is a name and is shown as it is. It errs
+/// towards hiding: `keymap = "vi"` is hidden too, and the line number still
+/// says where to look.
+fn shown_config_line(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let url_with_credentials = line
+        .split_once("://")
+        .is_some_and(|(_, after)| after.contains('@'));
+    let names_a_secret = SECRET_LINE_WORDS.iter().any(|word| lower.contains(word));
+    if line.starts_with('[') || !(names_a_secret || url_with_credentials) {
+        return line.to_string();
+    }
+    match line.split_once('=') {
+        Some((name, _)) => format!("{} = <not shown>", name.trim_end()),
+        None => "<not shown>".to_string(),
+    }
+}
+
+/// Where a TOML parse error is, the line as it may be shown, and the parser's
+/// short reason. Not the parser's own report: that quotes the line whatever
+/// it holds.
+fn toml_error_parts(
+    contents: &str,
+    err: &toml::de::Error,
+) -> (Option<usize>, Option<String>, String) {
+    let line = err.span().map(|span| {
+        contents
+            .get(..span.start)
+            .unwrap_or(contents)
+            .matches('\n')
+            .count()
+            + 1
+    });
+    let raw = line
+        .and_then(|n| contents.lines().nth(n - 1))
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let shown = raw.map(shown_config_line);
+    let reason = err.message().trim().replace('\n', " ");
+    // The parser's reason can repeat the value (`invalid type: integer `5``).
+    // Where the line may not be shown, neither may what the reason quotes.
+    let reason = if shown.as_deref() == raw {
+        reason
+    } else {
+        without_quoted(&reason)
+    };
+    (line, shown, reason)
+}
+
+/// `reason` without what it quotes between backticks or double quotes.
+fn without_quoted(reason: &str) -> String {
+    let mut out = String::with_capacity(reason.len());
+    let mut open: Option<char> = None;
+    for c in reason.chars() {
+        match open {
+            Some(quote) if c == quote => {
+                open = None;
+                out.push(c);
+            }
+            Some(_) => {}
+            None => {
+                out.push(c);
+                if c == '`' || c == '"' {
+                    open = Some(c);
+                    out.push('…');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A TOML parse error on one line: `line N`, the text of that line in
+/// backticks, then the reason (SPEC R-CFG6.5). A line that names a secret or
+/// holds a URL with credentials is quoted without its value, and then the
+/// reason is given without what it quotes. Every file of ahma's own that a
+/// person edits reports a parse error through this, because the error is
+/// logged and shown; the parser's own report quotes the line whatever it
+/// holds.
+pub fn toml_error_summary(contents: &str, err: &toml::de::Error) -> String {
+    let (line, shown, reason) = toml_error_parts(contents, err);
+    let mut out = String::new();
+    if let Some(line) = line {
+        out.push_str(&format!("line {line}"));
+    }
+    if let Some(text) = shown {
+        out.push_str(&format!(" (`{text}`)"));
+    }
+    if !out.is_empty() {
+        out.push_str(": ");
+    }
+    out.push_str(&reason);
+    out
+}
+
 /// A settings file ahma could read but not use (SPEC R-CFG6.1), located well
 /// enough to be reported on one line: the file, the line, the text on it and
 /// the parser's reason (R-CFG6.4).
@@ -2257,7 +2374,8 @@ pub struct SettingsFileError {
     pub path: PathBuf,
     /// 1-based line of the error, when the parser reported where it is.
     pub line: Option<usize>,
-    /// The text of that line, trimmed.
+    /// The text of that line, trimmed, as it may be shown: a line that
+    /// names a secret is without its value.
     pub source_line: Option<String>,
     /// The parser's short reason (`duplicate key`), or the I/O error.
     pub reason: String,
@@ -2267,24 +2385,27 @@ pub struct SettingsFileError {
 
 impl SettingsFileError {
     fn parse(path: &Path, contents: &str, err: &toml::de::Error, what: &str) -> Self {
-        let line = err.span().map(|span| {
-            contents
-                .get(..span.start)
-                .unwrap_or(contents)
-                .matches('\n')
-                .count()
-                + 1
-        });
-        let source_line = line
+        let (line, source_line, reason) = toml_error_parts(contents, err);
+        let raw_line = line
             .and_then(|n| contents.lines().nth(n - 1))
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty());
+            .map(str::trim);
+        // The parser's own report quotes the line. Where that line is one
+        // that may not be shown, the report is this one's, without it.
+        let detail = if source_line.as_deref() == raw_line {
+            format!("{what} {}: {err}", path.display())
+        } else {
+            format!(
+                "{what} {}: {}",
+                path.display(),
+                toml_error_summary(contents, err)
+            )
+        };
         Self {
             path: path.to_path_buf(),
             line,
             source_line,
-            reason: err.message().trim().to_string(),
-            detail: format!("{what} {}: {err}", path.display()),
+            reason,
+            detail,
         }
     }
 
@@ -2584,7 +2705,7 @@ impl AhmaSettings {
     /// already read the file (e.g. via async I/O inside an agent turn) do not
     /// need a `toml` dependency of their own.
     pub fn parse(contents: &str) -> Result<Self, String> {
-        toml::from_str(contents).map_err(|e| e.to_string())
+        toml::from_str(contents).map_err(|e| toml_error_summary(contents, &e))
     }
 
     /// Whether the `logging.target` resolves to stderr.
@@ -2769,8 +2890,9 @@ impl AhmaSettings {
             Ok(v) => v,
             Err(e) => {
                 warn!(
-                    "settings file {} does not parse ({e}); leaving it untouched",
-                    path.display()
+                    "settings file {} does not parse ({}); leaving it untouched",
+                    path.display(),
+                    toml_error_summary(&contents, &e)
                 );
                 return Ok(false);
             }
@@ -5424,6 +5546,71 @@ mod tests {
         assert!(err.to_string().contains("Unclosed"));
     }
 
+    /// What follows an unclosed `${` is the rest of a config value, and a
+    /// value written `${sk-…` by mistake is a key. The error says what is
+    /// wrong and does not repeat it.
+    #[test]
+    fn an_unclosed_brace_error_does_not_repeat_the_value() {
+        let err = interpolate_env_vars("${CANARYvalue0123456789").unwrap_err();
+        assert!(
+            !format!("{err:#}").contains("CANARYvalue0123456789"),
+            "the error repeats the value"
+        );
+    }
+
+    /// A parse error names the line it is on. That line can be the one that
+    /// holds a key (`api_key = "sk-…` with its closing quote missing), and
+    /// the error is logged at `warn` and shown to the human and to agents, so
+    /// a line that names a secret is shown without its value.
+    #[test]
+    fn a_provider_file_parse_error_does_not_quote_a_key() {
+        let text = "[providers.work]\nbase_url = \"https://example.com/v1\"\napi_key = \"CANARYvalue0123456789\n";
+        let err = AhmaConfig::parse(text).unwrap_err();
+        assert!(
+            !err.contains("CANARYvalue0123456789"),
+            "the parse error quotes the key"
+        );
+        assert!(err.contains("line 3"), "{err}");
+        assert!(err.contains("`api_key = <not shown>`"), "{err}");
+        assert!(!err.contains('\n'), "one line: {err}");
+
+        // The same error on a line that names no secret still shows the line.
+        let err = AhmaConfig::parse("[providers.work]\nbase_url = \"https://example.com/v1\n")
+            .unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(err.contains("base_url = "), "{err}");
+    }
+
+    #[test]
+    fn a_config_line_that_names_a_secret_is_shown_without_its_value() {
+        for (line, shown) in [
+            ("api_key = \"x", "api_key = <not shown>"),
+            ("require_token=\"x\"", "require_token = <not shown>"),
+            (
+                "headers = { Authorization = \"Bearer x\" }",
+                "headers = <not shown>",
+            ),
+            ("PASSWORD = 'x'", "PASSWORD = <not shown>"),
+            // A URL with credentials in it, under a name that says nothing.
+            (
+                "base_url = \"https://user:pw@example.com/v1",
+                "base_url = <not shown>",
+            ),
+            (
+                "base_url = \"https://example.com/v1",
+                "base_url = \"https://example.com/v1",
+            ),
+            // No `=`: a continued value. Nothing of it is shown.
+            ("my-secret-continues\"", "<not shown>"),
+            // A table header is a name, never a value.
+            ("[keybindings]", "[keybindings]"),
+            ("[tools]", "[tools]"),
+            ("timeout_secs = abc", "timeout_secs = abc"),
+        ] {
+            assert_eq!(shown_config_line(line), shown, "{shown}");
+        }
+    }
+
     #[test]
     fn interpolate_default_used_when_var_unset() {
         unsafe {
@@ -6026,6 +6213,47 @@ timeout_secs = 600
             err.to_string()
         );
         assert!(err.to_string().contains("TOML parse error at line 4"));
+    }
+
+    /// `auth.require_token` is the secret a settings file can hold. A parse
+    /// error on its line is reported without the value, in the one-line
+    /// summary a hooked command's refusal carries and in the full report the
+    /// startup path prints.
+    #[test]
+    fn a_settings_parse_error_does_not_quote_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[auth]\nrequire_token = \"CANARYvalue0123456789\n").unwrap();
+        let err = AhmaSettings::load_from_checked(&path).unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert_eq!(
+            err.source_line.as_deref(),
+            Some("require_token = <not shown>")
+        );
+        for (n, text) in [err.summary(), err.to_string()].iter().enumerate() {
+            assert!(
+                !text.contains("CANARYvalue0123456789"),
+                "report {n} quotes the token"
+            );
+            assert!(text.contains("line 2"), "{text}");
+        }
+        let text =
+            AhmaSettings::parse("[auth]\nrequire_token = \"CANARYvalue0123456789\n").unwrap_err();
+        assert!(
+            !text.contains("CANARYvalue0123456789"),
+            "the parse error quotes the token"
+        );
+
+        // A value of the wrong type is repeated by the parser in its reason.
+        std::fs::write(&path, "[auth]\nrequire_token = 9988776655443322\n").unwrap();
+        let err = AhmaSettings::load_from_checked(&path).unwrap_err();
+        for (n, text) in [err.summary(), err.to_string()].iter().enumerate() {
+            assert!(
+                !text.contains("9988776655443322"),
+                "report {n} repeats the value in its reason"
+            );
+            assert!(text.contains("line 2"), "{text}");
+        }
     }
 
     /// Regression: a settings file that cannot be *read* because access is

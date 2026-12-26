@@ -73,7 +73,13 @@ impl TuiSessionConfig {
             return Ok(None);
         }
         let content = std::fs::read_to_string(&path)?;
-        let config: Self = toml::from_str(&content)?;
+        let config: Self = toml::from_str(&content).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to parse {}: {}",
+                path.display(),
+                ahma_common::config::toml_error_summary(&content, &e)
+            )
+        })?;
         Ok(Some(config))
     }
 
@@ -92,6 +98,26 @@ impl TuiSessionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A parse error names the line and never quotes a URL that carries
+    /// credentials (root SPEC R-CFG6.5).
+    #[test]
+    fn a_parse_error_does_not_quote_a_url_with_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ahma")).unwrap();
+        std::fs::write(
+            dir.path().join(".ahma").join("session.toml"),
+            "provider_url = \"https://user:CANARYvalue0123456789@example.com\n",
+        )
+        .unwrap();
+        let err = TuiSessionConfig::load(dir.path()).expect_err("the file does not parse");
+        let text = format!("{err:#}");
+        assert!(
+            !text.contains("CANARYvalue0123456789"),
+            "the error quotes the URL"
+        );
+        assert!(text.contains("line 1"), "{text}");
+    }
 
     fn llm(url: &str, model: &str) -> WindowLlmConfig {
         WindowLlmConfig {
