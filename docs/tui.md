@@ -133,7 +133,11 @@ The in-app help (`/help`, or `?` on an empty box) and the footer are
 generated from the same table the key bindings are tested against, so what they
 say is what the keys do. No letter is a key in the message box, the work list
 or the log pane: a letter is the start of a message wherever the keyboard is,
-and what the list and the pane do is a command. The most useful keys:
+and what the list and the pane do is a command. On Windows, where AltGr is
+reported as Ctrl+Alt, a character typed with it (`@`, `{`, `\` on a Nordic or
+German layout) is text wherever text is typed. This has not yet been checked on
+a Windows console: if `@` or `{` does not appear, please report it. The most
+useful keys:
 
 | Key | Action |
 |-----|--------|

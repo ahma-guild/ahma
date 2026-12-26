@@ -34,7 +34,7 @@ pub enum Action {
     InputChar(char),
     /// A character typed while the work list or the log pane has the
     /// keyboard: the keyboard goes to the box and the character is typed
-    /// there (SPEC R24.15.8).
+    /// there (SPEC R24.15.8), with AltGr or without (SPEC R24.15.10).
     TypeInBox(char, crossterm::event::KeyModifiers),
     /// Backspace in the chat input box.
     InputBackspace,
@@ -93,6 +93,35 @@ pub struct KeyDoc {
 const NONE: KeyModifiers = KeyModifiers::NONE;
 const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+/// Ctrl and Alt held together: how the Windows console reports AltGr.
+const ALTGR: KeyModifiers = CTRL.union(KeyModifiers::ALT);
+
+/// Whether the terminal this build reads reports a character typed with
+/// AltGr as Ctrl+Alt with that character (SPEC R24.15.10). The Windows
+/// console does: `@` on a Nordic or German layout arrives as `Char('@')`
+/// with CONTROL | ALT. No other terminal does: there AltGr text arrives with
+/// no modifier, and Ctrl+Alt with a character is a chord somebody pressed.
+pub(crate) const ALTGR_IS_CTRL_ALT: bool = cfg!(windows);
+
+/// The key as a text field takes it (SPEC R24.15.10): a character typed with
+/// AltGr is that character, without the Ctrl+Alt it was reported under.
+/// Shift stays, and every other key comes back as it was.
+///
+/// For the places that take text, and no other: a question is answered by a
+/// key pressed alone, so its handlers are given the key as it came.
+pub fn as_typed(key: KeyEvent) -> KeyEvent {
+    as_typed_where(key, ALTGR_IS_CTRL_ALT)
+}
+
+fn as_typed_where(mut key: KeyEvent, altgr_is_ctrl_alt: bool) -> KeyEvent {
+    if altgr_is_ctrl_alt
+        && matches!(key.code, KeyCode::Char(c) if !c.is_control())
+        && key.modifiers.difference(SHIFT) == ALTGR
+    {
+        key.modifiers = key.modifiers.intersection(SHIFT);
+    }
+    key
+}
 
 /// The single source for every key the help overlay and footer mention. The
 /// help used to be hand-written next to the bindings and drifted: it said Enter
@@ -345,6 +374,8 @@ fn map_chat_input_key(key: KeyEvent) -> Action {
     use KeyCode::*;
     use KeyModifiers as KM;
 
+    let key = as_typed(key);
+
     match (key.code, key.modifiers) {
         // Submit with Enter (no modifier).
         (Enter, KM::NONE) => Action::InputSubmit,
@@ -372,6 +403,8 @@ fn map_chat_input_key(key: KeyEvent) -> Action {
 fn map_navigator_key(key: KeyEvent) -> Action {
     use KeyCode::*;
     use KeyModifiers as KM;
+
+    let key = as_typed(key);
 
     match (key.code, key.modifiers) {
         (Char('c'), KM::CONTROL) => Action::Quit,
@@ -466,12 +499,14 @@ fn map_global_key(key: KeyEvent, focus: Focus) -> Action {
     // Neither the work list nor the log pane has letter keys: what is typed
     // there is for the box (SPEC R24.15.8). Space is not the start of a
     // message: in the work list it unfolds a row, in the log pane it does
-    // nothing. So no arm below is a letter.
-    if let Char(c) = key.code
+    // nothing. So no arm below is a letter. Only this decision reads the key
+    // as typed (SPEC R24.15.10): Space with AltGr still unfolds nothing.
+    let typed = as_typed(key);
+    if let Char(c) = typed.code
         && c != ' '
-        && (key.modifiers == KM::NONE || key.modifiers == KM::SHIFT)
+        && (typed.modifiers == KM::NONE || typed.modifiers == KM::SHIFT)
     {
-        return Action::TypeInBox(c, key.modifiers);
+        return Action::TypeInBox(c, typed.modifiers);
     }
 
     match (key.code, key.modifiers) {
@@ -1200,6 +1235,173 @@ mod files_view_tests {
                 ),
                 Action::Quit
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod altgr_tests {
+    use super::*;
+    use crate::state::{CommandNavigator, Focus, ModalState};
+
+    /// What a Nordic or German layout types with AltGr, and a letter and a
+    /// digit that other layouts put there.
+    const ALTGR_TEXT: &str = "@{[]}\\|~$€µą2";
+
+    /// The key the Windows console reports for a character typed with AltGr.
+    fn altgr(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), ALTGR)
+    }
+
+    fn parts(key: KeyEvent) -> (KeyCode, KeyModifiers) {
+        (key.code, key.modifiers)
+    }
+
+    /// A character typed with AltGr is that character (SPEC R24.15.10). The
+    /// Windows console reports it as Ctrl+Alt with the character; read as a
+    /// chord, `@` and `{` were typed nowhere.
+    #[test]
+    fn a_character_typed_with_altgr_is_that_character() {
+        for c in ALTGR_TEXT.chars().chain([' ']) {
+            assert_eq!(
+                parts(as_typed_where(altgr(c), true)),
+                (KeyCode::Char(c), KeyModifiers::NONE),
+                "{c:?}"
+            );
+        }
+        // Shift stays: it is how the character was typed, as without AltGr.
+        let shifted = KeyEvent::new(KeyCode::Char('Ä'), ALTGR.union(SHIFT));
+        assert_eq!(
+            parts(as_typed_where(shifted, true)),
+            (KeyCode::Char('Ä'), KeyModifiers::SHIFT)
+        );
+    }
+
+    /// Only Ctrl and Alt together, on a character, is AltGr. Every other key
+    /// comes back as it was pressed.
+    #[test]
+    fn a_key_that_is_not_an_altgr_character_is_left_alone() {
+        for key in [
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('C'), CTRL.union(SHIFT)),
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('@'), ALTGR.union(KeyModifiers::SUPER)),
+            KeyEvent::new(KeyCode::Char('\u{3}'), ALTGR),
+            KeyEvent::new(KeyCode::Left, ALTGR),
+            KeyEvent::new(KeyCode::Enter, ALTGR),
+            KeyEvent::new(KeyCode::Backspace, ALTGR),
+        ] {
+            assert_eq!(parts(as_typed_where(key, true)), parts(key), "{key:?}");
+        }
+    }
+
+    /// Off Windows a character never arrives as Ctrl+Alt unless somebody held
+    /// Ctrl and Alt: there the chord stays a chord.
+    #[test]
+    fn where_altgr_is_not_ctrl_alt_the_chord_stays_a_chord() {
+        for c in ALTGR_TEXT.chars().chain(['b', 't', ' ']) {
+            assert_eq!(
+                parts(as_typed_where(altgr(c), false)),
+                parts(altgr(c)),
+                "{c:?}"
+            );
+        }
+    }
+
+    /// In the work list and the log pane an AltGr character is the start of
+    /// a message like any other (SPEC R24.15.8, R24.15.10). Where AltGr is
+    /// not reported as Ctrl+Alt, the same key is a chord and does nothing.
+    #[test]
+    fn an_altgr_character_starts_a_message_from_the_list_and_the_pane() {
+        for focus in [Focus::Work, Focus::Log] {
+            for c in ALTGR_TEXT.chars() {
+                let want = if ALTGR_IS_CTRL_ALT {
+                    Action::TypeInBox(c, KeyModifiers::NONE)
+                } else {
+                    Action::Unknown
+                };
+                assert_eq!(
+                    map_key(altgr(c), focus, &ModalState::None),
+                    want,
+                    "{c:?} in {focus:?}"
+                );
+            }
+            // Space typed with AltGr starts no message and unfolds no row.
+            assert_eq!(
+                map_key(altgr(' '), focus, &ModalState::None),
+                Action::Unknown,
+                "{focus:?}"
+            );
+        }
+    }
+
+    /// The commands and the box take it as text too.
+    #[test]
+    fn an_altgr_character_is_text_in_the_commands_and_the_box() {
+        let navigator = ModalState::Navigator(CommandNavigator::default());
+        for c in ALTGR_TEXT.chars() {
+            let (in_commands, in_box) = if ALTGR_IS_CTRL_ALT {
+                (Action::NavChar(c), Action::InputChar(c))
+            } else {
+                (Action::Unknown, Action::Unknown)
+            };
+            assert_eq!(
+                map_key(altgr(c), Focus::Chat, &navigator),
+                in_commands,
+                "{c:?}"
+            );
+            assert_eq!(
+                map_key(altgr(c), Focus::Chat, &ModalState::None),
+                in_box,
+                "{c:?}"
+            );
+        }
+    }
+
+    /// Ctrl-C is not text anywhere, and a view that takes no text has no
+    /// AltGr keys: `q` and `c` of the operation view are keys pressed alone.
+    #[test]
+    fn chords_and_viewer_keys_are_as_they_were() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let navigator = ModalState::Navigator(CommandNavigator::default());
+        for (focus, modal) in [
+            (Focus::Work, ModalState::None),
+            (Focus::Log, ModalState::None),
+            (Focus::Chat, ModalState::None),
+            (Focus::Chat, navigator),
+        ] {
+            assert_eq!(map_key(ctrl_c, focus, &modal), Action::Quit, "{focus:?}");
+            assert_eq!(
+                map_key(
+                    KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+                    focus,
+                    &modal
+                ),
+                Action::Unknown,
+                "Ctrl-X in {focus:?}"
+            );
+        }
+
+        let detail = ModalState::OperationDetail(crate::state::OperationDetailState {
+            op_id: "op_1".into(),
+            instance_id: None,
+            scroll: 0,
+        });
+        let log_files = ModalState::LogFiles { selected: 0 };
+        let root = tempfile::tempdir().unwrap();
+        let (files, _) = crate::files::FilesState::open(root.path(), "").unwrap();
+        let files = ModalState::Files(files);
+        for modal in [&detail, &log_files, &files] {
+            for c in ['q', 'c', 'j', 'k', '@'] {
+                assert_eq!(
+                    map_key(altgr(c), Focus::Work, modal),
+                    Action::Unknown,
+                    "AltGr {c:?}"
+                );
+            }
         }
     }
 }
