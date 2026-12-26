@@ -4616,7 +4616,8 @@ fn draw_scope_grant_modal(frame: &mut Frame, state: &AppState, theme: &Theme, ar
     let Some(gate) = &state.scope_grant else {
         return;
     };
-    let body = ahma_common::grant_prompt::render(&gate.request);
+    // After a saving key, the settings section is that answer's own row.
+    let body = gate.prompt_body();
 
     let waiting = state.scope_grant_queue.len();
     let title = if waiting == 0 {
@@ -4676,7 +4677,7 @@ fn build_scope_grant_body(
         theme.success().bold(),
     ))];
     // The exact settings line (R-PERM.2): a saving answer is taken only while
-    // this whole section is on screen (R-PERM.3.5).
+    // this whole section is on screen, showing that answer's row (R-PERM.3.5).
     let mut save_section = None;
     for section in &body.sections {
         if !gate.show_detail && !compact_headings.contains(&section.heading.as_str()) {
@@ -7790,6 +7791,55 @@ mod tests {
                 "`{line}` must be on screen:\n{screen}"
             );
         }
+    }
+
+    /// R-PERM.3.4, R-PERM.3.5: after a saving key the section on screen is
+    /// that answer's own row, and it is reported seen like any other. No
+    /// write was refused here, so the minimum is read-only: the section used
+    /// to say `access = "ro"`, with no expiry, whichever key was pressed.
+    #[test]
+    fn the_settings_section_shows_the_pressed_answers_row() {
+        use ahma_common::scope_grant::GrantDecision;
+        let mut gate = full_scope_grant_gate();
+        gate.request.context.write_denied = false;
+        gate.show_detail = true;
+        gate.reveal_save_line = true;
+        let draw = |gate: &crate::state::ScopeGrantGate| {
+            let (rows, view) = render_scope_grant(gate.clone(), 80, 24);
+            (rows.join("\n"), view)
+        };
+
+        // Before any saving key: one row, named, and how the others differ.
+        let (screen, _) = draw(&gate);
+        for line in [
+            "for the answer \"read-only, always\"",
+            "access = \"ro\"",
+            "A read-write answer writes access = \"rw\"",
+        ] {
+            assert!(screen.contains(line), "`{line}`:\n{screen}");
+        }
+
+        gate.save_line_for = Some(GrantDecision::GrantRw);
+        let (screen, view) = draw(&gate);
+        assert!(view.save_line_visible, "{screen}");
+        for line in ["for the answer \"read-write, always\"", "access = \"rw\""] {
+            assert!(screen.contains(line), "`{line}`:\n{screen}");
+        }
+        for never in ["access = \"ro\"", "expires_at"] {
+            assert!(!screen.contains(never), "`{never}`:\n{screen}");
+        }
+
+        gate.save_line_for = Some(GrantDecision::GrantRoLease);
+        let (screen, view) = draw(&gate);
+        assert!(view.save_line_visible, "{screen}");
+        for line in [
+            "for the answer \"read-only for 24 hours\"",
+            "access = \"ro\"",
+            "expires_at = <Unix seconds, 24 hours after you answer>",
+        ] {
+            assert!(screen.contains(line), "`{line}`:\n{screen}");
+        }
+        assert!(!screen.contains("access = \"rw\""), "{screen}");
     }
 
     /// A wrapped body line continues under its first character, not at the

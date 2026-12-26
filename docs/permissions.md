@@ -55,7 +55,9 @@ the evidence line, how many times it has been asked), **what the agent says it
 needs** (its own words, shown as its claim), the **minimum** that would work
 (read-only unless a write was refused), **what a grant allows** every later command
 in that workspace to do, the **risk** (with observed facts, never file contents),
-and the exact settings line an "always" answer writes. In your IDE the choices are
+and the settings row a saved answer writes: the row of the narrowest "always" answer
+that would work, named as such, with one line on how a wider or a 24-hour answer
+differs (the other access; an `expires_at`). In your IDE the choices are
 buttons with those labels, deny first; in the TUI they are keys; in a terminal they
 are the two commands above. A client that cannot show a prompt is told to relay the
 body to you unchanged. Ahma raises at most five such questions per ten minutes per
@@ -154,7 +156,10 @@ A few deliberate details:
 | **always** | `~/.ahma/settings.toml`, until you revoke it. | `R` / `Y` | A cache your builds always need. |
 
 `n`, Enter and Esc deny. Only the 24-hour and always tiers touch disk. From the TUI and
-the CLI that happens only after you've seen the exact file and the exact line; Claude
+the CLI that happens only after you've seen the exact file and the exact line. In the
+TUI the first press of a saving key shows the row that answer writes (its own access,
+and for a 24-hour answer that it expires 24 hours after you answer), and only a second
+press of the same key saves it; a different saving key shows its own row first. Claude
 Code's own dialog is a yes/no, so a yes there is saved only when the run shows it helped,
 and never for another repository (above). A grant made or revoked in the file
 applies to a running server from its next command.

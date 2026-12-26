@@ -212,8 +212,9 @@ pub enum Refused {
     /// Typed ahead of the human reading it, or no surface has shown it yet
     /// (R-PERM.3.5, R-GUI.6). Denying never waits.
     NotArmed,
-    /// A saving answer: the first press brings the exact line into view; the
-    /// answer is taken once that was reported shown (R-PERM.3.5).
+    /// A saving answer: the first press brings the exact line that answer
+    /// writes into view; the same answer is taken once that was reported shown
+    /// (R-PERM.3.5). A different saving answer starts over with its own line.
     SaveLineNotShown,
     /// `Always` for a web host, or a saving answer to a link question: the
     /// first step shows the line it would write.
@@ -410,10 +411,15 @@ pub fn answer_scope_grant(
         return Err(Refused::NotArmed);
     }
     // A grant that is saved to settings is never given without the exact line
-    // it writes on screen: the first press scrolls that line into view, and a
-    // second saves only if it was shown whole.
-    if saving && !(gate.show_detail && gate.view.get().save_line_visible) {
-        crate::app::reveal_scope_grant_save_line(state);
+    // it writes on screen: the first press shows this answer's own line and
+    // scrolls it into view, and a second press of the same answer saves only
+    // if it was shown whole. The line on screen may be another answer's (a
+    // different access, or a lease's expiry), so that never counts as seen.
+    let line_shown = gate.save_line_for == Some(chosen.decision)
+        && gate.show_detail
+        && gate.view.get().save_line_visible;
+    if saving && !line_shown {
+        crate::app::reveal_scope_grant_save_line(state, chosen.decision);
         return Err(Refused::SaveLineNotShown);
     }
     crate::app::resolve_scope_grant(state, chosen.decision);
@@ -842,6 +848,145 @@ mod tests {
             answer(&mut state, "q", &saving),
             Err(Refused::SaveLineNotShown)
         );
+    }
+
+    /// The "If you choose always" section of the question on screen, as the
+    /// terminal and the page draw it.
+    fn settings_section(state: &AppState) -> String {
+        state
+            .scope_grant
+            .as_ref()
+            .expect("a question is on screen")
+            .prompt_body()
+            .sections
+            .into_iter()
+            .find(|s| s.heading == "If you choose always")
+            .expect("every question has the section")
+            .body
+    }
+
+    /// The surface reports the settings section whole on screen.
+    fn line_shown(state: &mut AppState, id: &str) {
+        report(
+            state,
+            Report::GateSaveLine {
+                decision_id: id.into(),
+                visible: true,
+            },
+        );
+    }
+
+    /// R-PERM.3.4, R-PERM.3.5: the line a saving key shows is that answer's
+    /// own. Read+write was asked for and no write was refused, so the minimum
+    /// is read-only: the line used to say `access = "ro"` whatever was pressed,
+    /// and a read-write answer then wrote `rw`.
+    #[test]
+    fn a_saving_key_shows_the_line_that_answer_writes() {
+        let mut state = state(Capabilities::terminal());
+        ask(&mut state, "q");
+        read(&mut state);
+        assert!(
+            settings_section(&state).contains("access = \"ro\"\n"),
+            "at rest: the narrowest always answer's row"
+        );
+
+        assert_eq!(
+            answer(&mut state, "q", "read-write"),
+            Err(Refused::SaveLineNotShown)
+        );
+        let section = settings_section(&state);
+        assert!(section.contains("access = \"rw\"\n"), "{section}");
+        assert!(!section.contains("access = \"ro\""), "{section}");
+        assert!(!section.contains("expires_at"), "always: {section}");
+
+        // A 24-hour answer also shows that it expires.
+        assert_eq!(
+            answer(&mut state, "q", "read-write-24h"),
+            Err(Refused::SaveLineNotShown)
+        );
+        let section = settings_section(&state);
+        assert!(section.contains("access = \"rw\"\n"), "{section}");
+        assert!(section.contains("\nexpires_at = "), "{section}");
+    }
+
+    /// R-PERM.3.5: the second press must be the same answer. Read-write then
+    /// read-write saves. Read-write then read-only saves nothing: it shows the
+    /// read-only line, which has not been on screen, and needs its own second
+    /// press. Before, the second key saved whatever it was, on the strength of
+    /// a line shown for the first.
+    #[test]
+    fn only_a_second_press_of_the_same_saving_answer_saves() {
+        let mut state = state(Capabilities::terminal());
+        ask(&mut state, "same");
+        read(&mut state);
+        assert_eq!(
+            answer(&mut state, "same", "read-write"),
+            Err(Refused::SaveLineNotShown)
+        );
+        line_shown(&mut state, "same");
+        assert_eq!(answer(&mut state, "same", "read-write"), Ok(()));
+        assert!(state.scope_grant.is_none(), "saved by the second press");
+
+        ask(&mut state, "other");
+        read(&mut state);
+        assert_eq!(
+            answer(&mut state, "other", "read-write"),
+            Err(Refused::SaveLineNotShown)
+        );
+        line_shown(&mut state, "other");
+        assert_eq!(
+            answer(&mut state, "other", "read-only"),
+            Err(Refused::SaveLineNotShown),
+            "another answer's line was shown, not this one's"
+        );
+        let gate = state.scope_grant.as_ref().expect("nothing was saved");
+        assert_eq!(gate.save_line_for, Some(GrantDecision::GrantRo));
+        assert!(
+            !gate.view.get().save_line_visible,
+            "the read-only line has not been drawn yet"
+        );
+        let section = settings_section(&state);
+        assert!(section.contains("access = \"ro\"\n"), "{section}");
+        assert!(!section.contains("access = \"rw\""), "{section}");
+
+        // Going back is another change: read-write needs its line shown again.
+        assert_eq!(
+            answer(&mut state, "other", "read-write"),
+            Err(Refused::SaveLineNotShown)
+        );
+        line_shown(&mut state, "other");
+        assert_eq!(
+            answer(&mut state, "other", "read-only"),
+            Err(Refused::SaveLineNotShown)
+        );
+
+        // Its own line shown, its own second press: saved.
+        line_shown(&mut state, "other");
+        assert_eq!(answer(&mut state, "other", "read-only"), Ok(()));
+        assert!(state.scope_grant.is_none());
+    }
+
+    /// `?` puts the section back to what every surface shows, so a saving key
+    /// pressed before it starts over.
+    #[test]
+    fn toggling_the_detail_forgets_which_answers_line_was_shown() {
+        let mut state = state(Capabilities::terminal());
+        ask(&mut state, "q");
+        read(&mut state);
+        let _ = answer(&mut state, "q", "read-write");
+        assert_eq!(
+            state.scope_grant.as_ref().unwrap().save_line_for,
+            Some(GrantDecision::GrantRw)
+        );
+        apply(
+            &mut state,
+            Intent::ToggleScopeGrantDetail {
+                decision_id: "q".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(state.scope_grant.as_ref().unwrap().save_line_for, None);
+        assert!(settings_section(&state).contains("access = \"ro\"\n"));
     }
 
     fn op(id: &str) -> crate::state::Operation {

@@ -594,7 +594,8 @@ pub fn gates(state: &AppState) -> Gates {
         + state.approval.iter().count();
 
     let top = if let Some(gate) = &state.scope_grant {
-        let body = ahma_common::grant_prompt::render(&gate.request);
+        // The body the terminal draws, settings section included (R-PERM.3.4).
+        let body = gate.prompt_body();
         Some(Gate::Scope {
             decision_id: clean(&gate.decision_id),
             title: clean(&body.title),
@@ -2197,6 +2198,53 @@ mod tests {
             options[0].allowed && !options[0].granting,
             "deny is always there"
         );
+    }
+
+    /// R-PERM.3.4: the page's settings section is the terminal's, from the
+    /// same function. Before a saving answer it names the one row it shows;
+    /// after a saving key in a session that may save, it is that answer's own
+    /// row. No write was refused, so the minimum is read-only, and the section
+    /// used to say `access = "ro"` for a read-write answer.
+    #[test]
+    fn a_questions_settings_section_is_the_one_the_terminal_draws() {
+        use ahma_common::scope_grant::GrantDecision;
+        fn settings_section(state: &AppState) -> String {
+            let Some(Gate::Scope { sections, .. }) = gates(state).top else {
+                panic!("a scope question")
+            };
+            sections
+                .into_iter()
+                .find(|s| s.heading == "If you choose always")
+                .expect("every question has the section")
+                .body
+        }
+
+        let mut terminal = state();
+        scope_gate(&mut terminal);
+        let at_rest = settings_section(&terminal);
+        assert_eq!(
+            at_rest,
+            terminal
+                .scope_grant
+                .as_ref()
+                .unwrap()
+                .prompt_body()
+                .sections
+                .last()
+                .unwrap()
+                .body
+        );
+        assert!(
+            at_rest.contains("for the answer \"read-only, always\""),
+            "{at_rest}"
+        );
+        assert!(at_rest.contains("access = \"ro\"\n"), "{at_rest}");
+
+        terminal.scope_grant.as_mut().unwrap().save_line_for = Some(GrantDecision::GrantRwLease);
+        let chosen = settings_section(&terminal);
+        assert!(chosen.contains("access = \"rw\"\n"), "{chosen}");
+        assert!(chosen.contains("\nexpires_at = "), "{chosen}");
+        assert!(!chosen.contains("access = \"ro\""), "{chosen}");
     }
 
     #[test]

@@ -26,9 +26,10 @@ Risk
   - directory with 12 entries
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-write, always":
   [[sandbox.persistent_scopes]]
   path = "/Users/u/Library/Caches/sccache"
   access = "rw"
   workspace = "/Users/u/github/proj"
+  A read-only answer writes access = "ro"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /Users/u/Library/Caches/sccache

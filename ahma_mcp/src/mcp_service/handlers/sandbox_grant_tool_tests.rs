@@ -834,11 +834,12 @@ Risk
   not assessed (no live scope to compare against)
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-only, always":
   [[sandbox.persistent_scopes]]
   path = "/cache/x"
   access = "ro"
   workspace = "<this workspace>"
+  A read-write answer writes access = "rw"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /cache/x
 
 A human can also run:
@@ -876,11 +877,12 @@ Risk
   not assessed (no live scope to compare against)
 
 If you choose always
-  ~/.ahma/settings.toml gets:
+  ~/.ahma/settings.toml gets, for the answer "read-only, always":
   [[sandbox.persistent_scopes]]
   path = "/cache/x"
   access = "ro"
   workspace = "<this workspace>"
+  A read-write answer writes access = "rw"; a 24-hour answer adds expires_at.
   Revoke any time with: ahma sandbox revoke /cache/x
 
 A human can also run:
