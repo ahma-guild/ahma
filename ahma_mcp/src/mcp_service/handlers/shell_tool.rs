@@ -550,32 +550,41 @@ impl ShellRunner {
 /// The arguments a `run_terminal_command` call records in the task vault's
 /// audit log (`args_summary`), serialized rather than formatted: a command
 /// holds quotes and backslashes, and the line must stay JSON whatever it holds.
+///
+/// Every string is redacted and cut before it is serialized, by the function
+/// and to the lengths the execution audit log uses
+/// (`adapter::audit::redact_and_bound`): a command line can hold a secret,
+/// and the vault's `audit.jsonl` is a file a sandboxed command can read.
+/// Before, not after: redacting the serialized text can take a closing quote
+/// with the value and leave a line no JSON reader accepts.
 #[derive(serde::Serialize)]
-struct VaultArgs<'a> {
-    working_directory: &'a str,
-    command: &'a str,
+struct VaultArgs {
+    working_directory: String,
+    command: String,
     /// Written for a terminal or session call (as `null` when it has none),
     /// left out of a plain one, as before.
     #[serde(skip_serializing_if = "Option::is_none")]
-    session_id: Option<Option<&'a str>>,
+    session_id: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pty: Option<bool>,
 }
 
-impl<'a> VaultArgs<'a> {
-    fn new(working_directory: &'a str, command: &'a str) -> Self {
+impl VaultArgs {
+    fn new(working_directory: &str, command: &str) -> Self {
+        use crate::adapter::audit::{MAX_COMMAND_CHARS, MAX_WORKING_DIR_CHARS, redact_and_bound};
         Self {
-            working_directory,
-            command,
+            working_directory: redact_and_bound(working_directory, MAX_WORKING_DIR_CHARS),
+            command: redact_and_bound(command, MAX_COMMAND_CHARS),
             session_id: None,
             pty: None,
         }
     }
 
     /// The fields a terminal or session call adds.
-    fn special(self, runner: &'a ShellRunner) -> Self {
+    fn special(self, runner: &ShellRunner) -> Self {
+        use crate::adapter::audit::{MAX_ARGS_SUMMARY_CHARS, redact_and_bound};
         let (session_id, pty) = match runner {
-            ShellRunner::Session(id) => (Some(id.as_str()), false),
+            ShellRunner::Session(id) => (Some(redact_and_bound(id, MAX_ARGS_SUMMARY_CHARS)), false),
             ShellRunner::Pty => (None, true),
         };
         Self {
@@ -586,7 +595,7 @@ impl<'a> VaultArgs<'a> {
     }
 
     fn to_json(&self) -> String {
-        // Serializing borrowed strings and a bool cannot fail.
+        // Serializing strings and a bool cannot fail.
         serde_json::to_string(self).unwrap_or_default()
     }
 }
@@ -637,6 +646,84 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The vault's audit line held the command as typed: a secret on the
+    /// command line, whatever its length. What is written is redacted as the
+    /// execution audit log's is, and is still JSON. The values are fixtures,
+    /// in two shapes the redaction rules know; the second ends the command,
+    /// where redacting the serialized text would take the closing quote.
+    #[tokio::test]
+    async fn a_secret_in_a_command_does_not_reach_the_vault_audit_file() {
+        use super::VaultArgs;
+        let secrets = ["CANARYvalue0123456789", "CANARYvalue9876543210"];
+        let commands = [
+            format!(
+                "curl -H \"Authorization: Bearer {}\" https://example.com",
+                secrets[0]
+            ),
+            format!("./deploy --now DEPLOY_API_KEY={}", secrets[1]),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        for command in &commands {
+            for summary in [
+                VaultArgs::new("/w", command).to_json(),
+                VaultArgs::new("/w", command)
+                    .special(&super::ShellRunner::Pty)
+                    .to_json(),
+            ] {
+                let parsed: Value =
+                    serde_json::from_str(&summary).expect("a redacted summary is JSON");
+                assert!(
+                    parsed["command"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("[REDACTED]")),
+                    "the command says a value was removed"
+                );
+                AhmaMcpService::append_tool_call_event(
+                    &path,
+                    "op1",
+                    "run_terminal_command",
+                    &summary,
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let content = tokio::fs::read_to_string(&path).await.unwrap();
+        for (i, secret) in secrets.iter().enumerate() {
+            assert!(
+                !content.contains(secret),
+                "value {i} reached the vault audit line"
+            );
+        }
+    }
+
+    /// Each string on the vault's audit line has a limit, the execution audit
+    /// log's: a command, a directory or a session id of any length was
+    /// written whole.
+    #[test]
+    fn vault_args_are_bounded() {
+        use super::VaultArgs;
+        use crate::adapter::audit::{
+            MAX_ARGS_SUMMARY_CHARS, MAX_COMMAND_CHARS, MAX_WORKING_DIR_CHARS,
+        };
+        let long = "x".repeat(50_000);
+        let text = VaultArgs::new(&long, &long)
+            .special(&super::ShellRunner::Session(long.clone()))
+            .to_json();
+        let parsed: Value = serde_json::from_str(&text).expect("a cut summary is JSON");
+        let chars = |field: &str| {
+            parsed[field]
+                .as_str()
+                .map_or(usize::MAX, |s| s.chars().count())
+        };
+        // The marker that says a value was cut is a few characters more.
+        let marker = 20;
+        assert!(chars("command") <= MAX_COMMAND_CHARS + marker);
+        assert!(chars("working_directory") <= MAX_WORKING_DIR_CHARS + marker);
+        assert!(chars("session_id") <= MAX_ARGS_SUMMARY_CHARS + marker);
     }
 
     /// Concatenate all text content of a `CallToolResult` into one String.
@@ -1036,6 +1123,65 @@ mod tests {
             assert_eq!(in_vault, in_exec_log, "{mode}: one id for one command");
         }
         let _ = mcp.client.cancel().await;
+    }
+
+    /// A command with a secret on its line, run in a task vault: the vault's
+    /// `audit.jsonl` records the call on the synchronous path and on the
+    /// asynchronous one, and neither line holds the value. Both held the
+    /// command as typed. The value is a fixture.
+    #[tokio::test]
+    async fn a_secret_on_a_command_line_stays_out_of_the_vault_audit_file_on_every_path() {
+        let audit_dir = tempfile::tempdir().unwrap();
+        // First caller wins; this test reads only the vault's log.
+        let _ = crate::adapter::audit::set_audit_log_path(audit_dir.path().join("audit.jsonl"));
+        let vault = tempfile::tempdir().unwrap();
+        let mcp = create_in_process_mcp_empty()
+            .await
+            .expect("in-process MCP pair must build");
+        mcp.service.set_app_config(Arc::new(AppConfig {
+            task_vault: Some(vault.path().to_path_buf()),
+            ..AppConfig::default()
+        }));
+
+        let secret = "CANARYvalue0123456789";
+        let calls = [
+            ("redacted_sync_marker", "Synchronous"),
+            ("redacted_async_marker", "AsyncResultPush"),
+        ];
+        for (marker, mode) in calls {
+            let params = CallToolRequestParams::new(Cow::Borrowed("run_terminal_command"))
+                .with_arguments(args_of(json!({
+                    "command": format!("echo {marker} DEPLOY_API_KEY={secret}"),
+                    "execution_mode": mode,
+                })));
+            let result = tokio::time::timeout(
+                TestTimeouts::get(TimeoutCategory::ToolCall),
+                mcp.client.call_tool(params),
+            )
+            .await
+            .expect("call_tool must not time out")
+            .expect("the call runs");
+            assert!(
+                !result.is_error.unwrap_or(false),
+                "{mode}: the call succeeds"
+            );
+        }
+        let _ = mcp.client.cancel().await;
+
+        let text = tokio::fs::read_to_string(vault.path().join("audit.jsonl"))
+            .await
+            .expect("the vault has an audit log");
+        for (marker, mode) in calls {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(marker) && line.contains("\"type\":\"tool_call\"")),
+                "{mode}: the vault records the call"
+            );
+        }
+        assert!(
+            !text.contains(secret),
+            "the value reached the vault audit file"
+        );
     }
 
     #[cfg(unix)]

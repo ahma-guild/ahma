@@ -361,7 +361,12 @@ fn truncate_chars(s: &str, max: usize) -> String {
 /// line first — a multi-line argument (a heredoc, a patch) must not be able to
 /// smuggle a secret past a rule by putting it on line two, nor break the JSONL
 /// invariant of one line per event.
-fn redact_and_bound(raw: &str, max: usize) -> String {
+///
+/// Crate-visible because this log is not the only audit file: the task vault's
+/// `audit.jsonl` and `web_egress.jsonl` hold the same kinds of text (a command,
+/// a directory, an address), and they pass it through this one function so the
+/// three files cannot drift apart.
+pub(crate) fn redact_and_bound(raw: &str, max: usize) -> String {
     let single_line = raw.replace(['\n', '\r'], " ");
     let redacted = crate::log_monitor::redact_sensitive_line(&single_line);
     truncate_chars(&redacted, max)

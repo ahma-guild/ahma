@@ -279,4 +279,8 @@ follows `--log-dir` / `log_dir`.
 - [permissions.md](permissions.md) — how a denial becomes a question, and how a
   grant is made.
 - [task-vault.md](task-vault.md) — the task-vault audit log, which uses the same
-  event envelope and field names for `tool_call` / `tool_complete`.
+  event envelope and field names for `tool_call` / `tool_complete`, and the same redaction
+  and length limits for `args_summary`.
+- [permissions.md](permissions.md#web-domains-and-redirects): `web_egress.jsonl`, the record
+  of `fetch_webpage` requests in the same directory, which keeps an address in the form
+  `link_opened` does.

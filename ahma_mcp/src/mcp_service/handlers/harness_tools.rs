@@ -582,7 +582,7 @@ impl AhmaMcpService {
         // Every request is audited (R-WEB.9).
         let redirect_guard = {
             use crate::egress::web_audit::{self, FetchAction};
-            use ahma_common::web_policy::{WebDecision, WebPolicy, url_coordinates};
+            use ahma_common::web_policy::{WebDecision, WebPolicy};
 
             let settings = ahma_common::config::AhmaSettings::load_async().await;
             let redirect_mode = settings.web.on_redirect_to_new_domain;
@@ -593,7 +593,7 @@ impl AhmaMcpService {
             let session_grants = self.web_approval.session_grants();
             let session_denies = self.web_approval.session_denies();
             let decision = policy.decide(url, &session_grants, &session_denies);
-            let domain = url_coordinates(url).map_or_else(|| url.to_string(), |(_, host, _)| host);
+            let domain = web_audit::domain_of(url);
             let ts = ahma_common::timestamp::rfc3339_local_now();
             web_audit::append(&web_audit::record(
                 "fetch_webpage",

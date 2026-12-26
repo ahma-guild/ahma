@@ -1443,7 +1443,7 @@ When a request is blocked under `default_policy = "deny"` and a TUI is attached:
 
 ### R-WEB.9: Audit log
 
-- **R-WEB.9.1**: Every outbound tool request (approved, denied, or passed through in `allow` mode) **must** be written to the session audit log with timestamp, tool, HTTP method, full URL, resolved domain, decision and matched pattern.
+- **R-WEB.9.1**: Every outbound tool request (approved, denied, or passed through in `allow` mode) **must** be written to the session audit log (today `web_egress.jsonl` in the log directory of R-LOG.1) with timestamp, tool, HTTP method, address, resolved domain, decision and matched pattern. **The log says where a request went, never what its address carried.** The address **must** be written in the audit form of R-LINK.9: scheme, host, port and path, and only the lengths of the query and the fragment. A user name and password **must** be left out, and the record says `credentials removed`. Signed links and tokens live in exactly those parts, and the log directory is by default inside the workspace, where a sandboxed command can read the file. An address ahma will not fetch (not `http` or `https`, or one that does not parse) **must** be written as its length only, with an empty domain, never as the text the tool received. What is written **must** pass through the redaction and the length bound of the execution audit log (R-HANDOFF.10). One function builds the form for this log and for the link broker's (`ahma_mcp::links::policy::audit_form_of`). The file is not yet rotated or swept: R-LOG.2 covers only the rolling logs.
 - **R-WEB.9.2**: Structured JSONL, in the same session log as filesystem scope-grant events:
   ```json
   {"ts":"2026-06-24T12:00:00Z","kind":"web_request","tool":"fetch_webpage",
