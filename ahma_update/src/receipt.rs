@@ -149,7 +149,7 @@ impl InstallReceipt {
              \x20 installed  sha256:{installed}: matches this file\n\
              The receipt is a local record, not a signature: whatever can rewrite this binary\n\
              can rewrite the receipt too. To check the release independently, run\n\
-             `gh attestation verify <release archive> --repo ahma-labs/ahma`, or reinstall\n\
+             `gh attestation verify <release archive> --repo ahma-guild/ahma`, or reinstall\n\
              with `ahma update --force`.",
             binary = binary.display(),
             receipt = receipt_path(binary).display(),

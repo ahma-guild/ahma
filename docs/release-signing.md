@@ -12,7 +12,7 @@ SHA-512 digests), verified against a public key pinned in `ahma`.
 ## Trust model
 
 ```
-ahma-labs/ahma main branch
+ahma-guild/ahma main branch
         │
         ▼
 GitHub Actions: build.yml
@@ -39,7 +39,7 @@ The attestation is:
 - **Keyless**: signed by an ephemeral X.509 certificate from Sigstore's Fulcio CA. The
   certificate is valid for ~10 minutes, exists only for the duration of the workflow run,
   and is cryptographically bound to the workflow's GitHub Actions OIDC identity
-  (`ahma-labs/ahma`, `refs/heads/main`). There is no private key to leak or rotate.
+  (`ahma-guild/ahma`, `refs/heads/main`). There is no private key to leak or rotate.
 - **Transparency-logged**: every attestation is recorded in Sigstore's Rekor append-only
   log. Anyone can audit it independently.
 - **Verifiable by standard tooling**: `gh attestation verify`, `cosign verify-attestation`,
@@ -69,7 +69,7 @@ It is called from three places:
 The verification flow:
 1. Compute the artifact's SHA-256 digest.
 2. Call the GitHub Attestation API:
-   `GET /repos/ahma-labs/ahma/attestations/sha256:{digest}`
+   `GET /repos/ahma-guild/ahma/attestations/sha256:{digest}`
 3. For each Sigstore bundle returned, require the signed in-toto statement to list
    that digest among its subjects. (A release attests the archive **and** the raw
    binary in one statement, so `ahma verify --self` matches a later subject than
@@ -79,10 +79,17 @@ The verification flow:
    the signing certificate must chain to a Fulcio CA, its embedded Signed
    Certificate Timestamp must verify against the CT-log keys, and the DSSE
    signature must verify over the envelope's pre-authentication encoding.
-5. Enforce the identity policy — all three of:
+5. Enforce the identity policy (SPEC R-SIGN.7) — all four of:
    - OIDC issuer (Fulcio OID `…57264.1.1`) is `https://token.actions.githubusercontent.com`,
-   - workflow repository (OID `…57264.1.5`) is exactly `ahma-labs/ahma`,
-   - the certificate SAN (`build_signer_uri`) is under `https://github.com/ahma-labs/ahma/`.
+   - the repository's id at GitHub (OID `…57264.1.15`) is `1357515553`,
+   - the id of the organization that owns it (OID `…57264.1.17`) is `325028426`,
+   - the workflow repository (OID `…57264.1.5`) is `ahma-guild/ahma` or the former
+     `ahma-labs/ahma`, and the certificate SAN (`build_signer_uri`) is under
+     `https://github.com/` and that same name.
+
+   The ids survive a rename and GitHub never gives them out again, so a release made
+   under the former name still verifies, and someone who registers that name cannot
+   sign for ahma.
 6. Bind the Rekor transparency-log entry to the bundle: it must record this payload
    hash, this signature and this signing certificate, and its `integratedTime` must
    fall inside the certificate's ~10-minute validity window.
@@ -167,7 +174,7 @@ two-family protection on every update from v0.24.0 onward, and whenever an alrea
 **Check a release yourself**, offline once downloaded, with an `ahma` that has the key pinned:
 
 ```bash
-gh release download v0.24.0 --repo ahma-labs/ahma -p 'RELEASE-MANIFEST*' -p 'ahma-release-linux-x86_64.tar.gz'
+gh release download v0.24.0 --repo ahma-guild/ahma -p 'RELEASE-MANIFEST*' -p 'ahma-release-linux-x86_64.tar.gz'
 ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig ahma-release-linux-x86_64.tar.gz
 ```
 
@@ -203,7 +210,7 @@ it: each build would need a secret that the next build's verifier already trusts
 2. Store the seed as the release secret, and copy it to one offline place:
 
    ```bash
-   gh secret set RELEASE_SIGNING_SEED --repo ahma-labs/ahma < ./release-seed
+   gh secret set RELEASE_SIGNING_SEED --repo ahma-guild/ahma < ./release-seed
    ```
 3. Pin the public key. In `ahma_update/src/verify/release_manifest.rs`, set `PINS` to the
    printed key, an id, and `required_from`: the version of the release that will ship
@@ -300,15 +307,26 @@ Any user or security team can verify a release artifact without installing ahma:
 **Using the `gh` CLI (recommended):**
 ```bash
 gh attestation verify ahma-release-linux-x86_64.tar.gz \
-  --repo ahma-labs/ahma
+  --repo ahma-guild/ahma
 ```
 
 **Programmatically** (for CI/CD pipelines):
 ```bash
 # Download and check attestation metadata
-gh api repos/ahma-labs/ahma/attestations/sha256:$(shasum -a 256 ahma | awk '{print $1}') \
+gh api repos/ahma-guild/ahma/attestations/sha256:$(shasum -a 256 ahma | awk '{print $1}') \
   | jq '.attestations[0].bundle.verificationMaterial.certificate.rawBytes' | base64 -d | openssl x509 -noout -text
 ```
+
+A release up to v0.24.0 was built when the repository was `ahma-labs/ahma`; its certificate
+says so, and `gh` compares the name. Read the ids in that certificate (the second command)
+or run `ahma verify` from v0.25.0 or later.
+
+## The move from `ahma-labs` to `ahma-guild`
+
+The organization was renamed in December 2026, after v0.24.0. An `ahma` up to v0.24.0
+accepts only releases signed under the former name, so its `ahma update` refuses v0.25.0 and
+later. Install once with the [install script](installation.md); from v0.25.0 on
+`ahma update` works again.
 
 ## Why provenance has no keys to rotate
 
@@ -320,7 +338,7 @@ Fulcio certificate** that:
 
 An attacker who compromises a developer machine gains nothing, because there is no
 long-lived private key anywhere. An attacker who compromises GitHub Actions would need to
-impersonate the exact OIDC identity of `ahma-labs/ahma` on `refs/heads/main` — which
+impersonate the exact OIDC identity of `ahma-guild/ahma` on `refs/heads/main` — which
 GitHub's OIDC service refuses to issue outside of a legitimate workflow run.
 
 This is about **provenance**. The [second signature](#a-second-signature-ml-dsa-87) is a
@@ -406,9 +424,9 @@ leg fails and names every missing secret. It never ships a signed but un-notariz
 
 ```bash
 security find-identity -v -p codesigning     # copy the "Developer ID Application: …" name
-base64 -i DeveloperID.p12 | gh secret set APPLE_DEVELOPER_ID_P12 --repo ahma-labs/ahma
-gh secret set APPLE_DEVELOPER_ID_P12_PASSWORD --repo ahma-labs/ahma    # prompts
-gh secret set APPLE_DEVELOPER_ID_NAME --repo ahma-labs/ahma \
+base64 -i DeveloperID.p12 | gh secret set APPLE_DEVELOPER_ID_P12 --repo ahma-guild/ahma
+gh secret set APPLE_DEVELOPER_ID_P12_PASSWORD --repo ahma-guild/ahma    # prompts
+gh secret set APPLE_DEVELOPER_ID_NAME --repo ahma-guild/ahma \
   --body 'Developer ID Application: Example Ltd (ABCDE12345)'
 rm DeveloperID.p12
 ```
@@ -425,9 +443,9 @@ rm DeveloperID.p12
 ```bash
 xcrun notarytool history --key AuthKey_ABC123DEFG.p8 \
   --key-id ABC123DEFG --issuer 00000000-0000-0000-0000-000000000000
-base64 -i AuthKey_ABC123DEFG.p8 | gh secret set APPLE_NOTARY_KEY_P8 --repo ahma-labs/ahma
-gh secret set APPLE_NOTARY_KEY_ID --repo ahma-labs/ahma --body ABC123DEFG
-gh secret set APPLE_NOTARY_ISSUER_ID --repo ahma-labs/ahma \
+base64 -i AuthKey_ABC123DEFG.p8 | gh secret set APPLE_NOTARY_KEY_P8 --repo ahma-guild/ahma
+gh secret set APPLE_NOTARY_KEY_ID --repo ahma-guild/ahma --body ABC123DEFG
+gh secret set APPLE_NOTARY_ISSUER_ID --repo ahma-guild/ahma \
   --body 00000000-0000-0000-0000-000000000000
 ```
 
@@ -474,7 +492,7 @@ security-tier setting must not be reachable from an environment a config file ca
 
 Alternatively, build from auditable source:
 ```bash
-cargo install --git https://github.com/ahma-labs/ahma ahma_bin --bin ahma --root ~/.local --locked
+cargo install --git https://github.com/ahma-guild/ahma ahma_bin --bin ahma --root ~/.local --locked
 ```
 
 ## AGPL + Sigstore: two-layer supply chain defence

@@ -1113,9 +1113,9 @@ mod tests {
 
     #[test]
     fn web_links_parse_and_open_as_their_serialization() {
-        let link = t("HTTPS://GitHub.com/ahma-labs/ahma/pull/12");
+        let link = t("HTTPS://GitHub.com/ahma-guild/ahma/pull/12");
         assert_eq!(link.host(), "github.com");
-        assert_eq!(link.as_str(), "https://github.com/ahma-labs/ahma/pull/12");
+        assert_eq!(link.as_str(), "https://github.com/ahma-guild/ahma/pull/12");
         assert_eq!(link.class(), HostClass::Public);
         assert_eq!(t("http://localhost:3000/").class(), HostClass::Local);
         // A path with characters a shell or LaunchServices could read

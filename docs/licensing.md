@@ -51,7 +51,7 @@ Sigstore-backed SLSA build-provenance attestation, with no private key to leak. 
 and the installer check it; to check it independently of the binary in question:
 
 ```bash
-gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-labs/ahma
+gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-guild/ahma
 ```
 
 Details, including macOS Developer-ID signing (wired, not yet active):

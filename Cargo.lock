@@ -451,6 +451,7 @@ dependencies = [
  "dunce",
  "flate2",
  "parking_lot",
+ "rcgen",
  "regex",
  "reqwest",
  "serde",

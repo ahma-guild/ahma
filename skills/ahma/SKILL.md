@@ -32,8 +32,8 @@ kernel-level filesystem sandboxing, async execution, and live log monitoring.
 
 MCP stdio servers auto-start when the IDE needs tools — the only step is getting config in
 place. Full walkthrough of every mode (stdio/HTTP/Unix socket) and client:
-[docs/connection-modes.md](https://github.com/ahma-labs/ahma/blob/main/docs/connection-modes.md);
-first-time install: [docs/installation.md](https://github.com/ahma-labs/ahma/blob/main/docs/installation.md).
+[docs/connection-modes.md](https://github.com/ahma-guild/ahma/blob/main/docs/connection-modes.md);
+first-time install: [docs/installation.md](https://github.com/ahma-guild/ahma/blob/main/docs/installation.md).
 
 **Recommended — commit `.vscode/mcp.json` to the repo** so every teammate gets it automatically:
 
@@ -54,7 +54,7 @@ first-time install: [docs/installation.md](https://github.com/ahma-labs/ahma/blo
 | User-level (all workspaces) | VS Code `~/.config/Code/User/mcp.json`, Cursor `~/.cursor/mcp.json`, Claude Code `~/.claude.json` → `mcpServers`, Claude Desktop `claude_desktop_config.json` |
 | VS Code auto-start | `{ "chat.mcp.autoStart": true }` in settings |
 | VS Code sandbox integration | add `"sandboxEnabled": true` + `"sandbox": {...}` to the server entry — auto-approves tool calls |
-| Multi-IDE install script | `curl -fsSL https://raw.githubusercontent.com/ahma-labs/ahma/main/scripts/install.sh \| bash` |
+| Multi-IDE install script | `curl -fsSL https://raw.githubusercontent.com/ahma-guild/ahma/main/scripts/install.sh \| bash` |
 | Dev containers | run the install script from `postCreateCommand`, combine with a committed `.vscode/mcp.json` |
 | One-step setup (all of the above) | `ahma setup --cli` (interactive) or `ahma setup -y` (non-interactive); bare `ahma setup` is the guided settings view |
 
@@ -136,7 +136,7 @@ Ask the human to add a hostname or pattern to `[network].allow` in `~/.ahma/sett
 
 ---
 
-Clients without native file tools also get `read_file`, `replace_in_file`, `multi_edit`, `apply_patch`, `grep_search`… — read before editing; one exact match per edit ([docs/file-tools.md](https://github.com/ahma-labs/ahma/blob/main/docs/file-tools.md)).
+Clients without native file tools also get `read_file`, `replace_in_file`, `multi_edit`, `apply_patch`, `grep_search`… — read before editing; one exact match per edit ([docs/file-tools.md](https://github.com/ahma-guild/ahma/blob/main/docs/file-tools.md)).
 
 ## Sync and Async Modes
 
@@ -149,7 +149,7 @@ Every call is a tracked operation (`status`, `ahma tui`, cancellable, full outpu
   (the workspace queue): a result saying `NOT started — queued behind op X` will run by itself —
   never resend it. Read-only commands (`git status`, `rg`, `ls`) and CI/cloud waits answer at once; for a script that only waits on CI, pass `read_only: true`. A result you
   never awaited arrives atop your next tool result; `changed_during_run` lists files another
-  writer touched meanwhile; a `TRUST-HANDOFF WRITE` line means a git hook or `.ahma/` file changed — review it before your next git command. ([docs/workspace-queue.md](https://github.com/ahma-labs/ahma/blob/main/docs/workspace-queue.md))
+  writer touched meanwhile; a `TRUST-HANDOFF WRITE` line means a git hook or `.ahma/` file changed — review it before your next git command. ([docs/workspace-queue.md](https://github.com/ahma-guild/ahma/blob/main/docs/workspace-queue.md))
 - **`sync`** (`--sync`) — a call returns the result when it finishes; past what your client can
   hold one request open for, you get an `operation_id` to `await`:
 
@@ -175,7 +175,7 @@ await(id="op_abc123", timeout_seconds=120)      # → { "status": "complete", "e
 
 Ahma enforces **kernel-level** filesystem boundaries set once at startup. Full detail (scope
 narrowing, trust-handoff writes, network egress, platform internals):
-[docs/security-sandbox.md](https://github.com/ahma-labs/ahma/blob/main/docs/security-sandbox.md).
+[docs/security-sandbox.md](https://github.com/ahma-guild/ahma/blob/main/docs/security-sandbox.md).
 
 | Rule | Detail |
 |---|---|
@@ -193,7 +193,7 @@ narrowing, trust-handoff writes, network egress, platform internals):
 For agents that run shell commands natively (Claude Code, Cursor, Codex, Copilot CLI) rather
 than via MCP, **terminal hooks** extend the kernel sandbox to those commands by wrapping them
 with `ahma hooks run-shell`. Full setup, fail-safe semantics, and per-client config paths:
-[docs/installation.md#terminal-hooks](https://github.com/ahma-labs/ahma/blob/main/docs/installation.md#terminal-hooks).
+[docs/installation.md#terminal-hooks](https://github.com/ahma-guild/ahma/blob/main/docs/installation.md#terminal-hooks).
 
 ```bash
 ahma hooks status                                    # effective ACTIVE/INACTIVE + why
@@ -213,7 +213,7 @@ both is safe).
 
 ## Live Log Monitoring
 
-Full reference: [docs/live-log-monitoring.md](https://github.com/ahma-labs/ahma/blob/main/docs/live-log-monitoring.md).
+Full reference: [docs/live-log-monitoring.md](https://github.com/ahma-guild/ahma/blob/main/docs/live-log-monitoring.md).
 
 | Flavor | Enable | What it does |
 |---|---|---|
@@ -228,7 +228,7 @@ Place `*.json` files in `.ahma/` at the project root to define project-local too
 path: `--tools-dir`). Ahma loads them once at startup — no watch mode; call the `restart` tool
 after editing one. Canonical guide with the full config format, subcommand/sequence-tool
 examples, reserved names, and validation:
-[docs/custom-tools.md](https://github.com/ahma-labs/ahma/blob/main/docs/custom-tools.md).
+[docs/custom-tools.md](https://github.com/ahma-guild/ahma/blob/main/docs/custom-tools.md).
 
 Minimal example:
 
@@ -250,7 +250,7 @@ Validate configs: `ahma tool validate .ahma/`
 > `AHMA_*` **configuration** env vars are retired and ignored — use CLI flags or
 > `~/.ahma/settings.toml`. Terminal-hook vars (`AHMA_HOOKS`, `AHMA_DISABLE_HOOKS`)
 > remain live. Full reference:
-> [docs/environment-variables.md](https://github.com/ahma-labs/ahma/blob/main/docs/environment-variables.md).
+> [docs/environment-variables.md](https://github.com/ahma-guild/ahma/blob/main/docs/environment-variables.md).
 
 | CLI flag / Settings key | Default | Purpose |
 |----------|---------|---------|
@@ -316,7 +316,7 @@ ahma tls init && ahma tls status        # ahma tls rotate replaces certificate
 * **Timeout**: `--timeout 600` in mcp.json args, or `tools.timeout_secs` in `~/.ahma/settings.toml`. To have the human change any setting, suggest one line, `! ahma settings set tools.timeout_secs 3600` (never a hand-edited table, never a trailing `#` comment: zsh runs it as words). `ahma settings explain <key>` says what a key does and who may set it; `--project` edits the repository's file (preferences only).
 * **Permission denied / sandbox error**: the path is outside the sandbox scope — check `--sandbox-scope`, or set `[sandbox] container_root`; for scratch files use the temp dir (in scope by default). In Claude Code a refusal that made a hooked command fail makes ahma ask in Claude Code's own dialog before that command, or any running the same program, runs again; a yes is kept only if that run shows it helped. Re-run once, unchanged and without a pipe that hides its failure (`| tail`, `| grep`: only a failed command arms the question), and let the human answer; never pass `--approve-grant` yourself (refused). If no grant comes, report the blocked step; never drop it silently. Working in **another git repository** asks first, read or write; if the human says no, stop and ask whether the task was meant for a session in that repository (R-PERM.11). If the human says yes and wants routine reads there to stop asking, the prompt and result name the command: `ahma sandbox grant <repo> --read-only --workspace <ws>` (or call `sandbox_grant` with `access: ro`; the human approves it). A failure where ahma says it recorded nothing it can grant: run `ahma explain blocked` (a helper such as a Gradle daemon started elsewhere, or a profile that is off) before asking the human to run anything outside the sandbox.
 * **"sandbox scope is your container root"**: the session scope spans every project; pass `working_directory` naming the project subdirectory so ahma knows which subtree to narrow to.
-* **Cargo/tool-install permission errors** (`cargo add`, `cargo install`, `npm i -g`, …): do **not** add `--sandbox-scope ~/.cargo` — that grants write to the whole cargo home including credentials. The built-in `package_cache_write` feature (on by default) already handles `cargo add`/`update`. For installs into `~/.cargo/bin`, ask the human for a grant with the `sandbox_grant` tool (`confirm: true` raises their approval prompt; it never grants by itself) — an approved grant takes effect immediately and persists — or install into the workspace instead (`cargo install --root <workspace>/.tools`). Full rationale: [docs/security-sandbox.md#cargo-install--cargo-binstall-and-other-tool-installs](https://github.com/ahma-labs/ahma/blob/main/docs/security-sandbox.md#cargo-install--cargo-binstall-and-other-tool-installs).
+* **Cargo/tool-install permission errors** (`cargo add`, `cargo install`, `npm i -g`, …): do **not** add `--sandbox-scope ~/.cargo` — that grants write to the whole cargo home including credentials. The built-in `package_cache_write` feature (on by default) already handles `cargo add`/`update`. For installs into `~/.cargo/bin`, ask the human for a grant with the `sandbox_grant` tool (`confirm: true` raises their approval prompt; it never grants by itself) — an approved grant takes effect immediately and persists — or install into the workspace instead (`cargo install --root <workspace>/.tools`). Full rationale: [docs/security-sandbox.md#cargo-install--cargo-binstall-and-other-tool-installs](https://github.com/ahma-guild/ahma/blob/main/docs/security-sandbox.md#cargo-install--cargo-binstall-and-other-tool-installs).
 * **Every command waits, even `git status`**: the `status` tool, or `ahma queue` (never queued itself), shows who holds the workspace and whether that process is alive; pipelines of readers (`grep … | head`, `pgrep -lf x`) run at once, so prefer them over a writer when you only need to look.
 * **`/bin/ps: Operation not permitted`**: `ps` and `top` are setuid and no sandbox can run a setuid binary. Use `ahma ps [FILTER]` (pid, parent, start, whether sandboxed, command) or `pgrep -lf`; both work inside the sandbox. **Web links** (`gh … --web`, `open https://…`): commands get `BROWSER`, and a whole-line `open <URL>` runs as `ahma open-url`, so just run them; ahma opens only http/https, in the human's browser, for a site they allowed — over MCP ahma asks the human while the command waits; in Claude Code a `gh … --web`/`gh browse`/`open URL` line raises ahma's dialog before it runs (a yes saves the site for the repo), and on any other hooked refusal re-run the same command once and the dialog asks (unless the human already answered in `ahma tui`, `ahma web` or `ahma desktop`); never open a file or app another way. `ahma permissions grant open-url SITE` is for the repo it runs in (`--all-repos` for every repo, `--and-subdomains` adds `*.SITE`; outside a repo it is refused). Any other refusal reported as `Blocked: … No grant or setting changes this` (opening an app, a setuid program): in Claude Code, re-run the exact command and ahma's dialog asks the human whether to run it once outside the sandbox; never rewrite it to get around the refusal. `sudo …` and `log collect …` work the same way (macOS then asks for the password in a dialog); never hand the human a `!` line that needs a password: `!` has no terminal.
 * **`sandbox_apply: Operation not permitted`** (SwiftPM, `xcodebuild`): the tool applied its own sandbox inside ahma's; no grant helps. Use `swift build --disable-sandbox`, or `xcodebuild -IDEPackageSupportDisableManifestSandbox=YES …`; for Swift macros ("swift-plugin-server produced malformed response") add `'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox'`. **`missing Metal Toolchain`** at a `.metal` file: it is installed but not mounted; don't ask for a grant or run the suggested command yourself — ask the human to run `xcodebuild -downloadComponent MetalToolchain` once outside any sandbox (mounts it until reboot), then retry.
@@ -339,7 +339,7 @@ ahma tls init && ahma tls status        # ahma tls rotate replaces certificate
 | `/ahma simplify top N` | — | Auto-fix top N complexity issues concurrently |
 | `/ahma simplify N` | — | Get fix instructions for issue #N only (manual mode) |
 | `/ahma tui` | — | Start the terminal user interface (TUI) control plane |
-| `/ahma web`, `/ahma desktop` | — | Open ahma in the browser or in a window of its own *(experimental)*: call `ahma_command` with `{"command": "web"}` or `"desktop"` (macOS; elsewhere ask the user to run it). `web`: loopback only, returns to the prompt, the pairing code is copied to the clipboard (or typed with `--no-copy`), stops a minute after the last tab; [docs/web.md](https://github.com/ahma-labs/ahma/blob/main/docs/web.md). `desktop`: macOS and Windows, no pairing, closing the window stops it; [docs/desktop.md](https://github.com/ahma-labs/ahma/blob/main/docs/desktop.md) |
+| `/ahma web`, `/ahma desktop` | — | Open ahma in the browser or in a window of its own *(experimental)*: call `ahma_command` with `{"command": "web"}` or `"desktop"` (macOS; elsewhere ask the user to run it). `web`: loopback only, returns to the prompt, the pairing code is copied to the clipboard (or typed with `--no-copy`), stops a minute after the last tab; [docs/web.md](https://github.com/ahma-guild/ahma/blob/main/docs/web.md). `desktop`: macOS and Windows, no pairing, closing the window stops it; [docs/desktop.md](https://github.com/ahma-guild/ahma/blob/main/docs/desktop.md) |
 | `/ahma update` | — | Update ahma to the latest signed release (`ahma_command`, below) |
 | `/ahma doctor` | — | ahma's health report: `ahma_command` with `{"command": "doctor"}`; `--fix` is the user's |
 | `/ahma uninstall` | — | Remove integrations installed by `ahma setup` (MCP entries, hooks, skills, binary) |
@@ -363,7 +363,7 @@ description, subcommands.
 session (attached editors, hooked shell commands, the user's own commands), history replayed
 from the per-user hub, and a message box that is always on screen, with the keyboard in it
 at startup. Approval gates are answered there. In the box, `/skills` lists Agent Skills from the standard locations and `/<name>
-[args]` runs one. Full detail: [docs/tui.md](https://github.com/ahma-labs/ahma/blob/main/docs/tui.md).
+[args]` runs one. Full detail: [docs/tui.md](https://github.com/ahma-guild/ahma/blob/main/docs/tui.md).
 
 ---
 
@@ -387,7 +387,7 @@ lives in `~/.ahma`), so never `run_terminal_command("ahma update")`. Instead:
 
 Manual `cargo install` fallback (only if `ahma update` is absent or broken), the
 `RUSTFLAGS='--cfg reqwest_unstable'` requirement, and anti-patterns (never target the retired
-`ahma_mcp` package): [docs/installation.md](https://github.com/ahma-labs/ahma/blob/main/docs/installation.md).
+`ahma_mcp` package): [docs/installation.md](https://github.com/ahma-guild/ahma/blob/main/docs/installation.md).
 
 ---
 
@@ -422,7 +422,7 @@ When the user types `/ahma simplify`, automatically analyze the codebase, identi
 complexity issues, and spawn concurrent subagents to fix them — **no additional prompting
 required**. Full reference (all lenses' caveats, supported languages, CLI flags, MCP args,
 score formula, fail-closed rule):
-[docs/simplify.md](https://github.com/ahma-labs/ahma/blob/main/docs/simplify.md).
+[docs/simplify.md](https://github.com/ahma-guild/ahma/blob/main/docs/simplify.md).
 
 ### Syntax
 
@@ -477,7 +477,7 @@ Triggered by a bare trailing integer (e.g. `/ahma simplify 3`):
 1. `simplify` with `{"directory": ".", "ai-fix": <N>}` (hyphenated; `ai_fix` is ignored) — read the structured fix prompt
 2. Edit only the listed hotspot functions (no signature/API/behavior changes, no whole-file refactor)
 3. `simplify(directory=".", verify="<edited-file>")` — see the verdict table in
-   [docs/simplify.md#verify-diff-and-the-fix-prompt](https://github.com/ahma-labs/ahma/blob/main/docs/simplify.md#verify-diff-and-the-fix-prompt)
+   [docs/simplify.md#verify-diff-and-the-fix-prompt](https://github.com/ahma-guild/ahma/blob/main/docs/simplify.md#verify-diff-and-the-fix-prompt)
 4. Iterate with `"ai-fix": <N+1>` until the project score is satisfactory
 
 ### Anti-Patterns to Avoid
@@ -492,9 +492,9 @@ Triggered by a bare trailing integer (e.g. `/ahma simplify 3`):
 
 ---
 
-**See also**: [security-sandbox.md](https://github.com/ahma-labs/ahma/blob/main/docs/security-sandbox.md) ·
-[live-log-monitoring.md](https://github.com/ahma-labs/ahma/blob/main/docs/live-log-monitoring.md) ·
-[connection-modes.md](https://github.com/ahma-labs/ahma/blob/main/docs/connection-modes.md) ·
-[environment-variables.md](https://github.com/ahma-labs/ahma/blob/main/docs/environment-variables.md) ·
-[mtdf-schema.json](https://github.com/ahma-labs/ahma/blob/main/docs/mtdf-schema.json) ·
-[simplify.md](https://github.com/ahma-labs/ahma/blob/main/docs/simplify.md)
+**See also**: [security-sandbox.md](https://github.com/ahma-guild/ahma/blob/main/docs/security-sandbox.md) ·
+[live-log-monitoring.md](https://github.com/ahma-guild/ahma/blob/main/docs/live-log-monitoring.md) ·
+[connection-modes.md](https://github.com/ahma-guild/ahma/blob/main/docs/connection-modes.md) ·
+[environment-variables.md](https://github.com/ahma-guild/ahma/blob/main/docs/environment-variables.md) ·
+[mtdf-schema.json](https://github.com/ahma-guild/ahma/blob/main/docs/mtdf-schema.json) ·
+[simplify.md](https://github.com/ahma-guild/ahma/blob/main/docs/simplify.md)

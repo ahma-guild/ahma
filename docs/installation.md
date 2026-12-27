@@ -13,6 +13,12 @@ ahma update --install-hooks    # also install user-scoped terminal hooks
 ```
 
 Use `--force` to reinstall when the version already matches. Use `--dry-run` to preview actions.
+
+> **Updating from 0.24.0 or earlier?** `ahma update` there refuses 0.25.0 and later, because
+> ahma's GitHub organization was renamed after 0.24.0. Run the install command for your
+> system once ([why](release-signing.md#the-move-from-ahma-labs-to-ahma-guild)); after that
+> `ahma update` works as before.
+
 When run interactively, `ahma update` now offers user-scoped terminal hook installation if none are currently managed.
 
 You can update while ahma is in use. Nothing running is stopped: the new binary
@@ -44,7 +50,7 @@ You need `ahma` on PATH before `ahma update` works.
 **Latest release (prebuilt binary):**
 
 ```bash
-curl -sSf https://raw.githubusercontent.com/ahma-labs/ahma/main/scripts/install.sh | bash
+curl -sSf https://raw.githubusercontent.com/ahma-guild/ahma/main/scripts/install.sh | bash
 ```
 
 It verifies the release attestation, installs to `~/.local/bin`, and runs `ahma setup --cli`.
@@ -58,14 +64,14 @@ checked-out clone — see [Build from source](#build-from-source-full-checkout) 
 
 ```bash
 RUSTFLAGS='--cfg reqwest_unstable' \
-  cargo install --git https://github.com/ahma-labs/ahma ahma_bin --bin ahma --root ~/.local --locked --force
+  cargo install --git https://github.com/ahma-guild/ahma ahma_bin --bin ahma --root ~/.local --locked --force
 ```
 
 **Specific branch** (replace `<branch-name>` with a real branch, e.g. `main`):
 
 ```bash
 RUSTFLAGS='--cfg reqwest_unstable' \
-  cargo install --git https://github.com/ahma-labs/ahma --branch <branch-name> ahma_bin --bin ahma --root ~/.local --locked --force
+  cargo install --git https://github.com/ahma-guild/ahma --branch <branch-name> ahma_bin --bin ahma --root ~/.local --locked --force
 ```
 
 **Unpushed local checkout:**
@@ -99,7 +105,7 @@ export PATH="$HOME/.local/bin:$PATH"
 **Latest release (prebuilt binary):**
 
 ```powershell
-irm https://raw.githubusercontent.com/ahma-labs/ahma/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/ahma-guild/ahma/main/scripts/install.ps1 | iex
 ```
 
 **Specific branch (builds via Cargo — requires Rust)**, replacing `<branch-name>` with a real branch, e.g. `main`:
@@ -113,7 +119,7 @@ Or invoke Cargo directly:
 
 ```powershell
 $env:RUSTFLAGS='--cfg reqwest_unstable'
-cargo install --git https://github.com/ahma-labs/ahma --branch <branch-name> ahma_bin --bin ahma --root $HOME\.local --locked --force
+cargo install --git https://github.com/ahma-guild/ahma --branch <branch-name> ahma_bin --bin ahma --root $HOME\.local --locked --force
 ```
 
 Ensure `$HOME\.local\bin` is on your PATH.
@@ -123,7 +129,7 @@ Ensure `$HOME\.local\bin` is on your PATH.
 **Linux / macOS**
 
 ```bash
-git clone https://github.com/ahma-labs/ahma.git
+git clone https://github.com/ahma-guild/ahma.git
 cd ahma
 cargo build --release -p ahma_bin
 mv target/release/ahma ~/.local/bin/
@@ -134,7 +140,7 @@ macOS: re-sign it (see the note above) — `codesign --force --sign - --options 
 **Windows (PowerShell)**
 
 ```powershell
-git clone https://github.com/ahma-labs/ahma.git
+git clone https://github.com/ahma-guild/ahma.git
 cd ahma
 cargo build --release -p ahma_bin
 Copy-Item target\release\ahma.exe "$HOME\.local\bin\"
@@ -223,7 +229,7 @@ beside the binary, and `ahma verify --self` reports that instead of a mismatch. 
 Or use the `gh` CLI for out-of-band verification:
 
 ```bash
-gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-labs/ahma
+gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-guild/ahma
 ```
 
 See [release-signing.md](release-signing.md) for the trust model and manual verification.

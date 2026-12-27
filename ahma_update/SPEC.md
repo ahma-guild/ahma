@@ -19,7 +19,8 @@ project's CI, and to never leave me with a half-installed or unrunnable binary.*
   verifies only if:
   1. one of its GitHub attestations passes every Sigstore check — Fulcio certificate chain
      from the Sigstore trust root, embedded SCT, identity policy (GitHub Actions OIDC issuer,
-     repository `ahma-labs/ahma`, signer URI under `https://github.com/ahma-labs/ahma/`),
+     GitHub's ids of ahma's repository and its owner, and a name the repository has or
+     had, root R-SIGN.7),
      DSSE signature, in-toto subject matching the artifact's sha256, and a Rekor entry for
      this envelope logged while the certificate was valid; **and**
   2. for every release from `0.24.0` on (root R-SIGN.6), `RELEASE-MANIFEST` and
