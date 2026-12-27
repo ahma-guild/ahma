@@ -71,13 +71,13 @@ digests.
 
 These are the decisions on this page that a piece of news could change. At every release
 the list is re-read, and each line is either confirmed or becomes a change (SPEC
-R-CRYPTO.7). Last re-read: 2026-12-19.
+R-CRYPTO.7). Last re-read: 2026-12-27.
 
 | Watching | Change ahma when |
 | --- | --- |
 | Ed25519 | A weakness is published, or the NSA's advice becomes a deadline: stop advising nothing, and move the consent line from "first time" to "every time". |
 | X25519 and P-256 in the client's key-exchange list | **TODO once GitHub enables hybrid PQ TLS:** `github.com`, `api.github.com`, `raw.githubusercontent.com`, `uploads.github.com`, `codeload.github.com`, and `ghcr.io` accept the hybrid or P-384: remove both 256-bit classical fallback groups from `tls_profile::key_exchange_groups` (SPEC R-CRYPTO.3, §11). |
-| `X25519MLKEM768`, the 768-bit hybrid | `rustls` 0.23.49 clears the 14-day dependency age gate (25 December 2026): run `/ahmadev update` and add `SECP384R1MLKEM1024` ahead of `X25519MLKEM768` for clients and for ahma's listener. |
+| `X25519MLKEM768`, the 768-bit hybrid | `rustls` 0.23.49 cleared the 14-day dependency age gate on 25 December 2026. Not in 0.25.0, because it changes every handshake; next, in a change of its own: run `/ahmadev update` and add `SECP384R1MLKEM1024` ahead of `X25519MLKEM768` for clients and for ahma's listener. |
 | Sigstore's keys and digests | Sigstore publishes a post-quantum plan: update the table above and [release-signing.md](release-signing.md). |
 | The second release signature's key (`2027a`, required from `0.24.0`) | Pinned and required on `ahma update` and `ahma verify` (SPEC R-SIGN.6). At each release re-read: confirm the offline copy of the seed still matches the pin (`ahma release-manifest public-key`), and check whether rotation is due. |
 | TLS 1.2 on the hosts ahma reaches by default | Any of them stops offering TLS 1.3 (CI's handshake tests would not catch a remote change; `ahma doctor --tls-probe` does). |
