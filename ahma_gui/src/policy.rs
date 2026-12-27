@@ -152,9 +152,10 @@ pub const REFUSED: &[CommandRefusal] = &[
         "/agent",
         in_the_terminal!("it saves, loads or deletes an agent profile."),
     ),
+    // Ahma's own window runs it too, as `/connect`.
     refusal(
         "/settings",
-        in_the_terminal!("it opens the settings editor, which this surface does not have."),
+        "it saves changes to your settings. Run it in `ahma tui` or `ahma desktop`.",
     ),
     refusal(
         "/approve",
@@ -229,6 +230,9 @@ pub const DESKTOP_COMMANDS: &[CommandRule] = &[
     // never typed, so it needs nothing the page lacks. `/setup llm`, the
     // same wizard by another name, stays refused with `/setup`.
     rule("/connect"),
+    // A dialog whose rows can act (SPEC R-GUI.18). What it changes is the
+    // panel's rule, not this list's: preferences only.
+    rule("/settings"),
     rule("/tools"),
     rule("/skills"),
     rule("/skill"),
@@ -271,10 +275,6 @@ pub const DESKTOP_REFUSED: &[CommandRefusal] = &[
     refusal(
         "/setup",
         in_the_terminal!("it opens the setup view, which this window does not show yet."),
-    ),
-    refusal(
-        "/settings",
-        in_the_terminal!("it opens the settings editor, which this surface does not have."),
     ),
     CommandRefusal {
         head: "/doctor",
@@ -701,6 +701,8 @@ mod tests {
         let (browser, window) = (capabilities(), desktop_capabilities());
         for cmd in [
             "/connect",
+            "/settings",
+            "/settings timeout",
             "/sync",
             "/async",
             "/minimize on",
@@ -741,6 +743,9 @@ mod tests {
             "it says why, and both places that run it: {why}"
         );
 
+        let why = browser.refusal("/settings").expect("a reason").why;
+        assert!(why.contains("`ahma tui` or `ahma desktop`"), "{why}");
+
         for (surface, caps) in [("a browser", browser), ("the window", window)] {
             assert!(!caps.allows_command("/setup llm"), "{surface}");
             assert!(caps.refusal("/setup llm").is_some(), "{surface}");
@@ -780,7 +785,6 @@ mod tests {
                 "/reject",
                 // A view or a question only the terminal draws, again.
                 "/doctor fix",
-                "/settings",
                 // The page's work list has no pins to show.
                 "/pin",
                 // Closing the window is how it is left.
@@ -817,7 +821,6 @@ mod tests {
             ("/setup set tools.timeout_secs 1", "does not show"),
             // The model wizard by its other name is refused with `/setup`.
             ("/setup llm", "does not show"),
-            ("/settings", "does not have"),
             ("/doctor fix 1", "cannot ask"),
             ("/mcp list", "Tools panel"),
             ("/log", "Log panel"),

@@ -106,10 +106,13 @@ pub struct Dialogs {
 /// choice does is the controller's, as for a question's answers.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Dialog {
-    /// Names it in `close_dialog` and `choose_in_dialog`, so that an answer
-    /// meant for a dialog that has gone is refused as stale.
+    /// Names it in `close_dialog`, `choose_in_dialog` and `act_in_dialog`, so
+    /// that an answer meant for a dialog that has gone is refused as stale.
     pub id: String,
     pub title: String,
+    /// What the last thing done in it came to, shown wherever its text is
+    /// scrolled to.
+    pub status: Option<String>,
     /// What it says, in order.
     pub sections: Vec<DialogSection>,
     /// What can be chosen in it. Empty when it only informs.
@@ -128,6 +131,19 @@ pub struct DialogSection {
 pub struct DialogRow {
     pub term: Option<String>,
     pub text: String,
+    /// How the page marks the row, one of a fixed set of names: `found`, the
+    /// row `/settings <words>` was looking for.
+    pub tone: Option<&'static str>,
+    /// The row's button (SPEC R-GUI.18).
+    pub action: Option<DialogAction>,
+}
+
+/// What a row can do: `label` is on its button, `value` is what the page sends
+/// back. Whether it is done is the controller's to say.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DialogAction {
+    pub value: String,
+    pub label: String,
 }
 
 /// A row that can be chosen. `value` is both what is shown and what the page
@@ -563,6 +579,11 @@ pub enum WireIntent {
         id: String,
         value: String,
     },
+    /// Press a row's button, by the value it was sent with (SPEC R-GUI.18).
+    ActInDialog {
+        id: String,
+        action: String,
+    },
 }
 
 /// `always` is saved to settings: it is refused in a session that may not save
@@ -748,6 +769,8 @@ mod tests {
             json!({"type": "close_dialog"}),
             json!({"type": "close_dialog", "id": "help", "save": true}),
             json!({"type": "choose_in_dialog", "id": "model", "index": 0}),
+            json!({"type": "act_in_dialog", "id": "settings"}),
+            json!({"type": "act_in_dialog", "id": "settings", "action": "a", "force": true}),
             json!({"type": "answer_web_approval", "decision_id": "d", "answer": "forever"}),
             json!({"type": "answer_tool_approval", "op_id": "o", "answer": "session"}),
             json!({"type": "run_host_command", "command": "id"}),
@@ -758,6 +781,42 @@ mod tests {
         ] {
             assert!(ok(refused.clone()).is_err(), "{refused} must be refused");
         }
+    }
+
+    /// SPEC R-GUI.18: a row's button reaches the page as a label and a value,
+    /// and is pressed by sending that value with the dialog's name.
+    #[test]
+    fn a_rows_action_is_sent_as_a_label_and_said_back_by_its_value() {
+        let row = DialogRow {
+            term: Some("Skip probes".into()),
+            text: "off".into(),
+            tone: Some("found"),
+            action: Some(DialogAction {
+                value: "set:tools.skip_probes=on".into(),
+                label: "Turn on".into(),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            json!({
+                "term": "Skip probes",
+                "text": "off",
+                "tone": "found",
+                "action": {"value": "set:tools.skip_probes=on", "label": "Turn on"},
+            })
+        );
+        let said = json!({
+            "type": "act_in_dialog",
+            "id": "settings",
+            "action": "set:tools.skip_probes=on",
+        });
+        assert_eq!(
+            serde_json::from_value::<WireIntent>(said).unwrap(),
+            WireIntent::ActInDialog {
+                id: "settings".into(),
+                action: "set:tools.skip_probes=on".into()
+            }
+        );
     }
 
     /// SPEC R-GUI.16: an answer that is saved can be said, in the one spelling

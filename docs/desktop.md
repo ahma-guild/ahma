@@ -50,6 +50,7 @@ is yours as a terminal is: nothing else can connect to it. So it also runs:
 | `/sync`, `/async`, `/minimize on\|off` | Saved to `~/.ahma/settings.toml`. |
 | `/provider add …`, `/provider numctx …` | Saved to your provider configuration. |
 | `/connect` | Connects a model in two steps, each a dialog with rows to click: where it runs, then one of the models that provider lists. Choosing a model of a cloud provider saves the provider to `~/.ahma/config.toml`, and the dialog says so first. See below for its key. |
+| `/settings`, `/settings <words>` | Every setting the terminal's panel shows, as a dialog. A preference that is on or off, or `sync` or `async`, has a button that saves it at once to `~/.ahma/settings.toml`. Security settings, this folder's trust and your grants are shown only, each with the command that changes it. `<words>` goes to the first row that matches. |
 | `/agent list\|save\|load\|delete` | This workspace's agent profiles (`.ahma/agent-profiles.toml`). |
 | `/mcp add http\|stdio …`, `/mcp remove …`, `/mcp on\|off` | Changes which MCP servers ahma uses. `/mcp add stdio` stores a program ahma will start. |
 | `/log file <path>` | Starts a log monitor on that file. |
@@ -80,8 +81,8 @@ that has it; nothing is saved. Ollama and LM Studio need no key. See
 
 Not in the window yet, each answered with why and with `ahma tui`:
 
-- `/setup` (and `/setup llm`, which is `/connect`), `/settings` and `/doctor fix`, which open a
-  view or a question the page cannot show yet;
+- `/setup` (and `/setup llm`, which is `/connect`) and `/doctor fix`, which open a view or a
+  question the page cannot show yet;
 - an answer that is saved (`always`, a 24-hour lease, always-allow for a tool). The window
   offers deny, once and for this session, as a browser tab does. A model chosen with `/model`
   or connected with `/connect` is used in this workspace and is not written to

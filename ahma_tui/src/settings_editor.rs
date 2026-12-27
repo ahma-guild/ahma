@@ -5,7 +5,7 @@
 //! Space, edit numbers/strings, and persist changes to `~/.ahma/settings.toml`.
 
 use ahma_common::approver::ApproverSurface;
-use ahma_common::config::{AhmaSettings, SettingsTier, dotted_settings_tier};
+use ahma_common::config::{AhmaSettings, SettingKey, SettingsTier, dotted_settings_tier};
 
 // ─── Setting categories ───────────────────────────────────────────────────────
 
@@ -274,6 +274,140 @@ fn assign_setting<T: FromSettingValue>(target: &mut T, value: &SettingValue) {
     }
 }
 
+// ─── The panel as data ────────────────────────────────────────────────────────
+
+/// One category of the panel, for a surface that draws it from data
+/// (SPEC R-GUI.18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelSection {
+    pub heading: &'static str,
+    pub rows: Vec<PanelRow>,
+}
+
+/// One row of the panel, in words that name no key of a keyboard. A secret's
+/// value is never in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelRow {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The value, what the setting does, what changes it when this panel does
+    /// not, and its name.
+    pub text: String,
+    /// Whether `/settings <words>` was looking for this row.
+    pub found: bool,
+    /// The change offered here, or `None` for a row that is only read.
+    pub change: Option<PanelChange>,
+}
+
+/// A change a row offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelChange {
+    /// What a surface sends back to make it, read by [`parse_action`]. It
+    /// names the value to have, not "the other one", so a button drawn a
+    /// moment ago does what it says or nothing.
+    pub action: String,
+    pub label: String,
+}
+
+/// The setting and the value a [`PanelChange::action`] names.
+pub fn parse_action(action: &str) -> Option<(&str, &str)> {
+    action.strip_prefix("set:")?.split_once('=')
+}
+
+/// `item` as a surface that draws the panel from data shows it. The one place
+/// a value becomes text for such a surface, so the one place that hides one.
+fn panel_row(item: &SettingItem, found: bool) -> PanelRow {
+    let value = match &item.value {
+        SettingValue::String(v) if v.is_empty() => "not set".to_string(),
+        SettingValue::StringList(v) if v.is_empty() => "none".to_string(),
+        // An address can carry credentials.
+        SettingValue::String(v) if matches!(item.key, "agent.provider" | "agent.provider_url") => {
+            ahma_common::config::url_for_display(v)
+        }
+        v => v.to_string(),
+    };
+    let value = ahma_common::settings_origin::shown_value(item.key, &value).to_string();
+    // The next value by the rule the terminal's own toggle follows, so a row
+    // that cannot be toggled there offers nothing here.
+    let mut next = item.clone();
+    let change = next.toggle().then(|| {
+        let to = next.value.to_string();
+        PanelChange {
+            action: format!("set:{}={to}", item.key),
+            label: match next.value {
+                SettingValue::Bool(true) => "Turn on".to_string(),
+                SettingValue::Bool(false) => "Turn off".to_string(),
+                _ => format!("Use {to}"),
+            },
+        }
+    });
+    let mut parts = vec![value, about(item).to_string()];
+    if change.is_none() {
+        parts.extend(changed_with(item));
+    }
+    parts.push(item.key.to_string());
+    PanelRow {
+        key: item.key,
+        label: item.label,
+        text: parts.join(" · "),
+        found,
+        change,
+    }
+}
+
+/// What the setting does. The descriptions of the two rows the terminal
+/// changes in place name its keyboard, so they are said again without it.
+fn about(item: &SettingItem) -> &'static str {
+    match item.key {
+        "permissions.trusted" => {
+            "Tools run here without asking; outside, network and settings still ask"
+        }
+        "permissions.tool_approvals" => "Answered \"always\" for this folder",
+        _ => item.description,
+    }
+}
+
+/// The command that changes a row a surface may only read. `None` when the
+/// row's own description names it.
+fn changed_with(item: &SettingItem) -> Option<String> {
+    match item.key {
+        "permissions.trusted" => Some(
+            if matches!(item.value, SettingValue::Bool(true)) {
+                "To stop: `ahma permissions revoke tool '*' --workspace <folder>`"
+            } else {
+                "To trust it: `/settings trust` in `ahma tui`"
+            }
+            .to_string(),
+        ),
+        "permissions.tool_approvals" => Some(
+            "To forget one: `ahma permissions revoke tool <name> --workspace <folder>`".to_string(),
+        ),
+        key => {
+            let described = SettingKey::from_dotted(key).is_some_and(|k| {
+                k.is_cli_only() || k.ledger_command().is_some() || k.table() == "agent"
+            });
+            (!described).then(|| format!("To change it: `ahma settings set {key} <value>`"))
+        }
+    }
+}
+
+/// The value `to` names for a row holding `current`, or `None` when the row
+/// has no such value or is not one a toggle changes.
+fn value_named(current: &SettingValue, to: &str) -> Option<SettingValue> {
+    match current {
+        SettingValue::Bool(_) => match to {
+            "on" => Some(SettingValue::Bool(true)),
+            "off" => Some(SettingValue::Bool(false)),
+            _ => None,
+        },
+        SettingValue::Choice { options, .. } => {
+            let value = options.iter().copied().find(|o| *o == to)?;
+            Some(SettingValue::Choice { value, options })
+        }
+        _ => None,
+    }
+}
+
 // ─── Settings editor state ────────────────────────────────────────────────────
 
 /// State for the TUI settings panel overlay.
@@ -301,6 +435,8 @@ pub struct SettingsEditor {
     /// An Access change waiting for its confirming second keypress: the row
     /// index. Permissions are never changed on a single keystroke.
     pub pending_confirm: Option<usize>,
+    /// The row `/settings <words>` found, for a surface that has no selection.
+    found: Option<&'static str>,
 }
 
 impl Default for SettingsEditor {
@@ -316,6 +452,7 @@ impl Default for SettingsEditor {
             editing: None,
             workspace: std::env::current_dir().unwrap_or_default(),
             pending_confirm: None,
+            found: None,
         }
     }
 }
@@ -347,6 +484,10 @@ impl SettingsEditor {
             Some((c, i)) => {
                 self.selected_category = c;
                 self.selected_item = i;
+                self.found = self
+                    .items_for_category(SettingsCategory::ALL[c])
+                    .get(i)
+                    .map(|item| item.key);
             }
             None => {
                 self.status_message = Some((
@@ -360,6 +501,7 @@ impl SettingsEditor {
     /// Open the settings panel, refreshing from disk.
     pub fn open(&mut self) {
         self.pending_confirm = None;
+        self.found = None;
         self.settings = AhmaSettings::load();
         self.open = true;
         self.dirty = false;
@@ -542,10 +684,95 @@ impl SettingsEditor {
         }
     }
 
+    /// Every category and row, for a surface that draws the panel from data.
+    pub fn panel_sections(&self) -> Vec<PanelSection> {
+        SettingsCategory::ALL
+            .iter()
+            .map(|&category| PanelSection {
+                heading: category.label(),
+                rows: self
+                    .items_for_category(category)
+                    .iter()
+                    .map(|item| panel_row(item, self.found == Some(item.key)))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Set `key` to the value `to` names (`on`, `off`, `sync`) and save it at
+    /// once (SPEC R-GUI.18).
+    ///
+    /// Only a preference the panel toggles: a security-tier key, and every
+    /// Access row, is refused by the key's own tier, whatever a surface sent
+    /// and whether or not the panel lists it. The one key is written onto the
+    /// file as it is on disk now, so nothing changed there meanwhile is
+    /// undone, and recorded as made on `surface` (SPEC R-GUI.7). A save that
+    /// fails is said in `status_message`, as [`save`](Self::save) says it.
+    ///
+    /// For a surface with no unsaved edits: afterwards the panel shows the
+    /// file.
+    pub fn change(
+        &mut self,
+        key: &str,
+        to: &str,
+        surface: &ApproverSurface,
+    ) -> Result<(), crate::controller::Refused> {
+        use crate::controller::Refused;
+        if dotted_settings_tier(key) == Some(SettingsTier::Security) {
+            return Err(Refused::NotAllowed);
+        }
+        let (category, index, item) = SettingsCategory::ALL
+            .iter()
+            .find_map(|&category| {
+                self.items_for_category(category)
+                    .into_iter()
+                    .enumerate()
+                    .find(|(_, item)| item.key == key)
+                    .map(|(index, item)| (category, index, item))
+            })
+            .ok_or(Refused::NotOffered)?;
+        // The row's own rule, the one the terminal's toggle follows: anything
+        // not known to be a preference is read-only, so a key with no tier
+        // recorded is refused too.
+        if item.security_tier {
+            return Err(Refused::NotAllowed);
+        }
+        let value = value_named(&item.value, to).ok_or(Refused::NotOffered)?;
+        let saved = AhmaSettings::update_audited(
+            surface,
+            &ahma_common::timestamp::rfc3339_local_now(),
+            |on_disk| {
+                // The row's own assignment, made on the file's settings.
+                std::mem::swap(&mut self.settings, on_disk);
+                self.apply_item_to_settings(category, index, &value);
+                std::mem::swap(&mut self.settings, on_disk);
+            },
+        );
+        let said = match saved {
+            Ok(fresh) => {
+                self.settings = fresh;
+                format!(
+                    "{} is now {value}, saved to ~/.ahma/settings.toml. New sessions use it; one \
+                     already running may keep what it started with.",
+                    item.label
+                )
+            }
+            Err(e) => format!("Not saved: {e}"),
+        };
+        self.status_message = Some((said, std::time::Instant::now()));
+        Ok(())
+    }
+
     /// Reflect an execution mode saved outside the panel (`/sync`, `/async`)
     /// so the panel and the header show it without a reload.
     pub fn note_execution_mode(&mut self, mode: ahma_common::config::ExecutionPolicy) {
         self.settings.tools.execution_mode = mode;
+    }
+
+    /// [`note_execution_mode`](Self::note_execution_mode) for `/minimize`,
+    /// which a page can be sent while the panel is open.
+    pub fn note_minimize_tokens(&mut self, on: bool) {
+        self.settings.tools.minimize_tokens = on;
     }
 
     /// Get the current settings snapshot (for reading feature flags).
@@ -1914,6 +2141,169 @@ mod tests {
         assert_eq!(audited("tools.execution_mode"), ["desktop", "tui"]);
         unsafe {
             std::env::remove_var("AHMA_TEST_HOME");
+        }
+    }
+
+    /// Run `check` with an empty home directory of its own.
+    fn with_home(check: impl FnOnce(&std::path::Path)) {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::HOME_SEAM_GUARD.lock();
+        // SAFETY: debug-only test seam; nextest isolates each test in its own process.
+        unsafe {
+            std::env::set_var("AHMA_TEST_HOME", dir.path());
+        }
+        check(dir.path());
+        unsafe {
+            std::env::remove_var("AHMA_TEST_HOME");
+        }
+    }
+
+    /// A change by name writes that key onto the file as it is now, not the
+    /// panel's copy from when it opened (SPEC R-GUI.18).
+    #[test]
+    fn a_change_by_key_writes_that_key_onto_the_file_as_it_is() {
+        with_home(|home| {
+            let mut editor = SettingsEditor::default();
+            editor.open_at(home, "");
+            AhmaSettings::update(|s| {
+                s.tools.minimize_tokens = true;
+                s.web.never_allow = vec!["example.com".into()];
+            })
+            .unwrap();
+
+            editor
+                .change("tools.skip_probes", "on", &ApproverSurface::Desktop)
+                .unwrap();
+            let saved = AhmaSettings::load();
+            assert!(saved.tools.skip_probes, "the change");
+            assert!(saved.tools.minimize_tokens, "made meanwhile, kept");
+            assert_eq!(saved.web.never_allow, ["example.com"]);
+            assert!(editor.settings().tools.minimize_tokens, "and shown");
+            assert!(!editor.dirty, "nothing is left to save");
+
+            // The same change again is the same value, not the other one.
+            editor
+                .change("tools.skip_probes", "on", &ApproverSurface::Desktop)
+                .unwrap();
+            assert!(AhmaSettings::load().tools.skip_probes);
+            editor
+                .change("tools.execution_mode", "sync", &ApproverSurface::Desktop)
+                .unwrap();
+            assert_eq!(
+                AhmaSettings::load().tools.execution_mode,
+                ExecutionPolicy::Sync
+            );
+        });
+    }
+
+    #[test]
+    fn a_change_records_the_surface_that_made_it() {
+        with_home(|home| {
+            let mut editor = SettingsEditor::default();
+            editor.open_at(home, "");
+            for (to, surface) in [
+                ("on", ApproverSurface::Desktop),
+                ("on", ApproverSurface::Desktop),
+                ("off", ApproverSurface::Tui),
+            ] {
+                editor.change("tools.skip_probes", to, &surface).unwrap();
+            }
+            assert_eq!(
+                audited("tools.skip_probes"),
+                ["desktop", "tui"],
+                "a change to the value it had is no change"
+            );
+        });
+    }
+
+    /// A security-tier key is refused by name, listed in the panel or not, and
+    /// so is every Access row: nothing is written.
+    #[test]
+    fn a_security_tier_key_is_not_changed_by_name() {
+        use crate::controller::Refused;
+        with_home(|home| {
+            let mut editor = SettingsEditor::default();
+            editor.open_at(home, "");
+            for section in editor.panel_sections() {
+                for row in section.rows {
+                    if dotted_settings_tier(row.key) != Some(SettingsTier::Security) {
+                        continue;
+                    }
+                    assert_eq!(row.change, None, "{}", row.key);
+                    for to in ["on", "off", ""] {
+                        assert_eq!(
+                            editor.change(row.key, to, &ApproverSurface::Desktop),
+                            Err(Refused::NotAllowed),
+                            "{}",
+                            row.key
+                        );
+                    }
+                }
+            }
+            for unlisted in ["network.restrict", "auth.require_token", "sandbox.made_up"] {
+                assert_eq!(
+                    editor.change(unlisted, "on", &ApproverSurface::Desktop),
+                    Err(Refused::NotAllowed),
+                    "{unlisted}"
+                );
+            }
+            assert!(
+                !home.join(".ahma/settings.toml").exists(),
+                "nothing written"
+            );
+        });
+    }
+
+    #[test]
+    fn a_key_the_panel_does_not_list_is_refused() {
+        use crate::controller::Refused;
+        with_home(|home| {
+            let mut editor = SettingsEditor::default();
+            editor.open_at(home, "");
+            for (key, to) in [
+                ("tools.workspace_queue", "off"), // a preference, not in the panel
+                ("tools.timeout_secs", "on"),     // listed, and not a switch
+                ("agent.model", "on"),
+                ("tools.skip_probes", "maybe"),
+                ("tools.execution_mode", "on"),
+                ("", "on"),
+            ] {
+                assert_eq!(
+                    editor.change(key, to, &ApproverSurface::Desktop),
+                    Err(Refused::NotOffered),
+                    "{key}={to}"
+                );
+            }
+            assert!(
+                !home.join(".ahma/settings.toml").exists(),
+                "nothing written"
+            );
+        });
+    }
+
+    /// No secret becomes text for a surface that draws the panel from data: a
+    /// key marked redacted, should the panel ever list one, and an address
+    /// that carries a password. The values are not printed when this fails.
+    #[test]
+    fn a_row_for_another_surface_never_holds_a_secret() {
+        const MADE_UP: &str = "made-up-token-4f1c";
+        let row = |key, value: String| {
+            let empty = SettingValue::String(String::new());
+            let item = SettingItem::new(key, "l", "d", SettingValue::String(value), empty);
+            panel_row(&item, false).text
+        };
+        let token = row("auth.require_token", MADE_UP.into());
+        assert!(!token.contains(MADE_UP), "the token is in the row");
+        assert!(token.contains("<redacted>"), "and the row does not say so");
+
+        let url = format!("https://me:{MADE_UP}@example.com/v1?api-key={MADE_UP}");
+        for key in ["agent.provider_url", "agent.provider"] {
+            let shown = row(key, url.clone());
+            assert!(
+                !shown.contains(MADE_UP),
+                "{key}: the password is in the row"
+            );
+            assert!(shown.contains("example.com"), "{key}: the host is gone");
         }
     }
 

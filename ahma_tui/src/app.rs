@@ -4395,10 +4395,13 @@ fn set_minimize_tokens(state: &mut crate::state::AppState, desired: bool) {
     );
     let status = if desired { "on" } else { "off" };
     match saved {
-        Ok(_) => push_assistant_message(
-            state,
-            format!("Token minimization turned **{status}** (saved to settings)."),
-        ),
+        Ok(_) => {
+            state.settings_editor.note_minimize_tokens(desired);
+            push_assistant_message(
+                state,
+                format!("Token minimization turned **{status}** (saved to settings)."),
+            )
+        }
         Err(e) => push_assistant_message(
             state,
             format!(
@@ -4929,6 +4932,11 @@ fn handle_settings_nav_command(cmd: &str, state: &mut crate::state::AppState) ->
         Some(rest) if rest.starts_with(' ') => rest.trim(),
         _ => return false,
     };
+    // A surface that draws dialogs from data shows one at a time, a modal
+    // before this panel: close what is open, or the panel opens unseen.
+    if !state.caps.terminal_views {
+        close_llm_setup(state);
+    }
     let workspace = std::path::PathBuf::from(&state.workspace);
     state.settings_editor.open_at(&workspace, query);
     true
