@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::platform::Platform;
 
-pub const GITHUB_REPO: &str = "ahma-labs/ahma";
+pub const GITHUB_REPO: &str = "ahma-guild/ahma";
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {

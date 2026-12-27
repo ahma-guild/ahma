@@ -226,7 +226,7 @@ mod tests {
         let file = home.path().join(".ahma").join("settings.toml");
         let repo_a = PathBuf::from("/w/a");
         let consent = RecordedLinkConsent::new(repo_a.clone(), Some(file.clone()), None);
-        let link = target("https://github.com/ahma-labs/ahma/pull/12");
+        let link = target("https://github.com/ahma-guild/ahma/pull/12");
 
         let LinkAnswer::Refuse(line) = consent.decide(&link, false).await else {
             panic!("no grant yet");
@@ -270,7 +270,7 @@ mod tests {
             Some(42),
             Some("s1".into()),
         );
-        let link = target("https://github.com/ahma-labs/ahma/pull/12");
+        let link = target("https://github.com/ahma-guild/ahma/pull/12");
 
         let LinkAnswer::Refuse(line) = consent.decide(&link, false).await else {
             panic!("no grant");
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(asks.link_refusals.len(), 1, "remembered for the dialog");
         let r = &asks.link_refusals[0];
         assert_eq!(r.host, "github.com");
-        assert_eq!(r.shown, "https://github.com/ahma-labs/ahma/pull/12");
+        assert_eq!(r.shown, "https://github.com/ahma-guild/ahma/pull/12");
         assert_eq!(r.harness_pid, Some(42));
         assert_eq!(r.command_digest, Some(CommandDigest::of(cmd)));
 

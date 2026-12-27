@@ -9,7 +9,7 @@ that drives ahma's tools, as an embeddable Rust library.
 
 ```toml
 [dependencies]
-ahma_core = { git = "https://github.com/ahma-labs/ahma.git" }
+ahma_core = { git = "https://github.com/ahma-guild/ahma.git" }
 ```
 
 ahma's HTTP stack needs `--cfg reqwest_unstable`. Add to your project's `.cargo/config.toml`:

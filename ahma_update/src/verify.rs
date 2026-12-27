@@ -8,7 +8,7 @@
 //! Every release archive and raw binary is attested by [`actions/attest-build-provenance`](
 //! https://github.com/actions/attest-build-provenance) which issues an ephemeral X.509
 //! certificate from Sigstore's Fulcio CA. The certificate is bound to the GitHub Actions
-//! OIDC identity (`ahma-labs/ahma` repo, `refs/heads/main`). Every attestation is recorded
+//! OIDC identity (`ahma-guild/ahma` repo, `refs/heads/main`). Every attestation is recorded
 //! in Sigstore's Rekor transparency log.
 //!
 //! ## What is checked
@@ -22,8 +22,8 @@
 //! 2. The certificate's embedded Signed Certificate Timestamp verifies against the
 //!    trust root's CT-log keys.
 //! 3. The certificate matches the identity policy in this module's `policy`
-//!    submodule: GitHub Actions' OIDC issuer, workflow repository
-//!    `ahma-labs/ahma`, and a signer URI under `https://github.com/ahma-labs/ahma/`.
+//!    submodule: GitHub Actions' OIDC issuer, GitHub's ids of ahma's
+//!    repository and of its owner, and a name the repository has or had (SPEC R-SIGN.7).
 //! 4. The DSSE signature verifies over the envelope's pre-authentication encoding.
 //! 5. The signed in-toto statement lists our artifact's sha256 among its subjects.
 //! 6. The bundle's Rekor transparency-log entry describes this very envelope, and
@@ -61,7 +61,7 @@ use policy::AhmaReleaseIdentity;
 use sigstore::bundle::Bundle;
 use sigstore::bundle::verify::{VerificationError, Verifier};
 
-const OWNER: &str = "ahma-labs";
+const OWNER: &str = "ahma-guild";
 const REPO: &str = "ahma";
 
 /// Passed to [`Verifier::verify`] as its `offline` flag.
@@ -114,7 +114,7 @@ const SIGSTORE_TRANSPARENCY_ERROR: &str = "signature transparency materials are 
 #[derive(Args, Debug, Clone)]
 #[command(
     about = "Verify an artifact's Sigstore build-provenance attestation and post-quantum ML-DSA-87 release signature",
-    long_about = "Verify that an artifact was produced by the official ahma-labs/ahma CI pipeline and signed with ahma's post-quantum release key.\n\n\
+    long_about = "Verify that an artifact was produced by the official ahma-guild/ahma CI pipeline and signed with ahma's post-quantum release key.\n\n\
         Checks GitHub's Sigstore-backed Build Provenance Attestations (SLSA Level 3) and, for releases from v0.24.0 on, the pinned ML-DSA-87 signature over RELEASE-MANIFEST (SHA-512 of every archive and raw binary).\n\n\
         For an offline/air-gapped install, `ahma update --insecure-skip-verify` skips verification.",
     after_help = "EXAMPLES:
@@ -125,7 +125,7 @@ const SIGSTORE_TRANSPARENCY_ERROR: &str = "signature transparency materials are 
   ahma verify --self
 
   # Out-of-band verification
-  gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-labs/ahma
+  gh attestation verify ahma-release-linux-x86_64.tar.gz --repo ahma-guild/ahma
   ahma release-manifest check RELEASE-MANIFEST RELEASE-MANIFEST.sig ahma-release-linux-x86_64.tar.gz"
 )]
 pub struct VerifyArgs {
@@ -243,7 +243,7 @@ pub(crate) async fn verify_provenance(path: &Path) -> Result<VerifiedProvenance>
     verify_provenance_via(&client, GITHUB_API_BASE, path).await
 }
 
-/// Verify an artifact was built by the official ahma-labs/ahma workflow on main
+/// Verify an artifact was built by the official ahma-guild/ahma workflow on main
 /// **and**, for releases from `0.24.0` on, carries a valid post-quantum ML-DSA-87
 /// signature in `RELEASE-MANIFEST.sig` (SPEC R-SIGN.6).
 ///
@@ -386,9 +386,9 @@ async fn verify_provenance_via(
     if bundles.is_empty() {
         bail!(
             "No GitHub Build Provenance attestation found for {} (sha256:{}).\n\
-             This artifact was not produced by the official ahma-labs/ahma CI pipeline,\n\
+             This artifact was not produced by the official ahma-guild/ahma CI pipeline,\n\
              or the attestation is not yet available.\n\
-             Out-of-band check: gh attestation verify {} --repo ahma-labs/ahma\n\
+             Out-of-band check: gh attestation verify {} --repo ahma-guild/ahma\n\
              `ahma update --insecure-skip-verify` bypasses it (only for offline/air-gapped use).",
             path.display(),
             sha256,
@@ -415,10 +415,8 @@ async fn verify_provenance_via(
             "Failed to load the public-good Sigstore trust root from tuf-repo-cdn.sigstore.dev.\n\
              Check your network connection, or use `ahma update --insecure-skip-verify` for offline use.",
         )?;
-        let identity = AhmaReleaseIdentity::new(OWNER, REPO);
-
         for candidate in &candidates {
-            match candidate.verify(&verifier, &identity, path).await {
+            match candidate.verify(&verifier, path).await {
                 Ok(()) => {
                     tracing::info!(
                         "Attestation verified: {} was built by {}/{} on main.",
@@ -438,10 +436,10 @@ async fn verify_provenance_via(
 
     bail!(
         "None of the {} GitHub attestation(s) for {} (sha256:{}) satisfies the\n\
-         ahma-labs/ahma build-provenance policy. This artifact was not produced by the\n\
+         ahma-guild/ahma build-provenance policy. This artifact was not produced by the\n\
          official CI pipeline, or its attestation is not trustworthy.\n\
          Reasons:\n  - {}\n\
-         Out-of-band check: gh attestation verify {} --repo ahma-labs/ahma\n\
+         Out-of-band check: gh attestation verify {} --repo ahma-guild/ahma\n\
          `ahma update --insecure-skip-verify` bypasses it (only for offline/air-gapped use).",
         bundles.len(),
         path.display(),
@@ -497,12 +495,7 @@ impl<'a> Candidate<'a> {
     }
 
     /// Full cryptographic and policy verification of this attestation.
-    async fn verify(
-        &self,
-        verifier: &Verifier,
-        identity: &AhmaReleaseIdentity,
-        path: &Path,
-    ) -> Result<()> {
+    async fn verify(&self, verifier: &Verifier, path: &Path) -> Result<()> {
         let bundle: Bundle = serde_json::from_value(self.bundle_json.clone())
             .context("attestation is not a well-formed Sigstore bundle")?;
 
@@ -511,7 +504,7 @@ impl<'a> Candidate<'a> {
             .with_context(|| format!("Failed to read {}", path.display()))?;
 
         match verifier
-            .verify(artifact, bundle, &identity.as_policy(), SIGSTORE_OFFLINE)
+            .verify(artifact, bundle, &AhmaReleaseIdentity, SIGSTORE_OFFLINE)
             .await
         {
             Ok(()) => Ok(()),
@@ -996,7 +989,7 @@ mod tests {
     async fn unattested_artifact_reports_no_attestation_found() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/ahma-labs/ahma/attestations/.*$"))
+            .and(path_regex(r"^/repos/ahma-guild/ahma/attestations/.*$"))
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
@@ -1023,7 +1016,7 @@ mod tests {
     async fn api_failure_is_reported_as_a_lookup_failure() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/ahma-labs/ahma/attestations/.*$"))
+            .and(path_regex(r"^/repos/ahma-guild/ahma/attestations/.*$"))
             .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
             .mount(&server)
             .await;
@@ -1057,7 +1050,7 @@ mod tests {
         let expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
         Mock::given(method("GET"))
             .and(path_regex(format!(
-                r"^/repos/ahma-labs/ahma/attestations/sha256:{expected}$"
+                r"^/repos/ahma-guild/ahma/attestations/sha256:{expected}$"
             )))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "attestations": []
@@ -1090,7 +1083,7 @@ mod tests {
         let server = MockServer::start().await;
         let bundle: serde_json::Value = serde_json::from_str(BUNDLE).unwrap();
         Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/ahma-labs/ahma/attestations/.*$"))
+            .and(path_regex(r"^/repos/ahma-guild/ahma/attestations/.*$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "attestations": [{ "bundle": bundle, "bundle_url": null }]
             })))
@@ -1302,7 +1295,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path_regex(r"^/repos/ahma-labs/ahma/tags$"))
+            .and(path_regex(r"^/repos/ahma-guild/ahma/tags$"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
                 { "name": "v0.24.0", "commit": { "sha": commit } }
             ])))
@@ -1310,7 +1303,7 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path_regex(
-                r"^/repos/ahma-labs/ahma/releases/tags/v0\.24\.0$",
+                r"^/repos/ahma-guild/ahma/releases/tags/v0\.24\.0$",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "assets": [
@@ -1379,7 +1372,7 @@ mod tests {
             .with_max_level(tracing::Level::DEBUG)
             .with_test_writer()
             .try_init();
-        let url = "https://github.com/ahma-labs/ahma/releases/download/v0.19.7/\
+        let url = "https://github.com/ahma-guild/ahma/releases/download/v0.24.0/\
                    ahma-release-linux-x86_64.tar.gz";
         let client = reqwest::Client::builder()
             .user_agent("ahma-updater")

@@ -174,7 +174,7 @@ the spelling.
 ## CI
 
 This project publishes its own report on every push:
-[ahma-labs.github.io/ahma/CODE_SIMPLICITY.html](https://ahma-labs.github.io/ahma/CODE_SIMPLICITY.html).
+[ahma-guild.github.io/ahma/CODE_SIMPLICITY.html](https://ahma-guild.github.io/ahma/CODE_SIMPLICITY.html).
 
 ```yaml
 - name: Code Simplicity Report

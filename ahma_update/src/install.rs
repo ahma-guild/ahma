@@ -40,7 +40,7 @@ pub async fn install_release_asset(
     }
 
     // Cryptographic verification: confirm the archive has a valid GitHub Build Provenance
-    // Attestation (Sigstore SLSA Level 3) from the official ahma-labs/ahma pipeline, and
+    // Attestation (Sigstore SLSA Level 3) from the official ahma-guild/ahma pipeline, and
     // verify the second post-quantum ML-DSA-87 release signature (SPEC R-SIGN.6).
     let mut second_signature_key = None;
     if verification == super::Verification::Required {
@@ -155,7 +155,7 @@ fn release_file_url(asset: &ReleaseAsset, name: &str) -> String {
         .map(|(base, _)| format!("{base}/{name}"))
         .unwrap_or_else(|| {
             format!(
-                "https://github.com/ahma-labs/ahma/releases/download/{}/{name}",
+                "https://github.com/ahma-guild/ahma/releases/download/{}/{name}",
                 asset.tag
             )
         })

@@ -2,7 +2,7 @@
 
 <img src="./assets/ahma.png" alt="Ahma logo" align="right" width="120">
 
-[![CI](https://github.com/ahma-labs/ahma/actions/workflows/build.yml/badge.svg)](https://github.com/ahma-labs/ahma/actions/workflows/build.yml) [![Coverage Report](https://img.shields.io/badge/Coverage-Report-blue)](https://ahma-labs.github.io/ahma/html/) [![Rust Docs](https://img.shields.io/badge/Rust-Docs-blue)](https://ahma-labs.github.io/ahma/doc/) [![Code Simplicity](https://img.shields.io/badge/Code-Simplicity-green)](https://ahma-labs.github.io/ahma/CODE_SIMPLICITY.html) [![License: Per Crate](https://img.shields.io/badge/License-Per--Crate-6f42c1)](docs/licensing.md) [![Rust](https://img.shields.io/badge/Rust-1.95%2B-B7410E.svg)](https://www.rust-lang.org/)
+[![CI](https://github.com/ahma-guild/ahma/actions/workflows/build.yml/badge.svg)](https://github.com/ahma-guild/ahma/actions/workflows/build.yml) [![Coverage Report](https://img.shields.io/badge/Coverage-Report-blue)](https://ahma-guild.github.io/ahma/html/) [![Rust Docs](https://img.shields.io/badge/Rust-Docs-blue)](https://ahma-guild.github.io/ahma/doc/) [![Code Simplicity](https://img.shields.io/badge/Code-Simplicity-green)](https://ahma-guild.github.io/ahma/CODE_SIMPLICITY.html) [![License: Per Crate](https://img.shields.io/badge/License-Per--Crate-6f42c1)](docs/licensing.md) [![Rust](https://img.shields.io/badge/Rust-1.95%2B-B7410E.svg)](https://www.rust-lang.org/)
 
 Ahma runs an AI agent's shell commands inside your operating system's own kernel sandbox,
 confined to the project. Builds, tests, git, formatters and log tails run as tracked,
@@ -24,12 +24,12 @@ The aim is to make the safe path the easy one, so nobody is pushed into "allow e
 
 ```bash
 # macOS / Linux
-curl -sSf https://raw.githubusercontent.com/ahma-labs/ahma/main/scripts/install.sh | bash
+curl -sSf https://raw.githubusercontent.com/ahma-guild/ahma/main/scripts/install.sh | bash
 ```
 
 ```powershell
 # Windows (PowerShell 5.1+)
-irm https://raw.githubusercontent.com/ahma-labs/ahma/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/ahma-guild/ahma/main/scripts/install.ps1 | iex
 ```
 
 The installer verifies the release's build provenance, installs `ahma` in `~/.local/bin`

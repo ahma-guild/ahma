@@ -43,8 +43,8 @@ ahma permissions grant open-url github.com --and-subdomains --yes
 
 # Inside any command ahma runs (hooked or over MCP), these now open in your browser:
 gh pr view 12 --web
-"$BROWSER" https://github.com/ahma-labs/ahma
-open https://github.com/ahma-labs/ahma        # runs as `ahma open-url`, and says so
+"$BROWSER" https://github.com/ahma-guild/ahma
+open https://github.com/ahma-guild/ahma        # runs as `ahma open-url`, and says so
 
 # See and undo:
 ahma permissions list --kind open-url
